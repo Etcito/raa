@@ -139,7 +139,12 @@ fn raa_slot_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> f32 {
     }
     // Clamped like crates/raa-gi/src/wgsl/slots/slot_ao.wgsl:9-27: the 1x1 dummy reads 1, never out of bounds.
     let contact_size = vec2<i32>(textureDimensions(raa_contact_tex));
-    let contact_px = clamp(vec2<i32>(frag.xy), vec2<i32>(0), contact_size - vec2<i32>(1));
+    // Held by a pass schedule: the previous frame's contact shadow, read where the point was.
+    var contact_at = vec2<i32>(frag.xy);
+    if (raa_held_signals() & 2u) != 0u {
+        contact_at = raa_previous_pixel(frag);
+    }
+    let contact_px = clamp(contact_at, vec2<i32>(0), contact_size - vec2<i32>(1));
     let contact = textureLoad(raa_contact_tex, contact_px, 0).r;
     if (raa_shadow.params.w < 0.5) {
         return contact * raa_cloud_shadow(world_pos);

@@ -480,6 +480,8 @@ pub struct LitRenderer {
     interlace_submitted: Option<LightingInterlace>,
     /// Signal rates of forward "layers-interlaced" ([`LitRenderer::set_interlace_signals`]).
     interlace_signals: InterlaceSignals,
+    /// Per-pass temporal schedules ([`LitRenderer::set_pass_schedules`]).
+    pass_schedules: raa_pipeline::PassSchedules,
     /// Bounds last sent to the scene per uploaded sub-mesh; only changes are sent.
     sent_bounds: HashMap<MeshId, Aabb>,
     /// Sub-mesh ids of every uploaded lit mesh, refreshed on upload/update.
@@ -860,6 +862,7 @@ impl LitRenderer {
             interlace_prepared: LightingInterlace::default(),
             interlace_submitted: None,
             interlace_signals: InterlaceSignals::default(),
+            pass_schedules: raa_pipeline::PassSchedules::default(),
             sent_bounds: HashMap::new(),
             submeshes: HashMap::new(),
             visible_slots: Vec::new(),
@@ -1884,6 +1887,17 @@ impl LitRenderer {
         self.interlace_signals = signals;
     }
 
+    /// Sets the per-pass temporal schedules from the next prepare on (default: every pass on
+    /// every frame). Graph node `pass.schedule`.
+    pub fn set_pass_schedules(&mut self, schedules: raa_pipeline::PassSchedules) {
+        self.pass_schedules = schedules;
+    }
+
+    /// The schedules set by [`set_pass_schedules`](Self::set_pass_schedules).
+    pub fn pass_schedules(&self) -> raa_pipeline::PassSchedules {
+        self.pass_schedules
+    }
+
     /// The signal rates set by [`set_interlace_signals`](Self::set_interlace_signals).
     pub fn interlace_signals(&self) -> InterlaceSignals {
         self.interlace_signals
@@ -2222,7 +2236,8 @@ impl LitRenderer {
             self.interlace_signals,
             readers,
             s.planar_reflection.is_some(),
-        );
+        )
+        .with_schedules(self.pass_schedules);
         self.interlace_prepared = interlace;
         self.pipeline
             .try_borrow_mut()
@@ -2251,6 +2266,7 @@ impl LitRenderer {
             accumulation_enabled: taa_enabled,
             frame_parity: (camera.frame_index & 1) as u32,
             interlace: interlace.word(),
+            held: interlace.held_word(),
             active_lights,
             tile_columns,
             tile_rows,

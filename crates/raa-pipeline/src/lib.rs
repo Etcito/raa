@@ -23,7 +23,8 @@ pub use brdf_atlas::{
 pub use env::EnvGpu;
 pub use graph_frame::GraphFrame;
 pub use interlace::{
-    INTERLACE_PHASES, InterlaceSignals, IrradianceRate, LightingInterlace, ShadowRate,
+    INTERLACE_PHASES, InterlaceSignals, IrradianceRate, LightingInterlace, PassSchedule,
+    PassSchedules, ShadowRate,
 };
 pub use lighting::{
     AREA_SHADOW_MASK_LAYERS, AREA_STOCHASTIC_GPU_SIZE, FrameGpuTime, LightingResources, LocalShadowSlot,

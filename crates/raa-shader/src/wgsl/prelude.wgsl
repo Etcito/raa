@@ -131,6 +131,28 @@ fn raa_previous_model(r: RaaPreviousInstanceGpu) -> mat4x4<f32> {
 }
 
 @group(0) @binding(0) var<uniform> raa_frame: FrameGpu;
+
+// Per-pass schedules (raa-pipeline PassSchedules): the held screen-space signals that are the
+// previous frame's (reserved2[0].y bits: 0 AO, 1 contact shadow).
+fn raa_held_signals() -> u32 {
+    return bitcast<u32>(raa_frame.reserved2[0].y);
+}
+
+// The pixel the fragment's surface point had on the previous frame (through
+// previous_view_proj: exact for static geometry), clamped to the viewport; the fragment's own
+// pixel when the point was behind the previous camera.
+fn raa_previous_pixel(frag: vec4<f32>) -> vec2<i32> {
+    let size = raa_frame.viewport.xy;
+    let ndc = vec4<f32>(frag.x * raa_frame.viewport.z * 2.0 - 1.0, 1.0 - frag.y * raa_frame.viewport.w * 2.0, frag.z, 1.0);
+    let v = raa_frame.inv_proj * ndc;
+    let world = raa_frame.inv_view * vec4<f32>(v.xyz / v.w, 1.0);
+    let c = raa_frame.previous_view_proj * vec4<f32>(world.xyz, 1.0);
+    if c.w <= 1e-6 {
+        return vec2<i32>(frag.xy);
+    }
+    let uv = c.xy / c.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return clamp(vec2<i32>(floor(uv * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+}
 @group(0) @binding(1) var<storage, read> raa_materials: array<SurfaceMaterialGpu>;
 @group(0) @binding(2) var<storage, read> raa_extras: array<InstanceExtraGpu>;
 // Material textures (raa-lit atlas): rgba8unorm atlas, its linear clamp sampler and the rect

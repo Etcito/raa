@@ -48,6 +48,9 @@ pub struct FrameParams {
     /// Forward "layers-interlaced" word (`temporal.w`): raa-pipeline `LightingInterlace::word`,
     /// 0 with the mode off.
     pub interlace: u32,
+    /// Held screen-space signals read at the previous pixel (`reserved2[0].y` bits):
+    /// raa-pipeline `LightingInterlace::held_word`.
+    pub held: u32,
     pub accumulation_enabled: bool,
     pub history_valid: bool,
     /// Material texture mip bias in levels (`reserved2[0].x`), added to the lod of
@@ -94,6 +97,7 @@ impl Default for FrameParams {
             tile_stride: 0,
             frame_parity: 0,
             interlace: 0,
+            held: 0,
             accumulation_enabled: false,
             history_valid: false,
             texture_lod_bias: 0.0,
@@ -226,7 +230,8 @@ pub(crate) fn write_camera_frame_gpu(
         ],
     );
     put_f32s(&mut out[688..692], &[p.texture_lod_bias]);
-    out[692..FRAME_GPU_SIZE].fill(0);
+    put_u32s(&mut out[692..696], &[p.held]);
+    out[696..FRAME_GPU_SIZE].fill(0);
     Ok(())
 }
 
@@ -372,6 +377,7 @@ mod tests {
             tile_stride: 128,
             frame_parity: 1,
             interlace: 11,
+            held: 0,
             accumulation_enabled: true,
             history_valid: true,
             ..FrameParams::default()

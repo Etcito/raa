@@ -49,6 +49,59 @@ pub struct InterlaceSignals {
     pub irradiance: IrradianceRate,
 }
 
+/// When one pass records: on frames `n % period == phase` (period 1 = every frame). On the other
+/// frames the pass records nothing and its published output is held (its consumers read the
+/// last recorded one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassSchedule {
+    /// 1, 2 or 4.
+    pub period: u32,
+    /// 0..period.
+    pub phase: u32,
+}
+
+impl Default for PassSchedule {
+    fn default() -> PassSchedule {
+        PassSchedule { period: 1, phase: 0 }
+    }
+}
+
+impl PassSchedule {
+    /// The schedule with `period` clamped to 1..=4 and `phase` wrapped into it.
+    pub fn new(period: u32, phase: u32) -> PassSchedule {
+        let period = period.clamp(1, 4);
+        PassSchedule { period, phase: phase % period }
+    }
+    /// Whether the pass records on real frame `frame`.
+    pub fn runs(&self, frame: u64) -> bool {
+        self.period <= 1 || frame % u64::from(self.period) == u64::from(self.phase)
+    }
+}
+
+/// The per-pass temporal schedules of a recipe (graph node `pass.schedule`, set on the lit
+/// renderer by `LitRenderer::set_pass_schedules`). They apply in every forward lighting output:
+/// a frame off a pass's schedule sets the matching `skip_*` flag of [`LightingInterlace`],
+/// whatever reads the pass (the recipe author's choice), on top of the G-frame skips of
+/// "layers-interlaced". Different phases stagger the passes over the frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassSchedules {
+    /// `shadow.csm` cascades (the hero layers always render; matrices frozen while held).
+    pub cascades: PassSchedule,
+    /// Primary `ao.gtao`.
+    pub ao: PassSchedule,
+    /// Primary `shadow.contact`.
+    pub contact: PassSchedule,
+    /// `gi.ddgi` screen resolve (the probe update is time-sliced by its own `budgetMs`).
+    pub gi_resolve: PassSchedule,
+}
+
+impl PassSchedules {
+    /// Every pass on every frame.
+    pub fn is_default(&self) -> bool {
+        *self == PassSchedules::default()
+    }
+}
+
 /// The interlace state of one frame. `Default` is the mode off (nothing skipped).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LightingInterlace {
@@ -67,6 +120,11 @@ pub struct LightingInterlace {
     pub skip_gi_resolve: bool,
     /// The signal rates of the mode (default with the mode off).
     pub signals: InterlaceSignals,
+    /// A pass schedule holds the AO of the previous frame (rendered one frame ago): lookups
+    /// reproject the fragment into that frame ([`held_word`](Self::held_word) bit 0).
+    pub reproject_ao: bool,
+    /// Same for the contact shadow (bit 1).
+    pub reproject_contact: bool,
 }
 
 impl LightingInterlace {
@@ -88,6 +146,26 @@ impl LightingInterlace {
         }
     }
 
+    /// Adds the skips of the per-pass `schedules` on this frame (they hold with the mode off).
+    pub fn with_schedules(mut self, schedules: PassSchedules) -> LightingInterlace {
+        self.skip_cascades |= !schedules.cascades.runs(self.frame);
+        self.skip_ao |= !schedules.ao.runs(self.frame);
+        self.skip_contact |= !schedules.contact.runs(self.frame);
+        self.skip_gi_resolve |= !schedules.gi_resolve.runs(self.frame);
+        // Reconstruction of a held screen-space signal: when it was rendered on the previous
+        // frame, the lookup goes through `previous_view_proj` (exact for static geometry).
+        // "layers-interlaced" keeps its own reconstruction (pass.lighting.reconstruct).
+        let previous = self.frame.checked_sub(1);
+        let fresh = |s: PassSchedule| previous.is_some_and(|n| s.runs(n));
+        self.reproject_ao = !self.enabled && self.skip_ao && fresh(schedules.ao);
+        self.reproject_contact = !self.enabled && self.skip_contact && fresh(schedules.contact);
+        self
+    }
+    /// `FrameGpu.reserved2[0].y` (u32 bits): bit 0 the AO texture, bit 1 the contact shadow
+    /// texture is the previous frame's and is read at the fragment's previous pixel.
+    pub fn held_word(&self) -> u32 {
+        u32::from(self.reproject_ao) | (u32::from(self.reproject_contact) << 1)
+    }
     /// R frame (n even): the forward evaluates the signals at the phase pixels.
     pub fn real(&self) -> bool {
         self.frame & 1 == 0
@@ -161,6 +239,31 @@ impl LightingInterlace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pass_schedules_skip_off_phase_frames_with_the_mode_off() {
+        let schedules = PassSchedules {
+            cascades: PassSchedule::new(2, 0),
+            ao: PassSchedule::new(2, 1),
+            gi_resolve: PassSchedule::new(4, 6),
+            ..PassSchedules::default()
+        };
+        assert_eq!(schedules.gi_resolve.phase, 2);
+        let skipped = |n| {
+            LightingInterlace::new(false, n)
+                .with_schedules(schedules)
+                .skipped()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(skipped(0), ["ao.gtao", "gi.ddgi"]);
+        assert_eq!(skipped(1), ["shadow.csm", "gi.ddgi"]);
+        assert_eq!(skipped(2), ["ao.gtao"]);
+        let held = |n| LightingInterlace::new(false, n).with_schedules(schedules).held_word();
+        // AO runs on odd frames: held and one frame old on even frames after the first.
+        assert_eq!([held(0), held(1), held(2), held(3)], [0, 0, 1, 0]);
+        assert!(PassSchedules::default().is_default());
+        assert!(LightingInterlace::new(false, 3).with_schedules(PassSchedules::default()).skipped().next().is_none());
+    }
 
     #[test]
     fn phases_cycle_over_eight_frames() {
