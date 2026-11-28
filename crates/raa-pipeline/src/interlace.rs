@@ -265,7 +265,8 @@ mod tests {
         assert_eq!(skipped(2), ["ao.gtao"]);
         let held = |n| LightingInterlace::new(false, n).with_schedules(schedules).held_word();
         // AO runs on odd frames: held and one frame old on even frames after the first.
-        assert_eq!([held(0), held(1), held(2), held(3)], [0, 0, 1, 0]);
+        // The DDGI resolve runs on frame 2 of 4: held and one frame old on frame 3 (bit 2).
+        assert_eq!([held(0), held(1), held(2), held(3)], [0, 0, 1, 4]);
         assert!(PassSchedules::default().is_default());
         assert!(LightingInterlace::new(false, 3).with_schedules(PassSchedules::default()).skipped().next().is_none());
     }

@@ -452,6 +452,8 @@ fn pass_names_and_default_sources_resolve() {
             // A graph-installed stage pass (entry `pass.lighting.reconstruct#<id>`): no
             // engine-installed pipeline entry, so availability never refuses it.
             "pass.lighting.reconstruct" => None,
+            // Settings only (per-pass schedules on the lit renderer): no pipeline entry.
+            "pass.schedule" => None,
             id => id.strip_prefix("pass."),
         };
         assert_eq!(node.pass, expected_pass, "{} pipeline entry", node.id);
