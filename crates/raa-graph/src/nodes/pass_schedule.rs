@@ -17,15 +17,18 @@ pub const TYPE: &str = "pass.schedule";
 pub const PERIODS: [&str; 3] = ["1", "2", "4"];
 
 /// `(key prefix, group)` of the scheduled passes, in [`PassSchedules`] field order.
-pub const PASSES: [(&str, &str); 4] = [
+pub const PASSES: [(&str, &str); 5] = [
     ("cascades", "Sun shadow cascades (shadow.csm)"),
     ("ao", "Ambient occlusion (ao.gtao)"),
     ("contact", "Contact shadows (shadow.contact)"),
     ("giResolve", "DDGI screen resolve (gi.ddgi)"),
+    ("forward", "Forward shading (forward; pass.taa reprojects the skipped frames)"),
 ];
 
-const PERIOD_KEYS: [&str; 4] = ["cascadesPeriod", "aoPeriod", "contactPeriod", "giResolvePeriod"];
-const PHASE_KEYS: [&str; 4] = ["cascadesPhase", "aoPhase", "contactPhase", "giResolvePhase"];
+const PERIOD_KEYS: [&str; 5] =
+    ["cascadesPeriod", "aoPeriod", "contactPeriod", "giResolvePeriod", "forwardPeriod"];
+const PHASE_KEYS: [&str; 5] =
+    ["cascadesPhase", "aoPhase", "contactPhase", "giResolvePhase", "forwardPhase"];
 
 pub fn family() -> Box<dyn NodeFamily> {
     Box::new(PassScheduleFamily)
@@ -80,6 +83,7 @@ pub fn schedules_from_params(params: &[(String, ParamValue)]) -> PassSchedules {
         ao: of(1),
         contact: of(2),
         gi_resolve: of(3),
+        forward: of(4),
     }
 }
 
@@ -111,7 +115,7 @@ impl NodeFamily for PassScheduleFamily {
             version: 1,
             category: Category::Lighting,
             label: "Per-pass schedule",
-            description: "The temporal schedule of the lighting signal passes: each one is rendered every 1, 2 or 4 frames on its own phase and its last output is held in between (sun cascades with their matrices, AO, contact shadows, DDGI screen resolve), so the work of a frame is staggered (e.g. cascades on even frames, AO on odd ones). The DDGI probe update is time-sliced by pass.gi.ddgi budgetMs.",
+            description: "The temporal schedule of the lighting signal passes: each one is rendered every 1, 2 or 4 frames on its own phase and its last output is held in between (sun cascades with their matrices, AO, contact shadows, DDGI screen resolve), so the work of a frame is staggered (e.g. cascades on even frames, AO on odd ones). The forward shading itself can be scheduled: on its off frames only the prepass runs and pass.taa reprojects the previous image with the new depth and motion (the graph needs a pass.taa). The DDGI probe update is time-sliced by pass.gi.ddgi budgetMs.",
             pass: None,
             contributor: false,
             default_order: 5,
@@ -137,7 +141,7 @@ mod tests {
     fn schedule_node_params_map_to_pass_schedules() {
         let c = Catalog::build();
         let node = c.node(TYPE).expect("schedule node");
-        assert_eq!(node.params.len(), 8);
+        assert_eq!(node.params.len(), 10);
         let params = vec![
             ("cascadesPeriod".to_string(), ParamValue::Enum("2".into())),
             ("aoPeriod".to_string(), ParamValue::Enum("2".into())),

@@ -40,9 +40,10 @@ fn pipeline_busy() -> RaaError {
 }
 
 /// `RaaTaaParams` (16 B): `history_usable` is 1 when the history is valid; the rest is zero.
-fn pack_params(history_usable: bool) -> [u8; PARAMS_LEN] {
+fn pack_params(history_usable: bool, scene_held: bool) -> [u8; PARAMS_LEN] {
     let mut out = [0u8; PARAMS_LEN];
     out[0..4].copy_from_slice(&u32::from(history_usable).to_le_bytes());
+    out[4..8].copy_from_slice(&u32::from(scene_held).to_le_bytes());
     out
 }
 
@@ -154,7 +155,7 @@ impl FeaturePass for TaaPass {
             .is_some_and(|history| history.state().is_valid());
         ctx.gpu
             .queue()
-            .write_buffer(&self.pipelines.params, 0, &pack_params(usable));
+            .write_buffer(&self.pipelines.params, 0, &pack_params(usable, ctx.lighting.interlace().skip_forward));
         if let Some(history) = self.history.as_ref() {
             let (w, h) = history.state().size();
             let desc = ImageDesc::new(ImageDim::D2, history.format(), w, h, 1, 1);
@@ -205,7 +206,7 @@ impl FeaturePass for TaaPass {
             self.accumulated.set(0);
             ctx.gpu
                 .queue()
-                .write_buffer(&self.pipelines.params, 0, &pack_params(false));
+                .write_buffer(&self.pipelines.params, 0, &pack_params(false, false));
         }
         let write_index = history.state().write_index();
         let written_history = history.write_view().clone();
@@ -458,10 +459,10 @@ mod tests {
     #[test]
     fn pack_params_sets_only_the_history_flag() {
         assert_eq!(
-            pack_params(true),
-            [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            pack_params(true, true),
+            [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
-        assert_eq!(pack_params(false), [0; PARAMS_LEN]);
+        assert_eq!(pack_params(false, false), [0; PARAMS_LEN]);
     }
 
     #[test]

@@ -93,6 +93,11 @@ pub struct PassSchedules {
     pub contact: PassSchedule,
     /// `gi.ddgi` screen resolve (the probe update is time-sliced by its own `budgetMs`).
     pub gi_resolve: PassSchedule,
+    /// The camera `forward` pass in lightingOutput "combined" (with its contributors, the sky
+    /// background among them). Off its schedule the scene colour is not rendered: the prepass
+    /// still gives the frame's depth and motion and `taa` outputs its history reprojected by
+    /// them ([`LightingInterlace::skip_forward`]), so the graph needs a `pass.taa`.
+    pub forward: PassSchedule,
 }
 
 impl PassSchedules {
@@ -120,6 +125,9 @@ pub struct LightingInterlace {
     pub skip_gi_resolve: bool,
     /// The signal rates of the mode (default with the mode off).
     pub signals: InterlaceSignals,
+    /// A pass schedule skips the camera forward: `taa` reprojects its history instead of
+    /// resolving a new scene colour.
+    pub skip_forward: bool,
     /// A pass schedule holds the AO of the previous frame (rendered one frame ago): lookups
     /// reproject the fragment into that frame ([`held_word`](Self::held_word) bit 0).
     pub reproject_ao: bool,
@@ -154,6 +162,7 @@ impl LightingInterlace {
         self.skip_ao |= !schedules.ao.runs(self.frame);
         self.skip_contact |= !schedules.contact.runs(self.frame);
         self.skip_gi_resolve |= !schedules.gi_resolve.runs(self.frame);
+        self.skip_forward = !self.enabled && !schedules.forward.runs(self.frame);
         // Reconstruction of a held screen-space signal: when it was rendered on the previous
         // frame, the lookup goes through `previous_view_proj` (exact for static geometry).
         // "layers-interlaced" keeps its own reconstruction (pass.lighting.reconstruct).
@@ -235,6 +244,7 @@ impl LightingInterlace {
             (self.skip_ao, "ao.gtao"),
             (self.skip_contact, "shadow.contact"),
             (self.skip_gi_resolve, "gi.ddgi"),
+            (self.skip_forward, "forward"),
         ]
         .into_iter()
         .filter_map(|(skip, name)| skip.then_some(name))

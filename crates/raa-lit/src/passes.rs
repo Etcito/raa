@@ -1014,7 +1014,12 @@ impl FeaturePass for ForwardPass {
             if let Some(combined) = self.combined_lighting.take() {
                 combined.texture().destroy();
             }
-            self.record_camera(ctx, own, hdr.dst(), &frame, reflection.as_deref())?;
+            // Off its pass schedule (LightingInterlace::skip_forward) the scene colour is not
+            // rendered: the HDR chain advances with a stale image that `taa` replaces by its
+            // reprojected history.
+            if !ctx.lighting.interlace().skip_forward {
+                self.record_camera(ctx, own, hdr.dst(), &frame, reflection.as_deref())?;
+            }
         }
         hdr.swap();
         ctx.resources

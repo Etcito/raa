@@ -54,7 +54,9 @@ override RAA_TAA_UPSAMPLE_KERNEL: f32 = 1.0;
 // committed since its last invalidation.
 struct RaaTaaParams {
     history_usable: u32,
-    reserved0: u32,
+    // 1 on a frame whose scene colour was not rendered (forward off its pass schedule): the
+    // output is the history reprojected by this frame's depth and motion, unclipped.
+    scene_held: u32,
     reserved1: u32,
     reserved2: u32,
 }
@@ -278,6 +280,9 @@ fn cs_taa(@builtin(global_invocation_id) id: vec3<u32>) {
             blend *= select(exp(-RAA_TAA_UPSAMPLE_CONFIDENCE * nearest_sample), min(kernel_total, 1.0), kernel);
         }
         result = mix(from_ycocg(clipped), current, blend);
+        if raa_taa_params.scene_held != 0u {
+            result = previous;
+        }
     }
     let color = decompress(max(result, vec3<f32>(0.0)));
     let alpha = textureLoad(raa_taa_scene, nearest, 0).a;
