@@ -65,6 +65,15 @@ export interface ShadowSettings {
   vsmBudget?: number;
   /** VSM level bias, -2..2 (default 0): negative = finer levels. */
   vsmBias?: number;
+  /**
+   * Resolve the sun shadow into a screen-space mask before the forward (one texel read per
+   * pixel instead of the PCSS kernel). Default false.
+   */
+  mask?: boolean;
+  /** Mask resolution divisor: 1 full, 2 half (depth-aware upsample). Default 1. */
+  maskScale?: 1 | 2;
+  /** Frames between full mask resolves (1, 2, 4); in between the mask is reprojected. Default 1. */
+  maskPeriod?: 1 | 2 | 4;
 }
 
 /** What the last `shadow.csm` frame computed, from {@link Engine.shadowStats}. */

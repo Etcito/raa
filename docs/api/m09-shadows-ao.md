@@ -52,6 +52,9 @@ interface ShadowSettings {
   vsmPages?: 1024 | 2048 | 4096;        // VSM page pool (128 x 128 pages)
   vsmBudget?: number;                   // 16..768, VSM pages rendered per frame
   vsmBias?: number;                     // -2..2, VSM level bias
+  mask?: boolean;                       // screen-space sun mask before the forward
+  maskScale?: 1 | 2;                    // mask resolution divisor: 1 full, 2 half
+  maskPeriod?: 1 | 2 | 4;               // frames between full mask resolves
 }
 ```
 
@@ -77,6 +80,9 @@ in a per-pixel rotated Poisson disk, turned with the camera jitter under TAA, sl
 | `vsmPages` | pages | `2048` | `1024`, `2048`, `4096` | VSM physical pool of 128 x 128 Depth32Float pages (2048 = 128 MB). |
 | `vsmBudget` | pages | `256` | 16 to 768 | VSM pages rendered per frame at most. |
 | `vsmBias` | levels | `0` | -2 to 2 | VSM level bias (negative: finer levels, more pages). |
+| `mask` | - | `false` | boolean | Resolve the sun shadow into a screen-space mask before the forward (one texel read per pixel instead of the PCSS kernel). |
+| `maskScale` | - | `1` | `1`, `2` | Mask resolution divisor: 1 full, 2 half (depth-aware upsample). |
+| `maskPeriod` | frames | `1` | `1`, `2`, `4` | Frames between full mask resolves; in between the mask is reprojected. |
 
 **Virtual shadow map** (`mode: 'vsm'`): 8 clipmap levels of 16384 x 16384 virtual texels around the
 camera in sun space (level 0 texel 1/1024 m, doubling per level), paged in 128 x 128 pages. A
@@ -94,6 +100,20 @@ cascade layer 3 (also used by the sun shafts and planar reflections). Same PCSS 
 cascades with page translation through the 2 x 2 page block around the kernel (read once per
 pixel), minimum radius 1.5 texels (the `filter` floor is not used); a penumbra wider than 16
 texels is filtered at the filter level (same world radius, 16x fewer texels, no 48-texel cap).
+
+**Screen-space sun mask** (`mask: true`, owned pass `shadow.csm#mask`, order 46 between `shadow.contact`
+and `forward`): the sun shadow (CSM or VSM, the exact kernel of the in-forward path) is resolved once per
+visible pixel from the prepass depth and normal into a mask texture; the forward then reads one texel
+instead of running the PCSS kernel. The mask replaces the lighting's group-1 binding 8 (the contact
+texture) by a texture holding (contact shadow, sun visibility, view depth, 2) per pixel, so the contact
+shadows are carried by the same texel. A fragment whose view depth equals the stored one takes the
+stored visibility; any other fragment (blended OIT fragments, foliage, MSAA edge samples of another
+surface) keeps the in-forward kernel. `maskScale` 2 resolves at half resolution (one texel per 2 x 2
+pixels, depth-aware 2 x 2 upsample to full resolution; a pixel with no matching neighbour is resolved
+itself). `maskPeriod` P resolves every P-th frame: the frames in between reproject the last resolved
+visibility through its stored view-projection and resolve only the pixels that moved on their own
+(motion vector differs from the camera's), were disoccluded or find no matching depth in the history; a
+moved sun resolves at once. Both cut the pass cost; every option is a node param of `pass.shadow.csm`.
 
 A wrong type, a non-finite number or a value outside its range throws `shadow.invalid` naming the
 field.

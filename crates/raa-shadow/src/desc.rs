@@ -42,6 +42,15 @@ pub struct ShadowDesc {
     /// VSM level bias in [-2, 2]: negative values pick finer levels (more texels per pixel,
     /// more pages), positive coarser ones.
     pub vsm_bias: f32,
+    /// Resolve the sun shadow into a screen-space mask (`shadow.csm#mask`, before the forward)
+    /// once per pixel from the prepass depth; the forward then reads one texel instead of
+    /// running the PCSS kernel (fragments the mask cannot cover keep the in-forward path).
+    pub mask: bool,
+    /// Mask resolution divisor: 1 (full) or 2 (half, depth-aware upsample in the reader).
+    pub mask_scale: u32,
+    /// Frames between two full mask resolves: 1, 2 or 4. The frames in between reproject the
+    /// previous mask with the previous view-projection and resolve only disoccluded pixels.
+    pub mask_period: u32,
 }
 
 /// Sun shadow technique of `shadow.csm`.
@@ -102,6 +111,9 @@ impl Default for ShadowDesc {
             vsm_pages: VSM_PAGES_DEFAULT,
             vsm_budget: VSM_BUDGET_DEFAULT,
             vsm_bias: 0.0,
+            mask: false,
+            mask_scale: 1,
+            mask_period: 1,
         }
     }
 }
@@ -156,6 +168,18 @@ impl ShadowDesc {
             return Err(invalid(format!(
                 "vsm_bias must be finite and in [-2, 2], got {}",
                 self.vsm_bias
+            )));
+        }
+        if !matches!(self.mask_scale, 1 | 2) {
+            return Err(invalid(format!(
+                "mask_scale must be 1 or 2, got {}",
+                self.mask_scale
+            )));
+        }
+        if !matches!(self.mask_period, 1 | 2 | 4) {
+            return Err(invalid(format!(
+                "mask_period must be 1, 2 or 4, got {}",
+                self.mask_period
             )));
         }
         if !(1..=4).contains(&self.cascades) {
@@ -259,6 +283,33 @@ mod tests {
         assert_eq!(ShadowMode::parse("vsm"), Some(ShadowMode::Vsm));
         assert_eq!(ShadowMode::Vsm.name(), "vsm");
         assert_eq!(ShadowMode::parse("x"), None);
+    }
+
+    #[test]
+    fn mask_fields_refused() {
+        refused(
+            ShadowDesc {
+                mask_scale: 3,
+                ..Default::default()
+            },
+            "mask_scale",
+        );
+        refused(
+            ShadowDesc {
+                mask_period: 3,
+                ..Default::default()
+            },
+            "mask_period",
+        );
+        for (scale, period) in [(1, 1), (1, 2), (1, 4), (2, 1), (2, 2), (2, 4)] {
+            let d = ShadowDesc {
+                mask: true,
+                mask_scale: scale,
+                mask_period: period,
+                ..Default::default()
+            };
+            assert!(d.validate().is_ok());
+        }
     }
 
     #[test]

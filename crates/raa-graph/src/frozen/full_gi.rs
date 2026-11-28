@@ -129,6 +129,18 @@ pub fn plan() -> crate::plan::GraphPlan {
                         "vsmBias".to_string(),
                         crate::catalog::ParamValue::Number(0.0),
                     ),
+                    (
+                        "mask".to_string(),
+                        crate::catalog::ParamValue::Bool(false),
+                    ),
+                    (
+                        "maskScale".to_string(),
+                        crate::catalog::ParamValue::Int(1),
+                    ),
+                    (
+                        "maskPeriod".to_string(),
+                        crate::catalog::ParamValue::Int(1),
+                    ),
                 ],
                 inputs: vec![],
                 compute: None,

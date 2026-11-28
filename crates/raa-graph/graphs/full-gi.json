@@ -45,7 +45,10 @@
         "mode": "csm",
         "vsmPages": 2048,
         "vsmBudget": 256,
-        "vsmBias": 0
+        "vsmBias": 0,
+        "mask": false,
+        "maskScale": 1,
+        "maskPeriod": 1
       }
     },
     {

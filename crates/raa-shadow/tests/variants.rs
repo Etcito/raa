@@ -115,7 +115,7 @@ fn cloud_shadow_multiplies_both_result_paths() {
     );
     assert!(
         p.wgsl
-            .contains("return vis * contact * raa_cloud_shadow(world_pos);"),
+            .contains("return raa_csm_sun(world_pos, n, frag, view_depth) * contact * raa_cloud_shadow(world_pos);"),
         "{}",
         p.wgsl
     );

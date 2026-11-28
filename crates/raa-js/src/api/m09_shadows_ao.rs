@@ -125,7 +125,8 @@ fn require_object(settings: &JsValue, method: &str) -> Result<(), RaaError> {
 impl Engine {
     /// Sets the sun shadows: `{softness?, distance?, cover?, filter?, split?, spread?,
     /// resolution?: 1024|2048|4096, mode?: 'csm'|'vsm', vsmPages?: 1024|2048|4096,
-    /// vsmBudget?: 16..768, vsmBias?: -2..2}`
+    /// vsmBudget?: 16..768, vsmBias?: -2..2, mask?: boolean, maskScale?: 1|2,
+    /// maskPeriod?: 1|2|4}`
     /// merged over the current settings. Out-of-range values throw `shadow.invalid` naming
     /// the field; nothing changes on a refusal.
     #[wasm_bindgen(js_name = setShadows)]
@@ -157,6 +158,22 @@ impl Engine {
             }
             read_f32(&settings, "vsmBias", &mut d.vsm_bias)?;
             for (key, slot) in [("vsmPages", &mut d.vsm_pages), ("vsmBudget", &mut d.vsm_budget)] {
+                if let Some(r) = optional_f64(&settings, key)? {
+                    if !(r.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&r)) {
+                        return Err(api_error(
+                            "shadow.invalid",
+                            format!("{key} must be a whole number, got {r}"),
+                        ));
+                    }
+                    *slot = r as u32;
+                }
+            }
+            if let Some(v) = get(&settings, "mask")? {
+                d.mask = v
+                    .as_bool()
+                    .ok_or_else(|| api_error("shadow.invalid", "mask must be a boolean"))?;
+            }
+            for (key, slot) in [("maskScale", &mut d.mask_scale), ("maskPeriod", &mut d.mask_period)] {
                 if let Some(r) = optional_f64(&settings, key)? {
                     if !(r.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&r)) {
                         return Err(api_error(

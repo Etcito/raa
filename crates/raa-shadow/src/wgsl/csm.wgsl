@@ -122,37 +122,13 @@ fn raa_csm_planar(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> f32 {
     return 1.0;
 }
 
-// S11 Shadow slot: contact and cloud terms when shadows are cleared, the virtual shadow map
-// when ShadowGpu.params.w is 2, otherwise the cascade
-// shadow (blended across the 10% band, faded to 1 past the shadow distance) x contact,
-// times the shared cloud-shadow visibility. Disabled clouds return 1 from the helper.
-fn raa_slot_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> f32 {
-    if raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE) {
-        let cloud = raa_cloud_shadow(world_pos);
-        if raa_shadow.params.w < 0.5 { return cloud; }
-        if raa_shadow.params.w > 1.5 {
-            // VSM: the reflected view reads the scene-wide coarse map (cascade layer 3).
-            let vd = max(-(raa_frame.view * vec4<f32>(world_pos, 1.0)).z, 0.0);
-            return raa_csm_cascade(world_pos, n, frag, 3u, vd) * cloud;
-        }
-        return raa_csm_planar(world_pos, n, frag) * cloud;
-    }
-    // Clamped like crates/raa-gi/src/wgsl/slots/slot_ao.wgsl:9-27: the 1x1 dummy reads 1, never out of bounds.
-    let contact_size = vec2<i32>(textureDimensions(raa_contact_tex));
-    // Held by a pass schedule: the previous frame's contact shadow, read where the point was.
-    var contact_at = vec2<i32>(frag.xy);
-    if (raa_held_signals() & 2u) != 0u {
-        contact_at = raa_previous_pixel(frag);
-    }
-    let contact_px = clamp(contact_at, vec2<i32>(0), contact_size - vec2<i32>(1));
-    let contact = textureLoad(raa_contact_tex, contact_px, 0).r;
-    if (raa_shadow.params.w < 0.5) {
-        return contact * raa_cloud_shadow(world_pos);
-    }
-    let view_depth = -(raa_frame.view * vec4<f32>(world_pos, 1.0)).z;
+// Sun visibility of one receiver: the virtual shadow map when ShadowGpu.params.w is 2, else the
+// cascade shadow (blended across the 10% band, faded to 1 past the shadow distance). Shared by
+// the Shadow slot and by the screen-space mask pass (mask.wgsl); no contact or cloud term.
+fn raa_csm_sun(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>, view_depth: f32) -> f32 {
     // params.w 2: the virtual shadow map (vsm.wgsl) instead of the cascades.
     if (raa_shadow.params.w > 1.5) {
-        return raa_csm_vsm_shadow(world_pos, n, frag, view_depth) * contact * raa_cloud_shadow(world_pos);
+        return raa_csm_vsm_shadow(world_pos, n, frag, view_depth);
     }
     let s = raa_shadow.splits;
     let band = max(raa_shadow.params2.y, 1e-6);
@@ -182,5 +158,49 @@ fn raa_slot_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> f32 {
         let fade = clamp((view_depth - far_split) / band_world, 0.0, 1.0);
         vis = mix(vis, 1.0, fade);
     }
-    return vis * contact * raa_cloud_shadow(world_pos);
+    return vis;
+}
+
+// S11 Shadow slot: contact and cloud terms when shadows are cleared, otherwise the sun
+// visibility (raa_csm_sun) x contact, times the shared cloud-shadow visibility. Disabled clouds
+// return 1 from the helper.
+//
+// Screen-space mask (pass `shadow.csm#mask`): binding 8 is then the mask texture of the frame,
+// (contact, sun visibility, view depth m, 2) per pixel (alpha 2 marks it; the contact pass
+// writes alpha <= 1), written from the prepass depth. A fragment whose view depth equals the stored one (the opaque surface the
+// prepass saw at this pixel) takes the stored sun visibility; any other fragment (blended,
+// foliage, an MSAA edge sample of another surface, the mask pass not run) keeps the in-forward
+// kernel below.
+fn raa_slot_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> f32 {
+    if raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE) {
+        let cloud = raa_cloud_shadow(world_pos);
+        if raa_shadow.params.w < 0.5 { return cloud; }
+        if raa_shadow.params.w > 1.5 {
+            // VSM: the reflected view reads the scene-wide coarse map (cascade layer 3).
+            let vd = max(-(raa_frame.view * vec4<f32>(world_pos, 1.0)).z, 0.0);
+            return raa_csm_cascade(world_pos, n, frag, 3u, vd) * cloud;
+        }
+        return raa_csm_planar(world_pos, n, frag) * cloud;
+    }
+    // Clamped like crates/raa-gi/src/wgsl/slots/slot_ao.wgsl:9-27: the 1x1 dummy reads 1, never out of bounds.
+    let contact_size = vec2<i32>(textureDimensions(raa_contact_tex));
+    // Held by a pass schedule: the previous frame's contact shadow, read where the point was.
+    var contact_at = vec2<i32>(frag.xy);
+    var held = false;
+    if (raa_held_signals() & 2u) != 0u {
+        contact_at = raa_previous_pixel(frag);
+        held = true;
+    }
+    let contact_px = clamp(contact_at, vec2<i32>(0), contact_size - vec2<i32>(1));
+    let contact_texel = textureLoad(raa_contact_tex, contact_px, 0);
+    let contact = contact_texel.r;
+    if (raa_shadow.params.w < 0.5) {
+        return contact * raa_cloud_shadow(world_pos);
+    }
+    let view_depth = -(raa_frame.view * vec4<f32>(world_pos, 1.0)).z;
+    if (!held && contact_texel.a > 1.5 && contact_texel.b > 0.0
+        && abs(view_depth - contact_texel.b) <= 0.004 * view_depth + 0.002) {
+        return contact_texel.g * contact * raa_cloud_shadow(world_pos);
+    }
+    return raa_csm_sun(world_pos, n, frag, view_depth) * contact * raa_cloud_shadow(world_pos);
 }

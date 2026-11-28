@@ -27,6 +27,9 @@ use raa_pipeline::{
 use crate::cascade_access::CascadeTargets;
 use crate::caster::Casters;
 use crate::desc::{ShadowDesc, ShadowMode};
+#[path = "mask.rs"]
+mod mask;
+use mask::MaskPass;
 use crate::provider::csm_provider;
 use crate::vsm::{
     BLOCKER_REACH_M, FrameInput, MARK_MARGIN_TEXELS, MAX_LEVELS, PAGE, TEXEL0_M, VsmCache, VsmStats,
@@ -129,6 +132,8 @@ struct ShadowState {
     stats: ShadowStats,
     /// The camera projection of the frame (`set_projection`), `None` until given.
     proj: Option<Mat4>,
+    /// The shadow array the last prepare gave the lighting (read by the mask pass).
+    map_view: Option<wgpu::TextureView>,
     /// VSM page cache and GPU resources (VSM mode only).
     vsm: Option<VsmRuntime>,
     /// VSM: this frame's window scissors (cascade layers 0..) and whether the coarse map
@@ -388,6 +393,7 @@ impl FeaturePass for ShadowPass {
         ctx.resources
             .publish(NAME, "shadowMap", &array_view, map_desc);
         pack_shadow(&mut st.uniform, &matrices, &splits, &desc);
+        st.map_view = Some(array_view.clone());
         ctx.lighting.set_shadow(array_view, &st.uniform);
         st.matrices = matrices;
         st.heroes = heroes;
@@ -701,6 +707,7 @@ fn prepare_vsm_frame(
         footprint_m,
         depth_range,
     );
+    st.map_view = Some(array_view.clone());
     ctx.lighting.set_shadow(array_view, &st.uniform);
     st.vsm_windows.clear();
     st.vsm_windows
@@ -854,6 +861,7 @@ impl ShadowFeature {
             round_robin: None,
             stats: ShadowStats::default(),
             proj: None,
+            map_view: None,
             vsm: None,
             vsm_windows: Vec::new(),
             vsm_coarse: false,
@@ -875,6 +883,7 @@ impl ShadowFeature {
             depth: None,
             group: None,
         }))?;
+        p.add(Box::new(MaskPass::new(state.clone(), lit.handle())))?;
         Ok(ShadowHandle { state })
     }
 }
