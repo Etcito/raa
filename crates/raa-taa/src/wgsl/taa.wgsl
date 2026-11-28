@@ -57,7 +57,9 @@ struct RaaTaaParams {
     // 1 on a frame whose scene colour was not rendered (forward off its pass schedule): the
     // output is the history reprojected by this frame's depth and motion, unclipped.
     scene_held: u32,
-    reserved1: u32,
+    // Frames per rendered scene colour (1, or the forward's schedule period): the blend of a
+    // rendered frame is multiplied by it.
+    scene_period: u32,
     reserved2: u32,
 }
 
@@ -276,6 +278,7 @@ fn cs_taa(@builtin(global_invocation_id) id: vec3<u32>) {
         // Temporal upscaling: a display pixel only learns from this frame as much as a jittered
         // sample landed near it; elsewhere the current value is an interpolation that would blur
         // the accumulated history (0 disables the weighting).
+        blend = min(blend * f32(max(raa_taa_params.scene_period, 1u)), max(RAA_TAA_BLEND_MAX, blend));
         if scaled && RAA_TAA_UPSAMPLE_CONFIDENCE > 0.0 {
             blend *= select(exp(-RAA_TAA_UPSAMPLE_CONFIDENCE * nearest_sample), min(kernel_total, 1.0), kernel);
         }

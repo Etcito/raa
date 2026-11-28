@@ -128,6 +128,9 @@ pub struct LightingInterlace {
     pub skip_gi_resolve: bool,
     /// The signal rates of the mode (default with the mode off).
     pub signals: InterlaceSignals,
+    /// The period of the forward's pass schedule (1 without one): `taa` weights a rendered
+    /// scene colour by it, since its history is reprojected that many times per new sample.
+    pub forward_period: u32,
     /// A pass schedule keeps the DDGI probe update batch off this frame.
     pub hold_gi_update: bool,
     /// A pass schedule skips the camera forward: `taa` reprojects its history instead of
@@ -168,6 +171,7 @@ impl LightingInterlace {
         self.skip_contact |= !schedules.contact.runs(self.frame);
         self.skip_gi_resolve |= !schedules.gi_resolve.runs(self.frame);
         self.skip_forward = !self.enabled && !schedules.forward.runs(self.frame);
+        self.forward_period = if self.enabled { 1 } else { schedules.forward.period.max(1) };
         self.hold_gi_update = !schedules.gi_update.runs(self.frame);
         // Reconstruction of a held screen-space signal: when it was rendered on the previous
         // frame, the lookup goes through `previous_view_proj` (exact for static geometry).
