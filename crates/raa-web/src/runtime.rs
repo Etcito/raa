@@ -849,6 +849,9 @@ pub async fn read_capture_texture(
         wgpu::TextureFormat::Rgba32Float => (16, wgpu::TextureAspect::All),
         wgpu::TextureFormat::Rgba16Float => (8, wgpu::TextureAspect::All),
         wgpu::TextureFormat::R32Float => (4, wgpu::TextureAspect::All),
+        // G-buffer planes (prepass normal / material) for dataset captures.
+        wgpu::TextureFormat::Rgba8Unorm => (4, wgpu::TextureAspect::All),
+        wgpu::TextureFormat::Rg16Float => (4, wgpu::TextureAspect::All),
         wgpu::TextureFormat::Depth32Float => (4, wgpu::TextureAspect::DepthOnly),
         format => {
             return Err(RaaError::Unsupported(format!(
