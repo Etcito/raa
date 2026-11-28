@@ -239,7 +239,12 @@ fn raa_opaque_lighting(in: MaterialInput, shaded: MaterialOutput) -> vec4<f32> {
     }
     if !capture && !unlit && raa_feature_enabled(RAA_DDGI_GI_FEATURE)
         && !raa_feature_enabled(RAA_DIRECT_ONLY_FEATURE) {
-        let ddgi = raa_ddgi_evaluate(c.position, s.normal, c.view_dir, c.frag.xy,
+        // Held by a pass schedule: the previous frame's screen resolve, read where the point was.
+        var ddgi_frag = c.frag.xy;
+        if (raa_held_signals() & 4u) != 0u {
+            ddgi_frag = raa_previous_frag_of(c.position, c.frag.xy);
+        }
+        let ddgi = raa_ddgi_evaluate(c.position, s.normal, c.view_dir, ddgi_frag,
             raa_frame.camera_pos.xyz);
         spherical_debug = ddgi.debug;
         c.spherical_diffuse = ddgi.diffuse;

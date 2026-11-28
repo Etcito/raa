@@ -133,9 +133,19 @@ fn raa_previous_model(r: RaaPreviousInstanceGpu) -> mat4x4<f32> {
 @group(0) @binding(0) var<uniform> raa_frame: FrameGpu;
 
 // Per-pass schedules (raa-pipeline PassSchedules): the held screen-space signals that are the
-// previous frame's (reserved2[0].y bits: 0 AO, 1 contact shadow).
+// previous frame's (reserved2[0].y bits: 0 AO, 1 contact shadow, 2 DDGI screen resolve).
 fn raa_held_signals() -> u32 {
     return bitcast<u32>(raa_frame.reserved2[0].y);
+}
+
+// Fragment coordinates (pixel centre convention) of world point `world` on the previous frame;
+// `fallback` when it was behind the previous camera.
+fn raa_previous_frag_of(world: vec3<f32>, fallback: vec2<f32>) -> vec2<f32> {
+    let c = raa_frame.previous_view_proj * vec4<f32>(world, 1.0);
+    if c.w <= 1e-6 {
+        return fallback;
+    }
+    return (c.xy / c.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * raa_frame.viewport.xy;
 }
 
 // The pixel the fragment's surface point had on the previous frame (through

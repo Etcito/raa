@@ -125,6 +125,8 @@ pub struct LightingInterlace {
     pub reproject_ao: bool,
     /// Same for the contact shadow (bit 1).
     pub reproject_contact: bool,
+    /// Same for the DDGI screen resolve (bit 2).
+    pub reproject_gi: bool,
 }
 
 impl LightingInterlace {
@@ -159,12 +161,15 @@ impl LightingInterlace {
         let fresh = |s: PassSchedule| previous.is_some_and(|n| s.runs(n));
         self.reproject_ao = !self.enabled && self.skip_ao && fresh(schedules.ao);
         self.reproject_contact = !self.enabled && self.skip_contact && fresh(schedules.contact);
+        self.reproject_gi = !self.enabled && self.skip_gi_resolve && fresh(schedules.gi_resolve);
         self
     }
     /// `FrameGpu.reserved2[0].y` (u32 bits): bit 0 the AO texture, bit 1 the contact shadow
-    /// texture is the previous frame's and is read at the fragment's previous pixel.
+    /// texture, bit 2 the DDGI screen resolve is the previous frame's and is read at the fragment's previous pixel.
     pub fn held_word(&self) -> u32 {
-        u32::from(self.reproject_ao) | (u32::from(self.reproject_contact) << 1)
+        u32::from(self.reproject_ao)
+            | (u32::from(self.reproject_contact) << 1)
+            | (u32::from(self.reproject_gi) << 2)
     }
     /// R frame (n even): the forward evaluates the signals at the phase pixels.
     pub fn real(&self) -> bool {
