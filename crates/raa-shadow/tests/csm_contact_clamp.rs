@@ -22,7 +22,8 @@ fn compact(text: &str) -> String {
 fn contact_load_is_clamped_to_the_texture_dimensions_minus_one() {
     let body = compact(slot_shadow());
     let size = "letcontact_size=vec2<i32>(textureDimensions(raa_contact_tex));";
-    let clamp = "letcontact_px=clamp(vec2<i32>(frag.xy),vec2<i32>(0),contact_size-vec2<i32>(1));";
+    // `contact_at` is the fragment's pixel, or its previous pixel while a pass schedule holds the contact texture.
+    let clamp = "letcontact_px=clamp(contact_at,vec2<i32>(0),contact_size-vec2<i32>(1));";
     let load = "letcontact=textureLoad(raa_contact_tex,contact_px,0).r;";
     let size_at = body
         .find(size)
