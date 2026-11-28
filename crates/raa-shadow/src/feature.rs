@@ -123,6 +123,8 @@ struct ShadowState {
     /// This frame renders the cascades although `skip_cascades` is set (no rendered cascades
     /// to keep: first frame, new array).
     force_cascades: bool,
+    /// The one cascade layer this frame renders (pass schedule cascade round-robin).
+    round_robin: Option<usize>,
     /// What the last prepare computed (diagnostics).
     stats: ShadowStats,
     /// The camera projection of the frame (`set_projection`), `None` until given.
@@ -312,10 +314,24 @@ impl FeaturePass for ShadowPass {
         // and splits the cascade layers were last rendered with (OIT, fur shells and opaque
         // particles sample those maps on that frame); it renders fresh ones only when there is
         // nothing to keep.
-        let skip = ctx.lighting.interlace().skip_cascades;
+        let interlace = ctx.lighting.interlace();
+        let skip = interlace.skip_cascades;
         let kept = st.rendered.filter(|_| skip);
         st.force_cascades = skip && kept.is_none();
-        let (matrices, splits) = kept.unwrap_or((frame.matrices, frame.splits));
+        // Cascade round-robin (pass schedule): this frame renders one cascade with its fresh
+        // matrix; the others keep the matrices their layers were rendered with.
+        let count = desc.cascades.clamp(1, CASCADES as u32) as u64;
+        st.round_robin = None;
+        let (matrices, splits) = match (kept, st.rendered) {
+            (Some(kept), _) => kept,
+            (None, Some((mut matrices, _))) if interlace.cascade_round_robin => {
+                let layer = (interlace.frame % count) as usize;
+                matrices[layer] = frame.matrices[layer];
+                st.round_robin = Some(layer);
+                (matrices, frame.splits)
+            }
+            _ => (frame.matrices, frame.splits),
+        };
         if kept.is_none() {
             st.rendered = Some((matrices, splits));
         }
@@ -408,6 +424,9 @@ impl FeaturePass for ShadowPass {
         } else {
             0
         };
+        if let Some(layer) = st.round_robin.filter(|_| cascades > 0) {
+            return casters.record_cascade(ctx.gpu, ctx.encoder, &self.lit, &st.heroes, layer);
+        }
         casters.record(ctx.gpu, ctx.encoder, &self.lit, &st.heroes, cascades)
     }
 }
@@ -832,6 +851,7 @@ impl ShadowFeature {
             uniform: [0; SHADOW_GPU_SIZE],
             rendered: None,
             force_cascades: false,
+            round_robin: None,
             stats: ShadowStats::default(),
             proj: None,
             vsm: None,

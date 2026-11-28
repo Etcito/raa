@@ -43,6 +43,8 @@ const PHASE_KEYS: [&str; 6] = [
     "forwardPhase",
 ];
 
+const ROUND_ROBIN_KEY: &str = "cascadesRoundRobin";
+
 pub fn family() -> Box<dyn NodeFamily> {
     Box::new(PassScheduleFamily)
 }
@@ -91,8 +93,12 @@ pub fn schedules_from_params(params: &[(String, ParamValue)]) -> PassSchedules {
         }
         PassSchedule::new(period, phase)
     };
+    let round_robin = params
+        .iter()
+        .any(|(key, value)| key == ROUND_ROBIN_KEY && *value == ParamValue::Bool(true));
     PassSchedules {
         cascades: of(0),
+        cascades_round_robin: round_robin,
         ao: of(1),
         contact: of(2),
         gi_resolve: of(3),
@@ -124,6 +130,16 @@ impl NodeFamily for PassScheduleFamily {
                 ParamValue::Int(0),
             ));
         }
+        let mut round_robin = param(
+            ROUND_ROBIN_KEY,
+            "One cascade per frame (round-robin)",
+            PASSES[0].1,
+            ParamKind::Bool,
+            ParamValue::Bool(false),
+        );
+        round_robin.options = &[];
+        round_robin.unit = "";
+        params.insert(2, round_robin);
         vec![NodeTypeSpec {
             id: TYPE,
             version: 1,
@@ -155,7 +171,7 @@ mod tests {
     fn schedule_node_params_map_to_pass_schedules() {
         let c = Catalog::build();
         let node = c.node(TYPE).expect("schedule node");
-        assert_eq!(node.params.len(), 12);
+        assert_eq!(node.params.len(), 13);
         let params = vec![
             ("cascadesPeriod".to_string(), ParamValue::Enum("2".into())),
             ("aoPeriod".to_string(), ParamValue::Enum("2".into())),

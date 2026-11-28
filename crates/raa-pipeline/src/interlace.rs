@@ -87,6 +87,9 @@ impl PassSchedule {
 pub struct PassSchedules {
     /// `shadow.csm` cascades (the hero layers always render; matrices frozen while held).
     pub cascades: PassSchedule,
+    /// `shadow.csm` renders one cascade per frame in turn (each cascade every N frames, the
+    /// same work every frame) instead of all of them on the frames of `cascades`.
+    pub cascades_round_robin: bool,
     /// Primary `ao.gtao`.
     pub ao: PassSchedule,
     /// Primary `shadow.contact`.
@@ -131,6 +134,8 @@ pub struct LightingInterlace {
     /// The period of the forward's pass schedule (1 without one): `taa` weights a rendered
     /// scene colour by it, since its history is reprojected that many times per new sample.
     pub forward_period: u32,
+    /// `shadow.csm` renders only cascade `frame % cascade count` this frame.
+    pub cascade_round_robin: bool,
     /// A pass schedule keeps the DDGI probe update batch off this frame.
     pub hold_gi_update: bool,
     /// A pass schedule skips the camera forward: `taa` reprojects its history instead of
@@ -173,6 +178,7 @@ impl LightingInterlace {
         self.skip_forward = !self.enabled && !schedules.forward.runs(self.frame);
         self.forward_period = if self.enabled { 1 } else { schedules.forward.period.max(1) };
         self.hold_gi_update = !schedules.gi_update.runs(self.frame);
+        self.cascade_round_robin = !self.enabled && schedules.cascades_round_robin;
         // Reconstruction of a held screen-space signal: when it was rendered on the previous
         // frame, the lookup goes through `previous_view_proj` (exact for static geometry).
         // "layers-interlaced" keeps its own reconstruction (pass.lighting.reconstruct).

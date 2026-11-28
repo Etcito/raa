@@ -383,6 +383,22 @@ impl Casters {
         Ok(())
     }
 
+    /// [`record`](Self::record) with the single cascade layer `layer` (cascade round-robin)
+    /// and every hero layer.
+    pub(crate) fn record_cascade(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        lit: &LitHandle,
+        heroes: &[Option<Mat4>; MAX_HERO_LIGHTS],
+        layer: usize,
+    ) -> Result<(), RaaError> {
+        if let Some(view) = self.layers.get(layer) {
+            self.record_layer(gpu, encoder, lit, view, LABELS[layer], layer)?;
+        }
+        self.record(gpu, encoder, lit, heroes, 0)
+    }
+
     /// Renders caster list `list` into `view` in one depth-only pass (groups 0 and 2 bound).
     fn record_layer(
         &self,
