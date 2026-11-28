@@ -17,18 +17,31 @@ pub const TYPE: &str = "pass.schedule";
 pub const PERIODS: [&str; 3] = ["1", "2", "4"];
 
 /// `(key prefix, group)` of the scheduled passes, in [`PassSchedules`] field order.
-pub const PASSES: [(&str, &str); 5] = [
+pub const PASSES: [(&str, &str); 6] = [
     ("cascades", "Sun shadow cascades (shadow.csm)"),
     ("ao", "Ambient occlusion (ao.gtao)"),
     ("contact", "Contact shadows (shadow.contact)"),
     ("giResolve", "DDGI screen resolve (gi.ddgi)"),
+    ("giUpdate", "DDGI probe update batches (gi.ddgi)"),
     ("forward", "Forward shading (forward; pass.taa reprojects the skipped frames)"),
 ];
 
-const PERIOD_KEYS: [&str; 5] =
-    ["cascadesPeriod", "aoPeriod", "contactPeriod", "giResolvePeriod", "forwardPeriod"];
-const PHASE_KEYS: [&str; 5] =
-    ["cascadesPhase", "aoPhase", "contactPhase", "giResolvePhase", "forwardPhase"];
+const PERIOD_KEYS: [&str; 6] = [
+    "cascadesPeriod",
+    "aoPeriod",
+    "contactPeriod",
+    "giResolvePeriod",
+    "giUpdatePeriod",
+    "forwardPeriod",
+];
+const PHASE_KEYS: [&str; 6] = [
+    "cascadesPhase",
+    "aoPhase",
+    "contactPhase",
+    "giResolvePhase",
+    "giUpdatePhase",
+    "forwardPhase",
+];
 
 pub fn family() -> Box<dyn NodeFamily> {
     Box::new(PassScheduleFamily)
@@ -83,7 +96,8 @@ pub fn schedules_from_params(params: &[(String, ParamValue)]) -> PassSchedules {
         ao: of(1),
         contact: of(2),
         gi_resolve: of(3),
-        forward: of(4),
+        gi_update: of(4),
+        forward: of(5),
     }
 }
 
@@ -141,7 +155,7 @@ mod tests {
     fn schedule_node_params_map_to_pass_schedules() {
         let c = Catalog::build();
         let node = c.node(TYPE).expect("schedule node");
-        assert_eq!(node.params.len(), 10);
+        assert_eq!(node.params.len(), 12);
         let params = vec![
             ("cascadesPeriod".to_string(), ParamValue::Enum("2".into())),
             ("aoPeriod".to_string(), ParamValue::Enum("2".into())),

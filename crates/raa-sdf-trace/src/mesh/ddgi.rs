@@ -1307,7 +1307,10 @@ impl FeaturePass for DdgiPass {
             1
         };
         self.idle_frames += 1;
-        let budget = if self.idle_frames >= interval || warmup.is_some() {
+        // A pass schedule (LightingInterlace::hold_gi_update) keeps the steady-state batch off
+        // the frames of other phases: it fires on the next frame of its own phase.
+        let scheduled = !ctx.lighting.interlace().hold_gi_update;
+        let budget = if (self.idle_frames >= interval && scheduled) || warmup.is_some() {
             batch
         } else {
             0

@@ -93,6 +93,9 @@ pub struct PassSchedules {
     pub contact: PassSchedule,
     /// `gi.ddgi` screen resolve (the probe update is time-sliced by its own `budgetMs`).
     pub gi_resolve: PassSchedule,
+    /// `gi.ddgi` probe update: its time-sliced batches (budgetMs) only start on frames of this
+    /// schedule, so the update bursts land on the frames the recipe leaves light.
+    pub gi_update: PassSchedule,
     /// The camera `forward` pass in lightingOutput "combined" (with its contributors, the sky
     /// background among them). Off its schedule the scene colour is not rendered: the prepass
     /// still gives the frame's depth and motion and `taa` outputs its history reprojected by
@@ -125,6 +128,8 @@ pub struct LightingInterlace {
     pub skip_gi_resolve: bool,
     /// The signal rates of the mode (default with the mode off).
     pub signals: InterlaceSignals,
+    /// A pass schedule keeps the DDGI probe update batch off this frame.
+    pub hold_gi_update: bool,
     /// A pass schedule skips the camera forward: `taa` reprojects its history instead of
     /// resolving a new scene colour.
     pub skip_forward: bool,
@@ -163,6 +168,7 @@ impl LightingInterlace {
         self.skip_contact |= !schedules.contact.runs(self.frame);
         self.skip_gi_resolve |= !schedules.gi_resolve.runs(self.frame);
         self.skip_forward = !self.enabled && !schedules.forward.runs(self.frame);
+        self.hold_gi_update = !schedules.gi_update.runs(self.frame);
         // Reconstruction of a held screen-space signal: when it was rendered on the previous
         // frame, the lookup goes through `previous_view_proj` (exact for static geometry).
         // "layers-interlaced" keeps its own reconstruction (pass.lighting.reconstruct).
