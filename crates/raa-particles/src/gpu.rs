@@ -71,6 +71,9 @@ pub(crate) fn kind_index(kind: ParticleKind) -> u32 {
         ParticleKind::Snow => 1,
         ParticleKind::Confetti => 2,
         ParticleKind::Sparkles => 3,
+        ParticleKind::Smoke => 4,
+        ParticleKind::Flame => 5,
+        ParticleKind::Spark => 6,
     }
 }
 

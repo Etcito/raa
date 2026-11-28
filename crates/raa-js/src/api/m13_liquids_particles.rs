@@ -157,8 +157,11 @@ fn kind(name: &str) -> Result<ParticleKind, RaaError> {
         "snow" => Ok(ParticleKind::Snow),
         "confetti" => Ok(ParticleKind::Confetti),
         "sparkles" => Ok(ParticleKind::Sparkles),
+        "smoke" => Ok(ParticleKind::Smoke),
+        "flame" => Ok(ParticleKind::Flame),
+        "spark" => Ok(ParticleKind::Spark),
         other => Err(invalid(format!(
-            "unknown emitter kind '{other}' (expected splash, snow, confetti or sparkles)"
+            "unknown emitter kind '{other}' (expected splash, snow, confetti, sparkles, smoke, flame or spark)"
         ))),
     }
 }

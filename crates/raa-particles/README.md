@@ -1,17 +1,18 @@
 # raa-particles
 
-GPU particles for the RAA lit renderer: emitters of four effect families, a fixed-step
+GPU particles for the RAA lit renderer: emitters of seven effect families, a fixed-step
 compute simulation and two draw stages. Depends on raa-core, raa-math, raa-pipeline,
 raa-lit and raa-shader; raa-brdf and raa-transmission are dev-dependencies for the
 variants test.
 
 ## Public items
 
-- `ParticleKind`: `Splash`, `Snow`, `Confetti`, `Sparkles`.
+- `ParticleKind`: `Splash`, `Snow`, `Confetti`, `Sparkles`, `Smoke`, `Flame`, `Spark`.
 - `EmitterDesc`: kind, position, direction, spread, rate, lifetime, speed, size, gravity,
-  drag, colours, emissive strength, splash body opacity, spawn volume, ground plane, particle cap and seed.
-  - `EmitterDesc::for_kind(kind)`: per-kind defaults (gravity 9.81 except snow 1.0 and
-    sparkles 0; splash default rate 0, snow/confetti/sparkles emit continuously).
+  drag, colours, emissive strength, body opacity, spawn volume, ground plane, particle cap and seed.
+  - `EmitterDesc::for_kind(kind)`: per-kind defaults (gravity 9.81 except snow 1.0,
+    sparkles 0, smoke -0.6 and flame -2; splash and spark default rate 0, the others emit
+    continuously).
   - `EmitterDesc::validate()`: refuses with `particles.invalid`, naming the offending
     field. Every number is finite; direction non-zero; spread in `[0, pi]`; rate `>= 0`;
     lifetime `0 < min <= max`; speed `0 <= min <= max`; size `0 < min <= max`; drag
@@ -60,14 +61,18 @@ A dead slot has `age >= life`. Size is in metres; rotation is a roll angle in ra
 - `particles.sim` (compute, order 50): spawns by atomic counter from the accumulated rate
   and bursts with the seeded PCG hash, then integrates gravity, drag and the ground bounce
   (restitution 0.3). Confetti flutters (spin plus lift from its orientation), snow drifts
-  with curl noise, splash is ballistic and sparkles drift.
+  with curl noise, splash is ballistic, sparkles drift and flame wanders on a small curl
+  noise; smoke and spark are ballistic.
 - `particles.opaque` (contributor, order 600): confetti and snow as camera-facing or
   oriented quads with alpha-to-coverage, shaded through the installed Shadow, Ao, Ambient
   and Direct slots (the winners are snapshotted at install).
-- `particles.blend` (pass, order 85): splash with env fresnel, premultiplied (blended
-  from a clear water droplet to an opaque lit droplet by the emitter opacity), and sparkles
-  additive emissive with a twinkle. It copies `hdr.src` to `hdr.dst`, applies a soft depth
-  fade against `depth`, then swaps; without such emitters it records nothing.
+- `particles.blend` (pass, order 85): splash with env fresnel and smoke puffs, both
+  premultiplied (splash blends from a clear water droplet to an opaque lit droplet by the
+  emitter opacity; smoke grows, turns and uses the opacity as its peak alpha), plus
+  additive sparkles (twinkle), flames (palette colour ramp over life, shrinking) and sparks
+  (thin velocity-stretched tracers). It copies `hdr.src` to `hdr.dst`, applies a soft depth
+  fade against `depth` (0.3 m for smoke), then swaps; without such emitters it records
+  nothing.
 
 ## Fixed-step catch-up rule
 

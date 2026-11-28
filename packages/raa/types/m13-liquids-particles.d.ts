@@ -5,8 +5,37 @@
 // (scripts/build-package.sh): `Vec3` comes from there, and the `Engine` interface below
 // merges with the v0 declaration of the same name.
 
-/** Language of one emitter: its look and motion family. */
-export type EmitterKind = 'splash' | 'snow' | 'confetti' | 'sparkles';
+/**
+ * Language of one emitter: its look and motion family.
+ *
+ * Per-kind defaults (every field below can override them):
+ * - `splash`: rate 0, gravity 9.81, ballistic droplets;
+ * - `snow`: rate 400, lifetime [6, 10], gravity 1, curl-noise drift;
+ * - `confetti`: rate 120, lifetime [3, 5], gravity 9.81, fluttering spin and lift;
+ * - `sparkles`: rate 60, gravity 0, additive twinkling points;
+ * - `smoke`: direction [0, 1, 0], spread 0.35, rate 30, lifetime [1.2, 2.4],
+ *   speed [0.3, 0.9], size [0.06, 0.12], gravity -0.6, drag 1.5,
+ *   colour (0.62, 0.62, 0.64), emissive 0, opacity 0.35, volume [0, 0, 0],
+ *   maxParticles 2048; soft alpha-blended puffs that grow and rotate;
+ * - `flame`: direction [0, 1, 0], spread 0.15, rate 400, lifetime [0.25, 0.55],
+ *   speed [3, 6], size [0.08, 0.18], gravity -2, drag 1.2, palette (1, 0.95, 0.7) ->
+ *   (1, 0.6, 0.1) -> (0.9, 0.2, 0.02) -> (0.12, 0.1, 0.1), emissive 6, opacity 0,
+ *   volume [0, 0, 0], maxParticles 4096; additive flames whose colour ramps over the
+ *   palette by age;
+ * - `spark`: direction [0, 1, 0], spread 1, rate 0, lifetime [0.15, 0.45], speed [2, 7],
+ *   size [0.008, 0.016], gravity 9.81, drag 0.8, palette (1, 0.95, 0.75) ->
+ *   (1, 0.55, 0.12) -> (0.8, 0.15, 0.03), emissive 10, opacity 0, volume [0, 0, 0],
+ *   maxParticles 1024; additive hot streaks for bursts.
+ *   All new kinds have no ground plane by default and seed 1.
+ */
+export type EmitterKind =
+  | 'splash'
+  | 'snow'
+  | 'confetti'
+  | 'sparkles'
+  | 'smoke'
+  | 'flame'
+  | 'spark';
 
 /**
  * One particle emitter for {@link Engine.addEmitter} and {@link Engine.setEmitter}.
@@ -39,8 +68,9 @@ export interface EmitterDesc {
   /** Emissive strength added to the palette colour, >= 0. */
   emissive?: number;
   /**
-   * Splash droplet body opacity in [0, 1]: 0 a clear water droplet, 1 an opaque lit
-   * droplet of the palette colour (mud). Other kinds ignore it.
+   * Body opacity in [0, 1]: for splash 0 is a clear water droplet and 1 an opaque lit
+   * droplet of the palette colour (mud); for smoke it is the peak alpha of a puff.
+   * Other kinds ignore it.
    */
   opacity?: number;
   /** Half extents of the spawn volume around `position`, metres, each >= 0. */

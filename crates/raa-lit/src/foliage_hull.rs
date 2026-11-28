@@ -393,8 +393,7 @@ fn removed_faces(
             if !removed[face] {
                 continue;
             }
-            for k in 0..3 {
-                let next = neighbours[face][k];
+            for (k, &next) in neighbours[face].iter().enumerate() {
                 if next >= count || !removed[next] {
                     uses.push(faces[face].vertices[k]);
                 }
@@ -424,8 +423,7 @@ fn removed_faces(
             if !removed[face] {
                 continue;
             }
-            for k in 0..3 {
-                let next = neighbours[face][k];
+            for (k, &next) in neighbours[face].iter().enumerate() {
                 let (a, b) = (faces[face].vertices[k], faces[face].vertices[(k + 1) % 3]);
                 if next < count && !removed[next] && inverted(a, b) {
                     removed[next] = true;
@@ -499,8 +497,7 @@ fn insert_point(
         if !visible[face_index] {
             continue;
         }
-        for k in 0..3 {
-            let next = neighbours[face_index][k];
+        for (k, &next) in neighbours[face_index].iter().enumerate() {
             if next >= faces.len() || !visible[next] {
                 horizon.push((face.vertices[k], face.vertices[(k + 1) % 3]));
             }

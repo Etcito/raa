@@ -42,7 +42,9 @@
 //! 6. `velocity = dir * speed`; `rotation = 2pi * u8`.
 //! 7. `color_index = h9 % colors.len()`, where `h9` is the hash state left
 //!    after the nine draws. An empty palette (only possible for an
-//!    unvalidated description) yields index 0.
+//!    unvalidated description) yields index 0. Flame and spark ignore it at
+//!    draw time: their palette is an ordered colour ramp over the particle's
+//!    age, but the sample is otherwise the same recipe as every other kind.
 //!
 //! Unvalidated descriptions never panic: a zero-length direction falls back
 //! to `[0, 1, 0]`.

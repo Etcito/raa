@@ -37,8 +37,16 @@ struct ParticleEmitterGpu {
 
 // Extra length of a splash droplet per m/s of speed.
 const PARTICLES_STRETCH_PER_SPEED: f32 = 0.03;
+// Extra length of a flame per m/s of speed (larger than a droplet).
+const PARTICLES_FLAME_STRETCH_PER_SPEED: f32 = 0.08;
+// Extra length of a spark tracer per m/s of speed.
+const PARTICLES_SPARK_STRETCH_PER_SPEED: f32 = 0.035;
+// A flame keeps 40% of its size at the end of its life.
+const PARTICLES_FLAME_END_SIZE: f32 = 0.4;
 // Distance over which a particle fades in front of the scene depth (m).
 const PARTICLES_SOFT_DISTANCE: f32 = 0.1;
+// Smoke is much softer than a droplet, so it fades over a wider depth band (m).
+const PARTICLES_SOFT_DISTANCE_SMOKE: f32 = 0.3;
 // Water F0 of the splash fresnel.
 const PARTICLES_SPLASH_F0: f32 = 0.02;
 const PARTICLES_SPLASH_ALPHA: f32 = 0.65;
@@ -61,6 +69,8 @@ struct ParticlesBlendVaryings {
     @location(7) @interpolate(flat, either) hash: f32,
     // Splash droplet body opacity in [0, 1] (EmitterDesc.opacity).
     @location(8) @interpolate(flat, either) opacity: f32,
+    // Normalised age in [0, 1] (smoke alpha, flame/spark colour and brightness ramps).
+    @location(9) @interpolate(flat, either) life_t: f32,
 }
 
 // PCG-RXS-M-XS, the hash of the simulation (sim.wgsl `pcg_hash`).
@@ -72,6 +82,20 @@ fn particles_hash(v: u32) -> u32 {
 
 fn particles_unit(h: u32) -> f32 {
     return f32(h >> 8u) / 16777216.0;
+}
+
+// The palette as an ordered ramp: linear interpolation across the entries at `t` in
+// [0, 1] (flame and spark colours over life). One colour is constant.
+fn particles_palette_ramp(eid: u32, t: f32) -> vec3<f32> {
+    let em = particles_emitters[eid];
+    let count = max(em.header.w, 1u);
+    if (count <= 1u) {
+        return em.colors[0u].rgb;
+    }
+    let x = clamp(t, 0.0, 1.0) * f32(count - 1u);
+    let i0 = min(u32(floor(x)), count - 1u);
+    let i1 = min(i0 + 1u, count - 1u);
+    return mix(em.colors[i0].rgb, em.colors[i1].rgb, x - floor(x));
 }
 
 fn particles_corner(i: u32) -> vec2<f32> {
@@ -129,6 +153,7 @@ fn particles_blend_vertex(vertex: u32, slot: u32, stretch: bool) -> ParticlesBle
     out.emissive = particles_emitters[eid].direction_emissive.w;
     out.hash = particles_unit(particles_hash(slot));
     out.opacity = clamp(particles_emitters[eid].body.x, 0.0, 1.0);
+    out.life_t = 0.0;
     return out;
 }
 
@@ -141,9 +166,9 @@ fn particles_view_distance(frag_xy: vec2<f32>, depth: f32) -> f32 {
     return length(v.xyz / v.w);
 }
 
-// Soft depth fade: saturate((scene distance - particle distance) / 0.1 m); 1 over the
+// Soft depth fade: saturate((scene distance - particle distance) / `soft` m); 1 over the
 // cleared depth (nothing behind the particle).
-fn particles_soft_fade(frag: vec4<f32>) -> f32 {
+fn particles_soft_fade_at(frag: vec4<f32>, soft: f32) -> f32 {
     let dims = vec2<i32>(textureDimensions(particles_depth));
     let pixel = clamp(vec2<i32>(frag.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let scene_depth = textureLoad(particles_depth, pixel, 0);
@@ -152,7 +177,17 @@ fn particles_soft_fade(frag: vec4<f32>) -> f32 {
     }
     let scene = particles_view_distance(frag.xy, scene_depth);
     let particle = particles_view_distance(frag.xy, frag.z);
-    return saturate((scene - particle) / PARTICLES_SOFT_DISTANCE);
+    return saturate((scene - particle) / soft);
+}
+
+// The droplet/sparkle depth band (0.1 m).
+fn particles_soft_fade(frag: vec4<f32>) -> f32 {
+    return particles_soft_fade_at(frag, PARTICLES_SOFT_DISTANCE);
+}
+
+// Normalised age of a live particle (0 for a dead slot, whose life is 0).
+fn particles_life_t(p: ParticleState) -> f32 {
+    return clamp(p.pos_age.w / max(p.vel_life.w, 1e-6), 0.0, 1.0);
 }
 
 @vertex
@@ -169,6 +204,145 @@ fn vs_sparkles(
     @builtin(instance_index) slot: u32,
 ) -> ParticlesBlendVaryings {
     return particles_blend_vertex(vertex, slot, false);
+}
+
+// A smoke puff: a camera-facing square that grows over life and turns by its spawn
+// rotation plus a slow per-particle spin.
+@vertex
+fn vs_smoke(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> ParticlesBlendVaryings {
+    let p = particles_state[slot];
+    let eid = min(vertex / 6u, arrayLength(&particles_emitters) - 1u);
+    let corner = particles_corner(vertex % 6u);
+    let center = p.pos_age.xyz;
+    let t = particles_life_t(p);
+    let h = particles_hash(slot);
+    let hash = particles_unit(h);
+    let spin = mix(0.6, 2.0, hash) * select(-1.0, 1.0, (h & 1u) == 0u);
+    let angle = p.rotation + spin * p.pos_age.w;
+    let cs = cos(angle);
+    let sn = sin(angle);
+    let q = vec2<f32>(cs * corner.x - sn * corner.y, sn * corner.x + cs * corner.y);
+
+    let side = raa_frame.inv_view[0].xyz;
+    let axis = raa_frame.inv_view[1].xyz;
+    let facing = raa_frame.inv_view[2].xyz;
+    let grow = 1.0 + 2.5 * t;
+    let extent = 0.5 * p.size * grow;
+    let world = center + side * (q.x * extent) + axis * (q.y * extent);
+
+    let alive = p.pos_age.w < p.vel_life.w && p.size > 0.0;
+    var out: ParticlesBlendVaryings;
+    out.clip = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), raa_frame.view_proj * vec4<f32>(world, 1.0), alive);
+    out.world_position = world;
+    out.corner = q;
+    out.side = side;
+    out.axis = axis;
+    out.facing = facing;
+    let count = max(particles_emitters[eid].header.w, 1u);
+    out.color = particles_emitters[eid].colors[min(p.color_index, count - 1u) & 7u].rgb;
+    out.emissive = particles_emitters[eid].direction_emissive.w;
+    out.hash = hash;
+    out.opacity = clamp(particles_emitters[eid].body.x, 0.0, 1.0);
+    out.life_t = t;
+    return out;
+}
+
+// A flame: the splash stretch along the projected velocity, with a larger factor and a
+// size that shrinks to 40% at the end of life. Its colour is the palette ramp at `t`.
+@vertex
+fn vs_flame(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> ParticlesBlendVaryings {
+    let p = particles_state[slot];
+    let eid = min(vertex / 6u, arrayLength(&particles_emitters) - 1u);
+    let corner = particles_corner(vertex % 6u);
+    let center = p.pos_age.xyz;
+    let t = particles_life_t(p);
+    let size = p.size * mix(1.0, PARTICLES_FLAME_END_SIZE, t);
+
+    var side = raa_frame.inv_view[0].xyz;
+    var axis = raa_frame.inv_view[1].xyz;
+    var facing = raa_frame.inv_view[2].xyz;
+    let to_cam = normalize(raa_frame.camera_pos.xyz - center);
+    let v = p.vel_life.xyz;
+    let speed = length(v);
+    let along = v - to_cam * dot(v, to_cam);
+    if (length(along) > 1e-4) {
+        axis = normalize(along);
+        side = normalize(cross(axis, to_cam));
+        facing = to_cam;
+    }
+    let extent = vec2<f32>(
+        0.5 * size,
+        0.5 * (size + speed * PARTICLES_FLAME_STRETCH_PER_SPEED),
+    );
+    let world = center + side * (corner.x * extent.x) + axis * (corner.y * extent.y);
+
+    let alive = p.pos_age.w < p.vel_life.w && p.size > 0.0;
+    var out: ParticlesBlendVaryings;
+    out.clip = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), raa_frame.view_proj * vec4<f32>(world, 1.0), alive);
+    out.world_position = world;
+    out.corner = corner;
+    out.side = side;
+    out.axis = axis;
+    out.facing = facing;
+    out.color = particles_palette_ramp(eid, t);
+    out.emissive = particles_emitters[eid].direction_emissive.w;
+    out.hash = particles_unit(particles_hash(slot));
+    out.opacity = clamp(particles_emitters[eid].body.x, 0.0, 1.0);
+    out.life_t = t;
+    return out;
+}
+
+// A spark: a thin additive tracer stretched along the velocity (length = size + speed x
+// 0.035), with the palette ramp colour over life.
+@vertex
+fn vs_spark(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> ParticlesBlendVaryings {
+    let p = particles_state[slot];
+    let eid = min(vertex / 6u, arrayLength(&particles_emitters) - 1u);
+    let corner = particles_corner(vertex % 6u);
+    let center = p.pos_age.xyz;
+    let t = particles_life_t(p);
+
+    var side = raa_frame.inv_view[0].xyz;
+    var axis = raa_frame.inv_view[1].xyz;
+    var facing = raa_frame.inv_view[2].xyz;
+    let to_cam = normalize(raa_frame.camera_pos.xyz - center);
+    let v = p.vel_life.xyz;
+    let speed = length(v);
+    let along = v - to_cam * dot(v, to_cam);
+    if (length(along) > 1e-4) {
+        axis = normalize(along);
+        side = normalize(cross(axis, to_cam));
+        facing = to_cam;
+    }
+    let extent = vec2<f32>(
+        0.5 * p.size,
+        0.5 * (p.size + speed * PARTICLES_SPARK_STRETCH_PER_SPEED),
+    );
+    let world = center + side * (corner.x * extent.x) + axis * (corner.y * extent.y);
+
+    let alive = p.pos_age.w < p.vel_life.w && p.size > 0.0;
+    var out: ParticlesBlendVaryings;
+    out.clip = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), raa_frame.view_proj * vec4<f32>(world, 1.0), alive);
+    out.world_position = world;
+    out.corner = corner;
+    out.side = side;
+    out.axis = axis;
+    out.facing = facing;
+    out.color = particles_palette_ramp(eid, t);
+    out.emissive = particles_emitters[eid].direction_emissive.w;
+    out.hash = particles_unit(particles_hash(slot));
+    out.opacity = clamp(particles_emitters[eid].body.x, 0.0, 1.0);
+    out.life_t = t;
+    return out;
 }
 
 // The env specular radiance along `dir` (mip 0: a droplet is a mirror); the flat ambient
@@ -249,5 +423,91 @@ fn fs_sparkles(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
         discard;
     }
     let glow = max(v.color, vec3<f32>(0.0)) * max(v.emissive, 0.0) * twinkle * shape * fade;
+    return vec4<f32>(glow, 0.0);
+}
+
+// A soft smoke puff: a procedural noise-wobbled radial falloff, alpha = peak opacity x
+// fast rise over the first 10% of life x fade-out over the rest, tinted by ambient + sun
+// with a sphere-like normal (so it is grey, not white, at night) and fogged. Premultiplied.
+@fragment
+fn fs_smoke(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
+    let fade = particles_soft_fade_at(v.clip, PARTICLES_SOFT_DISTANCE_SMOKE);
+    let t = clamp(v.life_t, 0.0, 1.0);
+    let r2 = dot(v.corner, v.corner);
+    let r = sqrt(r2);
+    let ang = atan2(v.corner.y, v.corner.x);
+    let time = raa_frame.camera_pos.w;
+    let wob = 0.10 * sin(ang * 3.0 + v.hash * 6.283 + time * 0.6)
+        + 0.06 * sin(ang * 5.0 - v.hash * 11.0 + time * 1.1);
+    let shape = 1.0 - smoothstep(0.25, 1.0, r + wob);
+    let rise = smoothstep(0.0, 0.1, t);
+    let fall = 1.0 - smoothstep(0.1, 1.0, t);
+    let alpha = clamp(v.opacity, 0.0, 1.0) * rise * fall * shape * fade;
+
+    let n = normalize(
+        normalize(v.side) * v.corner.x + normalize(v.axis) * v.corner.y
+            + normalize(v.facing) * sqrt(max(1.0 - r2, 0.0)),
+    );
+    let view_dir = normalize(raa_frame.camera_pos.xyz - v.world_position);
+    let l = -raa_frame.sun_dir.xyz;
+    let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
+    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) * 0.5;
+    let shaded = max(v.color, vec3<f32>(0.0)) * lit;
+
+    var c: ShadeCtx;
+    c.position = v.world_position;
+    c.view_dir = view_dir;
+    c.frag = v.clip;
+    c.n_dot_v = max(dot(n, view_dir), 1e-4);
+    c.ao = 1.0;
+    c.shadow = 1.0;
+    c.f0 = vec3<f32>(0.0);
+    let fogged = raa_slot_fog(shaded, v.world_position, c);
+    if (alpha <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(fogged * alpha, alpha);
+}
+
+// An additive flame: a soft round puff with a hash/time-wobbled turbulent edge, brightness
+// emissive x (1 - t)^1.5, its vertex colour the palette ramp at `t`.
+@fragment
+fn fs_flame(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
+    let fade = particles_soft_fade(v.clip);
+    let t = clamp(v.life_t, 0.0, 1.0);
+    let r = sqrt(dot(v.corner, v.corner));
+    let ang = atan2(v.corner.y, v.corner.x);
+    let time = raa_frame.camera_pos.w;
+    let wob = 0.12 * sin(ang * 4.0 + v.hash * 6.283 + time * 5.0)
+        + 0.07 * sin(ang * 7.0 - v.hash * 13.0 + time * 8.0);
+    let rr = r + wob * (0.35 + 0.65 * r);
+    let shape = 1.0 - smoothstep(0.45, 1.0, rr);
+    let edge = 1.0 - smoothstep(0.85, 1.0, max(abs(v.corner.x), abs(v.corner.y)));
+    let brightness = max(v.emissive, 0.0) * pow(max(1.0 - t, 0.0), 1.5);
+    let glow = max(v.color, vec3<f32>(0.0)) * brightness * shape * edge * fade;
+    if (fade <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(glow, 0.0);
+}
+
+// An additive spark tracer: a bright core with a soft cross falloff and tapered ends,
+// constant brightness then a fast fade over the last 30% of life.
+@fragment
+fn fs_spark(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
+    let fade = particles_soft_fade(v.clip);
+    let t = clamp(v.life_t, 0.0, 1.0);
+    let across = abs(v.corner.x);
+    let along = abs(v.corner.y);
+    let core = exp(-22.0 * across * across);
+    let halo = 0.3 * exp(-5.0 * across * across);
+    let taper = 1.0 - smoothstep(0.55, 1.0, along);
+    let shape = (core + halo) * taper;
+    let life_fade = 1.0 - smoothstep(0.7, 1.0, t);
+    let brightness = max(v.emissive, 0.0) * life_fade;
+    let glow = max(v.color, vec3<f32>(0.0)) * brightness * shape * fade;
+    if (fade <= 0.0) {
+        discard;
+    }
     return vec4<f32>(glow, 0.0);
 }

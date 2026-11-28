@@ -1,5 +1,6 @@
-//! The `particles.blend` feature pass (S12, order 85, not required): splash droplets and
-//! sparkles blended over the HDR colour after the transparent pass.
+//! The `particles.blend` feature pass (S12, order 85, not required): splash droplets, smoke
+//! puffs, sparkles, flames and sparks blended over the HDR colour after the transparent
+//! pass.
 //!
 //! # Shader
 //!
@@ -11,11 +12,13 @@
 //!
 //! # Pipelines and group 2
 //!
-//! Two render pipelines on that module, groups [frame layout, lighting layout, own group
+//! Render pipelines on that module, groups [frame layout, lighting layout, own group
 //! 2], no vertex buffers, one HDR_FORMAT target, single sample, no depth attachment, no
 //! culling:
-//! - splash (`vs_splash`, `fs_splash`): premultiplied, One / OneMinusSrcAlpha;
-//! - sparkles (`vs_sparkles`, `fs_sparkles`): additive, One / One.
+//! - splash (`vs_splash`, `fs_splash`) and smoke (`vs_smoke`, `fs_smoke`): premultiplied,
+//!   One / OneMinusSrcAlpha;
+//! - sparkles, flame (`vs_flame`, `fs_flame`) and spark (`vs_spark`, `fs_spark`):
+//!   additive, One / One.
 //!
 //! Group 2 binds the particle states (0) and the emitter table (1), read-only storage, and
 //! the single-sample prepass `depth` target (2, `texture_depth_2d`, textureLoad) for the
@@ -24,13 +27,14 @@
 //!
 //! # Frame
 //!
-//! `prepare` lists the splash and sparkles emitter draws (lists that keep their capacity).
-//! `record`, only when such a draw exists: copies `hdr.src` into `hdr.dst`, one render pass
-//! on `hdr.dst()` that loads it, draws the splash ranges then the sparkle ranges (vertices
-//! `id*6 .. id*6+6`, instances `slot_base .. slot_base + max_particles`), then swaps the
-//! HDR chain. Without such emitters it records nothing and leaves the chain untouched, except
-//! that a bound chain (`HdrChain::is_bound`) gets `hdr.src` copied into `hdr.dst`. Group 2
-//! holds no chain view, so no bound-chain bind group is needed.
+//! `prepare` lists the splash, smoke, sparkles, flame and spark emitter draws (lists that
+//! keep their capacity). `record`, only when such a draw exists: copies `hdr.src` into
+//! `hdr.dst`, one render pass on `hdr.dst()` that loads it, draws the splash and smoke ranges
+//! then the sparkle, flame and spark ranges (vertices `id*6 .. id*6+6`, instances
+//! `slot_base .. slot_base + max_particles`), then swaps the HDR chain. Without such
+//! emitters it records nothing and leaves the chain untouched, except that a bound chain
+//! (`HdrChain::is_bound`) gets `hdr.src` copied into `hdr.dst`. Group 2 holds no chain view,
+//! so no bound-chain bind group is needed.
 
 #![allow(dead_code)] // consumed by ParticleFeature (particles.blend)
 
@@ -68,9 +72,10 @@ const QUAD_VERTICES: u32 = 6;
 pub(crate) const BLEND_WGSL: &str = include_str!("wgsl/particles_blend.wgsl");
 
 /// The `particles.blend` draw module: PRELUDE + LIB + the winner of every slot of
-/// `composer` + `particles_blend.wgsl` (entries `vs_splash`, `fs_splash`, `vs_sparkles`,
-/// `fs_sparkles`). Refuses `shader.slot_missing` when a slot has no provider. Not
-/// validated (the variant tests and the GPU pipeline creation validate it).
+/// `composer` + `particles_blend.wgsl` (entries `vs_splash`, `fs_splash`, `vs_smoke`,
+/// `fs_smoke`, `vs_sparkles`, `fs_sparkles`, `vs_flame`, `fs_flame`, `vs_spark`,
+/// `fs_spark`). Refuses `shader.slot_missing` when a slot has no provider. Not validated
+/// (the variant tests and the GPU pipeline creation validate it).
 pub fn blend_module_wgsl(composer: &Composer) -> Result<String, RaaError> {
     lit_module(composer, BLEND_WGSL)
 }
@@ -153,7 +158,7 @@ struct EmitterDraw {
     instances: Range<u32>,
 }
 
-/// Blends the splash and sparkles particles; see the module docs.
+/// Blends the splash, smoke, sparkles, flame and spark particles; see the module docs.
 pub(crate) struct BlendPass {
     emitters: SharedEmitters,
     buffers: SharedSimBuffers,
@@ -162,13 +167,22 @@ pub(crate) struct BlendPass {
     /// The group-2 bind group and the buffer generation it was built for; None after a
     /// resize until the next prepare (or before the first one).
     group: Option<(u64, wgpu::BindGroup)>,
-    /// Built on the first frame with splash (sparkles) draws (raa_core::Lazy says why).
+    /// Built on the first frame with such draws (raa_core::Lazy says why).
     splash: Lazy<wgpu::RenderPipeline>,
+    smoke: Lazy<wgpu::RenderPipeline>,
     sparkles: Lazy<wgpu::RenderPipeline>,
+    flame: Lazy<wgpu::RenderPipeline>,
+    spark: Lazy<wgpu::RenderPipeline>,
     /// This frame's splash draws.
     splash_draws: Vec<EmitterDraw>,
+    /// This frame's smoke draws.
+    smoke_draws: Vec<EmitterDraw>,
     /// This frame's sparkles draws.
     sparkle_draws: Vec<EmitterDraw>,
+    /// This frame's flame draws.
+    flame_draws: Vec<EmitterDraw>,
+    /// This frame's spark draws.
+    spark_draws: Vec<EmitterDraw>,
 }
 
 impl BlendPass {
@@ -196,28 +210,21 @@ impl BlendPass {
             bind_group_layouts: &[Some(&frame_layout), Some(lighting.layout()), Some(&layout)],
             immediate_size: 0,
         });
-        let splash = build_pipeline(
-            gpu,
-            &pipeline_layout,
-            &module,
-            "splash",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
+        let premultiplied = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let splash = build_pipeline(gpu, &pipeline_layout, &module, "splash", premultiplied);
+        let smoke = build_pipeline(gpu, &pipeline_layout, &module, "smoke", premultiplied);
         let additive = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let sparkles = build_pipeline(
-            gpu,
-            &pipeline_layout,
-            &module,
-            "sparkles",
-            wgpu::BlendState {
-                color: additive,
-                alpha: additive,
-            },
-        );
+        let additive = wgpu::BlendState {
+            color: additive,
+            alpha: additive,
+        };
+        let sparkles = build_pipeline(gpu, &pipeline_layout, &module, "sparkles", additive);
+        let flame = build_pipeline(gpu, &pipeline_layout, &module, "flame", additive);
+        let spark = build_pipeline(gpu, &pipeline_layout, &module, "spark", additive);
         Ok(BlendPass {
             emitters,
             buffers,
@@ -225,9 +232,15 @@ impl BlendPass {
             layout,
             group: None,
             splash,
+            smoke,
             sparkles,
+            flame,
+            spark,
             splash_draws: Vec::new(),
+            smoke_draws: Vec::new(),
             sparkle_draws: Vec::new(),
+            flame_draws: Vec::new(),
+            spark_draws: Vec::new(),
         })
     }
 
@@ -275,7 +288,7 @@ impl BlendPass {
         Ok(())
     }
 
-    /// Fills the draw lists with one draw per live splash or sparkles emitter.
+    /// Fills the draw lists with one draw per live blended emitter.
     fn plan_draws(&mut self) -> Result<(), RaaError> {
         let table = self.emitters.try_borrow().map_err(|_| state_busy())?;
         for (id, entry) in (0u32..).zip(table.entries()) {
@@ -285,7 +298,10 @@ impl BlendPass {
             }
             let list = match e.desc.kind {
                 ParticleKind::Splash => &mut self.splash_draws,
+                ParticleKind::Smoke => &mut self.smoke_draws,
                 ParticleKind::Sparkles => &mut self.sparkle_draws,
+                ParticleKind::Flame => &mut self.flame_draws,
+                ParticleKind::Spark => &mut self.spark_draws,
                 ParticleKind::Snow | ParticleKind::Confetti => continue,
             };
             let first = id.saturating_mul(QUAD_VERTICES);
@@ -298,7 +314,20 @@ impl BlendPass {
     }
 
     fn has_draws(&self) -> bool {
-        !self.splash_draws.is_empty() || !self.sparkle_draws.is_empty()
+        !self.splash_draws.is_empty()
+            || !self.smoke_draws.is_empty()
+            || !self.sparkle_draws.is_empty()
+            || !self.flame_draws.is_empty()
+            || !self.spark_draws.is_empty()
+    }
+
+    /// Clears every draw list (a failed plan leaves no half-planned frame).
+    fn clear_draws(&mut self) {
+        self.splash_draws.clear();
+        self.smoke_draws.clear();
+        self.sparkle_draws.clear();
+        self.flame_draws.clear();
+        self.spark_draws.clear();
     }
 
     /// Publishes the chain `color` port with the HDR source the pass leaves as `src()`.
@@ -390,21 +419,19 @@ impl FeaturePass for BlendPass {
     }
 
     /// Rebuilds group 2 when the simulation buffers were recreated (or after a resize),
-    /// then lists the splash and sparkles emitter draws.
+    /// then lists the blended emitter draws.
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
-        self.splash_draws.clear();
-        self.sparkle_draws.clear();
+        self.clear_draws();
         self.ensure_group(ctx.gpu, ctx.targets.depth())?;
         let planned = self.plan_draws();
         if planned.is_err() {
-            self.splash_draws.clear();
-            self.sparkle_draws.clear();
+            self.clear_draws();
         }
         planned
     }
 
-    /// Copies hdr.src into hdr.dst, blends the splash then the sparkle draws over it and
-    /// swaps. Nothing without splash or sparkles emitters.
+    /// Copies hdr.src into hdr.dst, blends the splash and smoke then the additive draws
+    /// over it and swaps. Nothing without blended emitters.
     fn record(&mut self, ctx: &mut RecordCtx<'_>) -> Result<(), RaaError> {
         if !self.has_draws() {
             let hdr = ctx.targets.hdr();
@@ -459,9 +486,27 @@ impl FeaturePass for BlendPass {
                     pass.draw(d.vertices.clone(), d.instances.clone());
                 }
             }
+            if !self.smoke_draws.is_empty() {
+                pass.set_pipeline(self.smoke.get());
+                for d in &self.smoke_draws {
+                    pass.draw(d.vertices.clone(), d.instances.clone());
+                }
+            }
             if !self.sparkle_draws.is_empty() {
                 pass.set_pipeline(self.sparkles.get());
                 for d in &self.sparkle_draws {
+                    pass.draw(d.vertices.clone(), d.instances.clone());
+                }
+            }
+            if !self.flame_draws.is_empty() {
+                pass.set_pipeline(self.flame.get());
+                for d in &self.flame_draws {
+                    pass.draw(d.vertices.clone(), d.instances.clone());
+                }
+            }
+            if !self.spark_draws.is_empty() {
+                pass.set_pipeline(self.spark.get());
+                for d in &self.spark_draws {
                     pass.draw(d.vertices.clone(), d.instances.clone());
                 }
             }
@@ -508,7 +553,18 @@ mod tests {
     #[test]
     fn blend_module_with_default_slots_validates() {
         let wgsl = blend_module_wgsl(&default_composer()).unwrap_or_else(|e| panic!("{e}"));
-        for entry in ["vs_splash", "fs_splash", "vs_sparkles", "fs_sparkles"] {
+        for entry in [
+            "vs_splash",
+            "fs_splash",
+            "vs_smoke",
+            "fs_smoke",
+            "vs_sparkles",
+            "fs_sparkles",
+            "vs_flame",
+            "fs_flame",
+            "vs_spark",
+            "fs_spark",
+        ] {
             assert!(wgsl.contains(&format!("fn {entry}(")), "{entry}");
         }
         if let Err(e) = Composer::validate(&wgsl) {

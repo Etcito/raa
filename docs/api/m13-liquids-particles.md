@@ -8,7 +8,7 @@ stays valid. Failures throw a `RaaError` with a `code`.
 
 ## Exports
 
-- `EmitterKind`: `'splash' | 'snow' | 'confetti' | 'sparkles'`.
+- `EmitterKind`: `'splash' | 'snow' | 'confetti' | 'sparkles' | 'smoke' | 'flame' | 'spark'`.
 - `EmitterDesc`: the emitter description, below.
 - `LiquidImpact`: `{ x, z, time, strength }`.
 - `addEmitter(desc)`, `setEmitter(id, desc)`, `removeEmitter(id)`, `burst(id, count)`,
@@ -46,7 +46,7 @@ allowed.
 | `drag` | velocity damping per second, >= 0 |
 | `colors` | 1 to 8 sRGB colours, each component in [0, 1]; converted to linear on use |
 | `emissive` | emissive strength added to the palette colour, >= 0 |
-| `opacity` | splash droplet body opacity in [0, 1]: 0 a clear water droplet, 1 an opaque lit droplet of the palette colour (mud); other kinds ignore it |
+| `opacity` | body opacity in [0, 1]: splash 0 is a clear water droplet and 1 an opaque lit droplet of the palette colour (mud); smoke is the peak alpha of a puff; other kinds ignore it |
 | `volume` | half extents of the spawn volume around `position`, metres, each >= 0 |
 | `groundY` | ground plane height in metres; omitted disables the bounce (restitution 0.3) |
 | `maxParticles` | hard cap on live particles of this emitter, integer 1..65536 |
@@ -54,28 +54,34 @@ allowed.
 
 ### Per-kind defaults
 
-| field | `splash` | `snow` | `confetti` | `sparkles` |
-|---|---|---|---|---|
-| `direction` | [0, 1, 0] | [0, -1, 0] | [0, 1, 0] | [0, 1, 0] |
-| `spread` | 0.5 | 0.2 | 0.6 | pi |
-| `rate` | 0 | 400 | 120 | 60 |
-| `lifetime` | [0.6, 1.2] | [6, 10] | [3, 5] | [0.6, 1.6] |
-| `speed` | [1.5, 3.5] | [0.2, 0.4] | [3, 6] | [0.1, 0.4] |
-| `size` | [0.015, 0.04] | [0.01, 0.025] | [0.02, 0.035] | [0.02, 0.06] |
-| `gravity` | 9.81 | 1.0 | 9.81 | 0 |
-| `drag` | 0.2 | 2.0 | 1.5 | 0.5 |
-| `colors` | (0.8, 0.9, 1.0) | (0.95, 0.97, 1.0) | 6 saturated colours | (1, 0.85, 0.3), (1, 1, 1) |
-| `emissive` | 0 | 0 | 0 | 8 |
-| `opacity` | 0 | 0 | 0 | 0 |
-| `volume` | [0, 0, 0] | [4, 2, 4] | [0, 0, 0] | [0.5, 0.5, 0.5] |
-| `groundY` | none | none | none | none |
-| `maxParticles` | 2048 | 8192 | 4096 | 1024 |
-| `seed` | 1 | 1 | 1 | 1 |
+| field | `splash` | `snow` | `confetti` | `sparkles` | `smoke` | `flame` | `spark` |
+|---|---|---|---|---|---|---|---|
+| `direction` | [0, 1, 0] | [0, -1, 0] | [0, 1, 0] | [0, 1, 0] | [0, 1, 0] | [0, 1, 0] | [0, 1, 0] |
+| `spread` | 0.5 | 0.2 | 0.6 | pi | 0.35 | 0.15 | 1.0 |
+| `rate` | 0 | 400 | 120 | 60 | 30 | 400 | 0 |
+| `lifetime` | [0.6, 1.2] | [6, 10] | [3, 5] | [0.6, 1.6] | [1.2, 2.4] | [0.25, 0.55] | [0.15, 0.45] |
+| `speed` | [1.5, 3.5] | [0.2, 0.4] | [3, 6] | [0.1, 0.4] | [0.3, 0.9] | [3, 6] | [2, 7] |
+| `size` | [0.015, 0.04] | [0.01, 0.025] | [0.02, 0.035] | [0.02, 0.06] | [0.06, 0.12] | [0.08, 0.18] | [0.008, 0.016] |
+| `gravity` | 9.81 | 1.0 | 9.81 | 0 | -0.6 | -2.0 | 9.81 |
+| `drag` | 0.2 | 2.0 | 1.5 | 0.5 | 1.5 | 1.2 | 0.8 |
+| `colors` | (0.8, 0.9, 1.0) | (0.95, 0.97, 1.0) | 6 saturated colours | (1, 0.85, 0.3), (1, 1, 1) | (0.62, 0.62, 0.64) | (1, 0.95, 0.7), (1, 0.6, 0.1), (0.9, 0.2, 0.02), (0.12, 0.1, 0.1) | (1, 0.95, 0.75), (1, 0.55, 0.12), (0.8, 0.15, 0.03) |
+| `emissive` | 0 | 0 | 0 | 8 | 0 | 6 | 10 |
+| `opacity` | 0 | 0 | 0 | 0 | 0.35 | 0 | 0 |
+| `volume` | [0, 0, 0] | [4, 2, 4] | [0, 0, 0] | [0.5, 0.5, 0.5] | [0, 0, 0] | [0, 0, 0] | [0, 0, 0] |
+| `groundY` | none | none | none | none | none | none | none |
+| `maxParticles` | 2048 | 8192 | 4096 | 1024 | 2048 | 4096 | 1024 |
+| `seed` | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 
 `position` defaults to the origin but is required in JS. The confetti palette is red, orange,
 yellow, green, blue and violet: (1, 0, 0), (1, 0.5, 0), (1, 0.9, 0), (0, 0.8, 0.2), (0, 0.4, 1),
 (0.8, 0, 1). Splash droplets are ballistic; snow drifts on curl noise; confetti flutters with
-spin and lift; sparkles drift and twinkle.
+spin and lift; sparkles drift and twinkle. Smoke puffs rise, grow to 3.5x their spawn size and
+turn slowly, tinted by ambient and sun so they are grey at night. Flames rise on a curl-noise
+wander and are additive: their colour is a ramp across the palette by age, so the palette order
+is the colour over life (the random colour index is ignored) and brightness falls as
+`emissive * (1 - t)^1.5` while the quad shrinks to 40%. Sparks are additive streaks
+`size + speed * 0.035` long that keep the palette-ramp colour, bounce on `groundY` and fade
+over the last 30% of their short life (`rate 0`, so use `burst`).
 
 ## Simulation clock
 
@@ -193,9 +199,10 @@ to the normal.
   camera-facing or oriented quads with alpha-to-coverage, shaded with the installed Shadow, Ao,
   Ambient and Direct slots.
 - `particles.blend` (order 85): splash with an environment Fresnel term (premultiplied; the
-  emitter `opacity` turns the clear droplet into an opaque lit droplet of its colour) and
-  sparkles as additive emissive points with twinkle; it copies the HDR colour, applies a soft
-  depth fade and records nothing when no splash or sparkles emitter exists.
+  emitter `opacity` turns the clear droplet into an opaque lit droplet of its colour), smoke
+  puffs (premultiplied, peak alpha from `opacity`, soft 0.3 m depth fade) and the additive
+  sparkles, flames and sparks; it copies the HDR colour, applies a soft depth fade and records
+  nothing when no splash, smoke, sparkles, flame or spark emitter exists.
 
 Both draw passes are listed by `passes()` and toggled with `setPassEnabled`; neither is required.
 
@@ -203,7 +210,7 @@ Both draw passes are listed by `passes()` and toggled with `setPassEnabled`; nei
 
 | code | when |
 |---|---|
-| `api.invalid_argument` | malformed JS: a desc is not an object, `kind` is not one of the four names, a required field is missing, a typed array has the wrong length, `maxParticles`/`seed` is not a non-negative integer, or an impact is missing a field / has a non-finite value / there are more than 4 impacts |
+| `api.invalid_argument` | malformed JS: a desc is not an object, `kind` is not one of the seven names, a required field is missing, a typed array has the wrong length, `maxParticles`/`seed` is not a non-negative integer, or an impact is missing a field / has a non-finite value / there are more than 4 impacts |
 | `particles.invalid` | `EmitterDesc` range rule (finite numbers, direction non-zero, spread, rate, lifetime, speed, size, drag, palette, emissive, opacity, volume, `maxParticles`); the message names the field |
 | `particles.capacity` | more than 64 emitters, more than 262144 particles in total, or no contiguous slot range |
 | `particles.unknown_emitter` | `setEmitter`, `removeEmitter` or `burst` with an id that does not exist |

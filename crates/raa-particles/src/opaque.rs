@@ -371,6 +371,9 @@ mod tests {
         assert!(drawn_here(ParticleKind::Snow));
         assert!(!drawn_here(ParticleKind::Splash));
         assert!(!drawn_here(ParticleKind::Sparkles));
+        assert!(!drawn_here(ParticleKind::Smoke));
+        assert!(!drawn_here(ParticleKind::Flame));
+        assert!(!drawn_here(ParticleKind::Spark));
     }
 
     #[test]

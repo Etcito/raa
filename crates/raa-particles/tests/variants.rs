@@ -99,8 +99,14 @@ fn blend_module_validates_with_the_engine_slot_set() {
     for entry in [
         "fn vs_splash(",
         "fn fs_splash(",
+        "fn vs_smoke(",
+        "fn fs_smoke(",
         "fn vs_sparkles(",
         "fn fs_sparkles(",
+        "fn vs_flame(",
+        "fn fs_flame(",
+        "fn vs_spark(",
+        "fn fs_spark(",
     ] {
         assert!(wgsl.contains(entry), "{entry}");
     }
@@ -116,16 +122,18 @@ fn draw_modules_attenuate_directional_radiance_once() {
     let blend = blend_module_wgsl(&composer).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(opaque.matches(raa_shader::WEATHER_LIGHTING_WGSL).count(), 1);
     assert_eq!(blend.matches(raa_shader::WEATHER_LIGHTING_WGSL).count(), 1);
-    for (name, wgsl, call) in [
+    for (name, wgsl, call, expected_calls) in [
         (
             "particles.opaque",
             &opaque,
             "raa_directional_radiance(raa_frame.sun_color.rgb) * shadow",
+            1,
         ),
         (
             "particles.blend",
             &blend,
             "let sun = raa_directional_radiance(raa_frame.sun_color.rgb);",
+            2,
         ),
     ] {
         assert!(wgsl.contains(call), "{name}: {call}");
@@ -134,7 +142,7 @@ fn draw_modules_attenuate_directional_radiance_once() {
             .map(|l| l.split("//").next().unwrap_or("").trim())
             .filter(|l| l.contains("raa_directional_radiance(") && !l.starts_with("fn "))
             .count();
-        assert_eq!(calls, 1, "{name}");
+        assert_eq!(calls, expected_calls, "{name}");
     }
 }
 

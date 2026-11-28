@@ -48,7 +48,11 @@ pub(crate) fn jitter_phases_for(base: u32, render: (u32, u32), display: (u32, u3
     }
     let area = (display.0 as f64 / render.0 as f64) * (display.1 as f64 / render.1 as f64);
     let n = ((base as f64 * area).ceil() as u32).clamp(base, 64);
-    if base % 2 == 1 && n % 2 == 0 { if n < 64 { n + 1 } else { 63 } } else { n }
+    if !base.is_multiple_of(2) && n.is_multiple_of(2) {
+        if n < 64 { n + 1 } else { 63 }
+    } else {
+        n
+    }
 }
 
 impl FrameHistory {

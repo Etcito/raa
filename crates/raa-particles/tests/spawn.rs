@@ -4,11 +4,14 @@
 
 use raa_particles::{EmitterDesc, ParticleKind, pcg_hash, spawn_sample};
 
-const KINDS: [ParticleKind; 4] = [
+const KINDS: [ParticleKind; 7] = [
     ParticleKind::Splash,
     ParticleKind::Snow,
     ParticleKind::Confetti,
     ParticleKind::Sparkles,
+    ParticleKind::Smoke,
+    ParticleKind::Flame,
+    ParticleKind::Spark,
 ];
 
 fn dims(v: [f32; 3]) -> f32 {

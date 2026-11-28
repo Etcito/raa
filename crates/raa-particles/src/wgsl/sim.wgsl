@@ -49,6 +49,9 @@ const KIND_SPLASH: u32 = 0u;
 const KIND_SNOW: u32 = 1u;
 const KIND_CONFETTI: u32 = 2u;
 const KIND_SPARKLES: u32 = 3u;
+const KIND_SMOKE: u32 = 4u;
+const KIND_FLAME: u32 = 5u;
+const KIND_SPARK: u32 = 6u;
 
 const BOUNCE_RESTITUTION: f32 = 0.3;
 const BOUNCE_FRICTION: f32 = 0.7;
@@ -58,6 +61,9 @@ const SNOW_DRIFT_SPEED: f32 = 0.35;
 const SNOW_NOISE_SCALE: f32 = 0.4;
 const SNOW_NOISE_SPEED: f32 = 0.05;
 const SPARKLE_DRIFT_SPEED: f32 = 0.08;
+const FLAME_DRIFT_SPEED: f32 = 0.4;
+const FLAME_NOISE_SCALE: f32 = 1.5;
+const FLAME_NOISE_SPEED: f32 = 0.25;
 
 // PCG-RXS-M-XS (Jarzynski and Olano 2020), the twin of spawn.rs `pcg_hash`.
 fn pcg_hash(v: u32) -> u32 {
@@ -221,7 +227,13 @@ fn kind_drift(kind: u32, position: vec3<f32>, ph: u32) -> vec3<f32> {
         let w = vec3<f32>(sin(t * 0.7 + phase.x), sin(t * 0.9 + phase.y), sin(t * 1.1 + phase.z));
         return w * SPARKLE_DRIFT_SPEED;
     }
-    // Splash is plain ballistic (stretched at draw time).
+    if (kind == KIND_FLAME) {
+        // A small curl-noise wander, so a flame column licks sideways as it rises.
+        let q = position * FLAME_NOISE_SCALE + vec3<f32>(sim_step.sim_time * FLAME_NOISE_SPEED);
+        let c = sim_curl_noise(q);
+        return c * (FLAME_DRIFT_SPEED / max(length(c), 1e-4));
+    }
+    // Splash, smoke and spark are plain ballistic (stretched at draw time).
     return vec3<f32>(0.0);
 }
 

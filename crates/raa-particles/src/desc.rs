@@ -13,6 +13,12 @@ pub enum ParticleKind {
     Confetti,
     /// Tiny emissive points that twinkle inside a volume.
     Sparkles,
+    /// Soft rising puffs of gun smoke, alpha-blended and growing over life.
+    Smoke,
+    /// Short-lived additive flames whose colour ramps over the palette by age.
+    Flame,
+    /// Additive hot streaks: bright tracers with gravity and a ground bounce.
+    Spark,
 }
 
 /// One particle emitter. Colours are linear RGB.
@@ -42,9 +48,9 @@ pub struct EmitterDesc {
     pub colors: Vec<[f32; 3]>,
     /// Emissive strength added to the palette colour, `>= 0`.
     pub emissive: f32,
-    /// Body opacity of a splash droplet in `[0, 1]`: 0 is a clear water droplet (fresnel
-    /// reflection, alpha 0.65), 1 an opaque lit droplet of the palette colour (mud, paint).
-    /// Other kinds ignore it.
+    /// Body opacity in `[0, 1]`: for a splash droplet 0 is a clear water droplet (fresnel
+    /// reflection, alpha 0.65) and 1 an opaque lit droplet of the palette colour (mud,
+    /// paint); for smoke it is the peak alpha of a puff. Other kinds ignore it.
     pub opacity: f32,
     /// Half extents of the spawn volume in metres, non-negative.
     pub volume_half: [f32; 3],
@@ -57,7 +63,8 @@ pub struct EmitterDesc {
 }
 
 impl EmitterDesc {
-    /// Per-kind defaults. Gravity is 9.81 except snow (1.0) and sparkles (0).
+    /// Per-kind defaults. Gravity is 9.81 except snow (1.0), sparkles (0), smoke (-0.6)
+    /// and flame (-2).
     pub fn for_kind(kind: ParticleKind) -> EmitterDesc {
         match kind {
             ParticleKind::Splash => EmitterDesc {
@@ -143,14 +150,77 @@ impl EmitterDesc {
                 max_particles: 1024,
                 seed: 1,
             },
+            ParticleKind::Smoke => EmitterDesc {
+                kind,
+                position: [0.0; 3],
+                direction: [0.0, 1.0, 0.0],
+                spread_rad: 0.35,
+                rate_per_s: 30.0,
+                lifetime_s: [1.2, 2.4],
+                speed: [0.3, 0.9],
+                size: [0.06, 0.12],
+                gravity: -0.6,
+                drag: 1.5,
+                colors: vec![[0.62, 0.62, 0.64]],
+                emissive: 0.0,
+                opacity: 0.35,
+                volume_half: [0.0; 3],
+                ground_y: None,
+                max_particles: 2048,
+                seed: 1,
+            },
+            ParticleKind::Flame => EmitterDesc {
+                kind,
+                position: [0.0; 3],
+                direction: [0.0, 1.0, 0.0],
+                spread_rad: 0.15,
+                rate_per_s: 400.0,
+                lifetime_s: [0.25, 0.55],
+                speed: [3.0, 6.0],
+                size: [0.08, 0.18],
+                gravity: -2.0,
+                drag: 1.2,
+                colors: vec![
+                    [1.0, 0.95, 0.7],
+                    [1.0, 0.6, 0.1],
+                    [0.9, 0.2, 0.02],
+                    [0.12, 0.1, 0.1],
+                ],
+                emissive: 6.0,
+                opacity: 0.0,
+                volume_half: [0.0; 3],
+                ground_y: None,
+                max_particles: 4096,
+                seed: 1,
+            },
+            ParticleKind::Spark => EmitterDesc {
+                kind,
+                position: [0.0; 3],
+                direction: [0.0, 1.0, 0.0],
+                spread_rad: 1.0,
+                rate_per_s: 0.0,
+                lifetime_s: [0.15, 0.45],
+                speed: [2.0, 7.0],
+                size: [0.008, 0.016],
+                gravity: 9.81,
+                drag: 0.8,
+                colors: vec![[1.0, 0.95, 0.75], [1.0, 0.55, 0.12], [0.8, 0.15, 0.03]],
+                emissive: 10.0,
+                opacity: 0.0,
+                volume_half: [0.0; 3],
+                ground_y: None,
+                max_particles: 1024,
+                seed: 1,
+            },
         }
     }
 
     /// Refuses with `particles.invalid`, naming the offending field. Every number must
     /// be finite; direction non-zero; spread in `[0, pi]`; rate `>= 0`; lifetime
     /// `0 < min <= max`; speed `0 <= min <= max`; size `0 < min <= max`; drag `>= 0`;
-    /// 1 to 8 colours with non-negative components; emissive `>= 0`; opacity in `[0, 1]`;
-    /// volume half extents `>= 0`; `1 <= max_particles <= 65536`.
+    /// 1 to 8 colours with non-negative components; emissive `>= 0`; opacity (splash body
+    /// or smoke peak alpha) in `[0, 1]`; volume half extents `>= 0`;
+    /// `1 <= max_particles <= 65536`.
     pub fn validate(&self) -> Result<(), RaaError> {
         for (i, v) in self.position.iter().enumerate() {
             finite(&format!("position[{i}]"), *v)?;

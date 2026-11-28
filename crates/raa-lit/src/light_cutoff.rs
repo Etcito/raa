@@ -10,7 +10,7 @@
 //! `area / d^2`), the largest radiance a unit-albedo surface can receive at distance 1.
 //! Shading is `L * windowed_falloff(d, range)`, bounded by `L / d^2`. Replacing `range` by
 //! `r = sqrt(2 L / T)` leaves a difference of at most `L / d^2 * (1 - (1 - (d/r)^4)^2)
-//! <= 2 (L / r^2) = T` inside `r` and below `T` outside it, so the cut is at most `T`, under
+//!   <= 2 (L / r^2) = T` inside `r` and below `T` outside it, so the cut is at most `T`, under
 //! the display threshold. The window `(1 - (d/r)^4)^2` reaches zero with zero slope, so the
 //! falloff stays continuous (no pop). The effective range is `min(authored range, r)`. When
 //! even the nearest clamp (`windowed_falloff` peaks at 25) stays below `T / 2` (`25 L <= T/2`),

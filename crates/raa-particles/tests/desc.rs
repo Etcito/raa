@@ -3,11 +3,14 @@
 
 use raa_particles::{EmitterDesc, ParticleKind};
 
-const KINDS: [ParticleKind; 4] = [
+const KINDS: [ParticleKind; 7] = [
     ParticleKind::Splash,
     ParticleKind::Snow,
     ParticleKind::Confetti,
     ParticleKind::Sparkles,
+    ParticleKind::Smoke,
+    ParticleKind::Flame,
+    ParticleKind::Spark,
 ];
 
 fn assert_invalid(desc: &EmitterDesc, field: &str) {
@@ -95,6 +98,71 @@ fn sparkles_defaults_match_the_contract() {
     assert_eq!(d.colors, vec![[1.0, 0.85, 0.3], [1.0, 1.0, 1.0]]);
     assert_eq!(d.emissive, 8.0);
     assert_eq!(d.volume_half, [0.5, 0.5, 0.5]);
+    assert_eq!(d.max_particles, 1024);
+}
+
+#[test]
+fn smoke_defaults_match_the_contract() {
+    let d = EmitterDesc::for_kind(ParticleKind::Smoke);
+    assert_eq!(d.direction, [0.0, 1.0, 0.0]);
+    assert_eq!(d.spread_rad, 0.35);
+    assert_eq!(d.rate_per_s, 30.0);
+    assert_eq!(d.lifetime_s, [1.2, 2.4]);
+    assert_eq!(d.speed, [0.3, 0.9]);
+    assert_eq!(d.size, [0.06, 0.12]);
+    assert_eq!(d.gravity, -0.6);
+    assert_eq!(d.drag, 1.5);
+    assert_eq!(d.colors, vec![[0.62, 0.62, 0.64]]);
+    assert_eq!(d.emissive, 0.0);
+    assert_eq!(d.opacity, 0.35);
+    assert_eq!(d.volume_half, [0.0; 3]);
+    assert_eq!(d.max_particles, 2048);
+}
+
+#[test]
+fn flame_defaults_match_the_contract() {
+    let d = EmitterDesc::for_kind(ParticleKind::Flame);
+    assert_eq!(d.direction, [0.0, 1.0, 0.0]);
+    assert_eq!(d.spread_rad, 0.15);
+    assert_eq!(d.rate_per_s, 400.0);
+    assert_eq!(d.lifetime_s, [0.25, 0.55]);
+    assert_eq!(d.speed, [3.0, 6.0]);
+    assert_eq!(d.size, [0.08, 0.18]);
+    assert_eq!(d.gravity, -2.0);
+    assert_eq!(d.drag, 1.2);
+    assert_eq!(
+        d.colors,
+        vec![
+            [1.0, 0.95, 0.7],
+            [1.0, 0.6, 0.1],
+            [0.9, 0.2, 0.02],
+            [0.12, 0.1, 0.1],
+        ]
+    );
+    assert_eq!(d.emissive, 6.0);
+    assert_eq!(d.opacity, 0.0);
+    assert_eq!(d.volume_half, [0.0; 3]);
+    assert_eq!(d.max_particles, 4096);
+}
+
+#[test]
+fn spark_defaults_match_the_contract() {
+    let d = EmitterDesc::for_kind(ParticleKind::Spark);
+    assert_eq!(d.direction, [0.0, 1.0, 0.0]);
+    assert_eq!(d.spread_rad, 1.0);
+    assert_eq!(d.rate_per_s, 0.0);
+    assert_eq!(d.lifetime_s, [0.15, 0.45]);
+    assert_eq!(d.speed, [2.0, 7.0]);
+    assert_eq!(d.size, [0.008, 0.016]);
+    assert_eq!(d.gravity, 9.81);
+    assert_eq!(d.drag, 0.8);
+    assert_eq!(
+        d.colors,
+        vec![[1.0, 0.95, 0.75], [1.0, 0.55, 0.12], [0.8, 0.15, 0.03]]
+    );
+    assert_eq!(d.emissive, 10.0);
+    assert_eq!(d.opacity, 0.0);
+    assert_eq!(d.volume_half, [0.0; 3]);
     assert_eq!(d.max_particles, 1024);
 }
 
