@@ -390,7 +390,7 @@ impl Casters {
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         lit: &LitHandle,
-        heroes: &[Option<Mat4>; MAX_HERO_LIGHTS],
+        heroes: &[Option<Mat4>; MAX_SHADOW_EXTRA_LAYERS],
         layer: usize,
     ) -> Result<(), RaaError> {
         if let Some(view) = self.layers.get(layer) {
