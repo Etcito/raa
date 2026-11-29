@@ -258,6 +258,8 @@ fn mask_compose(@builtin(global_invocation_id) id: vec3<u32>) {
         let msize = mk_mask_size();
         var sum = 0.0;
         var wsum = 0.0;
+        var vmin = 1.0;
+        var vmax = 0.0;
         for (var k = 0; k < 4; k = k + 1) {
             let dx = k & 1;
             let dy = k >> 1;
@@ -267,9 +269,12 @@ fn mask_compose(@builtin(global_invocation_id) id: vec3<u32>) {
             if r.g > 0.0 && abs(r.g - z) <= tol * z {
                 sum = sum + bw * r.r;
                 wsum = wsum + bw;
+                vmin = min(vmin, r.r);
+                vmax = max(vmax, r.r);
             }
         }
-        if wsum > 0.1 {
+        // A shadow edge or penumbra (the taps disagree) is resolved at full resolution: no half-resolution staircase.
+        if wsum > 0.1 && vmax - vmin < 0.06 {
             vis = sum / wsum;
         } else {
             vis = mk_sun(p, d);

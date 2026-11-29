@@ -48,7 +48,8 @@
         "vsmBias": 0,
         "mask": false,
         "maskScale": 1,
-        "maskPeriod": 1
+        "maskPeriod": 1,
+        "vsmMarkPeriod": 1
       }
     },
     {

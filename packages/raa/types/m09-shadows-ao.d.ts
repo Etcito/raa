@@ -74,6 +74,8 @@ export interface ShadowSettings {
   maskScale?: 1 | 2;
   /** Frames between full mask resolves (1, 2, 4); in between the mask is reprojected. Default 1. */
   maskPeriod?: 1 | 2 | 4;
+  /** Frames between VSM page markings (1, 2, 4). Default 1. */
+  vsmMarkPeriod?: 1 | 2 | 4;
 }
 
 /** What the last `shadow.csm` frame computed, from {@link Engine.shadowStats}. */

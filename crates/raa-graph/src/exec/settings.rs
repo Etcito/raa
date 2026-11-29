@@ -85,6 +85,7 @@ pub fn setting_keys(feature: &FeatureId) -> &'static [&'static str] {
             "mask",
             "maskScale",
             "maskPeriod",
+            "vsmMarkPeriod",
         ],
         FeatureId::Vg => &[
             "errorPixels",
@@ -821,6 +822,7 @@ fn get_shadow(d: &ShadowDesc, key: &str) -> Option<ParamValue> {
         "mask" => Some(ParamValue::Bool(d.mask)),
         "maskScale" => Some(u32_value(d.mask_scale)),
         "maskPeriod" => Some(u32_value(d.mask_period)),
+        "vsmMarkPeriod" => Some(u32_value(d.vsm_mark_period)),
         _ => None,
     }
 }
@@ -842,6 +844,7 @@ fn set_shadow(d: &mut ShadowDesc, key: &str, value: &ParamValue) -> Result<(), S
         "mask" => d.mask = flag(key, value)?,
         "maskScale" => d.mask_scale = count(key, value)?,
         "maskPeriod" => d.mask_period = count(key, value)?,
+        "vsmMarkPeriod" => d.vsm_mark_period = count(key, value)?,
         _ => return Err(unknown(key)),
     }
     Ok(())

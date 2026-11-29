@@ -141,6 +141,10 @@ pub fn plan() -> crate::plan::GraphPlan {
                         "maskPeriod".to_string(),
                         crate::catalog::ParamValue::Int(1),
                     ),
+                    (
+                        "vsmMarkPeriod".to_string(),
+                        crate::catalog::ParamValue::Int(1),
+                    ),
                 ],
                 inputs: vec![],
                 compute: None,

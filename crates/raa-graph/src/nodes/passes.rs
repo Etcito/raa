@@ -1307,6 +1307,16 @@ fn shadow_gi_types() -> Vec<NodeTypeSpec> {
                     &["1", "2", "4"],
                     "raa-shadow/src/desc.rs:53",
                 ),
+                value(
+                    Fid::Shadow,
+                    "vsmMarkPeriod",
+                    "VSM mark period",
+                    "Shadows",
+                    int(shadow.vsm_mark_period),
+                    OPEN,
+                    &["1", "2", "4"],
+                    "raa-shadow/src/desc.rs:53",
+                ),
             ],
             // raa-shadow/src/caster.rs:177 (group 2 uniform) over the lit group 0 vertex
             // bindings (raa-lit/src/handle.rs:207: atlas, sampler, 6 storage + palette, frame).

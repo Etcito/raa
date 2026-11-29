@@ -173,7 +173,7 @@ impl Engine {
                     .as_bool()
                     .ok_or_else(|| api_error("shadow.invalid", "mask must be a boolean"))?;
             }
-            for (key, slot) in [("maskScale", &mut d.mask_scale), ("maskPeriod", &mut d.mask_period)] {
+            for (key, slot) in [("maskScale", &mut d.mask_scale), ("maskPeriod", &mut d.mask_period), ("vsmMarkPeriod", &mut d.vsm_mark_period)] {
                 if let Some(r) = optional_f64(&settings, key)? {
                     if !(r.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&r)) {
                         return Err(api_error(

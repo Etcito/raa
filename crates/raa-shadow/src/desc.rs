@@ -51,6 +51,8 @@ pub struct ShadowDesc {
     /// Frames between two full mask resolves: 1, 2 or 4. The frames in between reproject the
     /// previous mask with the previous view-projection and resolve only disoccluded pixels.
     pub mask_period: u32,
+    /// VSM page marking (`shadow.csm#vsm-mark`) runs every N frames: 1, 2 or 4.
+    pub vsm_mark_period: u32,
 }
 
 /// Sun shadow technique of `shadow.csm`.
@@ -114,6 +116,7 @@ impl Default for ShadowDesc {
             mask: false,
             mask_scale: 1,
             mask_period: 1,
+            vsm_mark_period: 1,
         }
     }
 }
@@ -174,6 +177,12 @@ impl ShadowDesc {
             return Err(invalid(format!(
                 "mask_scale must be 1 or 2, got {}",
                 self.mask_scale
+            )));
+        }
+        if !matches!(self.vsm_mark_period, 1 | 2 | 4) {
+            return Err(invalid(format!(
+                "vsm_mark_period must be 1, 2 or 4, got {}",
+                self.vsm_mark_period
             )));
         }
         if !matches!(self.mask_period, 1 | 2 | 4) {

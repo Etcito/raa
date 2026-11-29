@@ -659,7 +659,9 @@ fn prepare_vsm_frame(
         0.0
     };
     let origins = cache.origins();
-    if let Some(l) = light {
+    // The marking runs every `vsm_mark_period` frames; the page cache keeps what the last one asked.
+    let mark_now = ctx.frame % u64::from(desc.vsm_mark_period.max(1)) == 0;
+    if let Some(l) = light.filter(|_| mark_now) {
         let view_proj = proj * view.view;
         let v = view.view;
         vsm.gpu.write_mark(

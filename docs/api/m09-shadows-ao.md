@@ -55,6 +55,7 @@ interface ShadowSettings {
   mask?: boolean;                       // screen-space sun mask before the forward
   maskScale?: 1 | 2;                    // mask resolution divisor: 1 full, 2 half
   maskPeriod?: 1 | 2 | 4;               // frames between full mask resolves
+  vsmMarkPeriod?: 1 | 2 | 4;            // frames between VSM page markings
 }
 ```
 
@@ -82,6 +83,7 @@ in a per-pixel rotated Poisson disk, turned with the camera jitter under TAA, sl
 | `vsmBias` | levels | `0` | -2 to 2 | VSM level bias (negative: finer levels, more pages). |
 | `mask` | - | `false` | boolean | Resolve the sun shadow into a screen-space mask before the forward (one texel read per pixel instead of the PCSS kernel). |
 | `maskScale` | - | `1` | `1`, `2` | Mask resolution divisor: 1 full, 2 half (depth-aware upsample). |
+| `vsmMarkPeriod` | frames | `1` | `1`, `2`, `4` | The VSM page marking pass runs every N frames (the page cache keeps the last requests). |
 | `maskPeriod` | frames | `1` | `1`, `2`, `4` | Frames between full mask resolves; in between the mask is reprojected. |
 
 **Virtual shadow map** (`mode: 'vsm'`): 8 clipmap levels of 16384 x 16384 virtual texels around the
