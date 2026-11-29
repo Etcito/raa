@@ -7,6 +7,9 @@ mod resources;
 mod shaders;
 mod tunables;
 
-pub use desc::{DofDesc, POST_INVALID, REFERENCE_VIEWPORT_H, SENSOR_WIDTH_MM, coc_px};
+pub use desc::{
+    DofDesc, FocusMode, POST_INVALID, REFERENCE_VIEWPORT_H, SENSOR_WIDTH_MM, coc_px,
+    focal_length_from_proj_y, max_coc_px_at, pct_from_legacy_px,
+};
 pub use feature::{DofFeature, DofHandle};
 pub use tunables::tunables;

@@ -145,7 +145,7 @@ pub fn setting_keys(feature: &FeatureId) -> &'static [&'static str] {
         FeatureId::Oit => &["maxFragments", "poolFactor"],
         // `autofocus` (packages/raa/types/m14-camera-effects.d.ts:29) is not a key: no ParamValue
         // holds null, so write_values keeps its live value (see settings_post.rs).
-        FeatureId::Dof => &["focusDistance", "fStop", "focalLength", "maxCoc"],
+        FeatureId::Dof => &["focusDistance", "fStop", "focusMode", "maxBlurPct"],
         FeatureId::Bloom => &["strength", "radius"],
         FeatureId::Grading => &[
             "temperature",

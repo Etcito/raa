@@ -11,7 +11,7 @@ const CHAIN_PRODUCER = 'Wiring 3/5: colour-chain graph frame, resource pool and 
 const MULTI_PRODUCER = 'Wiring 4/5: multi-instance post passes';
 const DEFAULT_FACTS = ['snapshot:renderGraphActive', 'snapshot:issues', 'runtime:passes', 'runtime:ready'];
 const PAIR_FACTS = ['snapshot:renderGraphActive', 'runtime:passes', 'runtime:ready', 'assertion:bloom-before-dof-order'];
-const DOF = { id: 'dof', type: 'pass.dof', params: { focusDistance: 2, fStop: 0.7, focalLength: 85, maxCoc: 48 } };
+const DOF = { id: 'dof', type: 'pass.dof', params: { focusDistance: 2, fStop: 0.7, focusMode: 'manual', maxBlurPct: 4.4 } };
 const BLOOM = { strength: 0.35, radius: 1 };
 // The bloom has no threshold and the DOF blurs by depth only: both are linear in colour, so on the
 // flat back wall the two orders give the same image. The order shows on small, very bright warm

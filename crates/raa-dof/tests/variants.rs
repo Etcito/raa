@@ -133,7 +133,7 @@ fn dof_params_field_order_matches_size() {
 /// CPU twin of `cs_coc` with autofocus: the signed CoC px of depth `z` when the GPU focus
 /// distance is `s_prime`. Like the shader, `s_prime` is kept beyond the focal point
 /// (`max(s', f + 0.001)`), the aperture term becomes `K * (s - f) / (s' - f)` and the result
-/// is clamped to `max_coc_px * viewport_h / 720`; it matches `coc_px` with
+/// is clamped to `max_coc_pct / 100 * viewport_h`; it matches `coc_px` with
 /// `focus_distance_m = s_prime`. A non-finite or non-positive `z` returns 0.
 fn coc_px_at_focus(z: f32, d: &DofDesc, viewport_h: f32, s_prime: f32) -> f32 {
     if !(z > 0.0 && z < 3.0e38) {
@@ -143,7 +143,7 @@ fn coc_px_at_focus(z: f32, d: &DofDesc, viewport_h: f32, s_prime: f32) -> f32 {
     let s = d.focus_distance_m;
     let sp = s_prime.max(f + 0.001);
     let k = shaders::aperture_term_px(d, viewport_h) * (s - f) / (sp - f);
-    let limit = d.max_coc_px * viewport_h / 720.0;
+    let limit = d.max_coc_pct / 100.0 * viewport_h;
     (k * (z - sp) / z).clamp(-limit, limit)
 }
 
@@ -153,7 +153,7 @@ fn assert_twin(focal_length_mm: f32, s: f32, s_prime: f32, f_stop: f32, viewport
         f_stop,
         focal_length_mm,
         // no clamp in the way of the comparison
-        max_coc_px: 64.0,
+        max_coc_pct: 10.0,
         ..DofDesc::default()
     };
     let at = DofDesc {
@@ -193,7 +193,7 @@ fn autofocus_twin_matches_coc_px() {
 #[test]
 fn autofocus_twin_clamps_and_rejects_bad_depth() {
     let d = DofDesc::default();
-    let limit = d.max_coc_px * 1440.0 / 720.0;
+    let limit = d.max_coc_pct / 100.0 * 1440.0;
     assert_eq!(coc_px_at_focus(0.06, &d, 1440.0, 10.0), -limit);
     // an autofocus distance at or inside the focal point is kept beyond it
     let inside = coc_px_at_focus(5.0, &d, 720.0, 0.01);

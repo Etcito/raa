@@ -14,9 +14,9 @@
 struct DofParams {
     inv_proj: mat4x4<f32>, // @0
     lens: vec4<f32>,       // @64 (focus m, aperture term K px, max coc px at viewport_h, near m)
-    lens2: vec4<f32>,      // @80 (focal length f m, 0, 0, 0)
+    lens2: vec4<f32>,      // @80 (focal length f m, focus target distance m, 0, 0)
     viewport: vec4<f32>,   // @96 (w, h, 1/w, 1/h)
-    autofocus: vec4<f32>,  // @112 (u, v, enabled 0|1, blend factor per frame)
+    autofocus: vec4<f32>,  // @112 (u, v, mode 0 off|1 depth at uv|2 distance lens2.y, blend factor per frame)
 }
 
 // fs_composite (viewport, inv_proj).

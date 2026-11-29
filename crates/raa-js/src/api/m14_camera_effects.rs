@@ -301,10 +301,14 @@ impl Engine {
         })
     }
 
-    /// Sets the depth of field: `{focusDistance?, fStop?, focalLength?, autofocus?: [u, v]
-    /// | null, maxCoc?}` merged over the current settings (`autofocus: null` turns it off,
-    /// absent keeps it). Out-of-range values throw `post.invalid` naming the field; nothing
-    /// changes on a refusal.
+    /// Sets the depth of field: `{focusMode?: 'center' | 'target' | 'manual', focusDistance?,
+    /// fStop?, maxBlurPct?, autofocus?: [u, v] | null}` merged over the current settings.
+    /// The lens follows the camera (the focal length comes from its projection); the legacy
+    /// `focalLength` is ignored and the legacy `maxCoc` (pixels) is converted to `maxBlurPct`
+    /// (`px / 1080 * 100`) unless `maxBlurPct` is given. `autofocus: [u, v]` selects centre
+    /// focus on that screen point, `autofocus: null` manual focus; an explicit `focusMode`
+    /// wins. Out-of-range values throw `post.invalid` naming the field; nothing changes on a
+    /// refusal.
     #[wasm_bindgen(js_name = setDof)]
     pub fn set_dof(&mut self, settings: JsValue) -> Result<(), JsValue> {
         self.with_state(|_, st| {
@@ -313,19 +317,47 @@ impl Engine {
             let mut d = dof.get();
             read_f32(&settings, "focusDistance", &mut d.focus_distance_m)?;
             read_f32(&settings, "fStop", &mut d.f_stop)?;
-            if let Some(metres) = optional_f64(&settings, "focalLength")? {
-                // The public API uses metres; DofDesc stores the lens in millimetres.
-                d.focal_length_mm = (metres * 1000.0) as f32;
+            if let Some(px) = optional_f64(&settings, "maxCoc")? {
+                d.max_coc_pct = raa_dof::pct_from_legacy_px(px as f32);
             }
-            read_f32(&settings, "maxCoc", &mut d.max_coc_px)?;
+            read_f32(&settings, "maxBlurPct", &mut d.max_coc_pct)?;
             let af = Reflect::get(&settings, &JsValue::from_str("autofocus"))
                 .map_err(|_| invalid("cannot read 'autofocus'".to_string()))?;
             if af.is_null() {
                 d.autofocus = None;
+                d.focus_mode = raa_dof::FocusMode::Manual;
             } else if !af.is_undefined() {
                 d.autofocus = optional_array::<2>(&settings, "autofocus")?;
+                d.focus_mode = raa_dof::FocusMode::Center;
+            }
+            if let Some(name) = optional_string(&settings, "focusMode")? {
+                d.focus_mode = raa_dof::FocusMode::from_name(&name).ok_or_else(|| {
+                    invalid(format!(
+                        "'focusMode' must be 'center', 'target' or 'manual', got '{name}'"
+                    ))
+                })?;
             }
             dof.set(d)
+        })
+    }
+
+    /// The world point `[x, y, z]` that depth of field focuses on in `focusMode: 'target'`,
+    /// or `null` to focus the screen centre. Call it every frame the point moves; the focus
+    /// eases toward it over a few frames. A point behind the camera focuses the centre.
+    #[wasm_bindgen(js_name = setDofFocusTarget)]
+    pub fn set_dof_focus_target(&mut self, target: JsValue) -> Result<(), JsValue> {
+        self.with_state(|_, st| {
+            let dof = st.features.require_mut::<DofHandle>("dof")?;
+            if target.is_null() || target.is_undefined() {
+                dof.set_focus_target(None);
+                return Ok(());
+            }
+            let holder = js_sys::Object::new();
+            Reflect::set(&holder, &JsValue::from_str("target"), &target)
+                .map_err(|_| invalid("cannot read 'target'".to_string()))?;
+            let t = optional_array::<3>(&holder, "target")?;
+            dof.set_focus_target(t);
+            Ok(())
         })
     }
 

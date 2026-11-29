@@ -279,8 +279,8 @@
       "params": {
         "focusDistance": 10,
         "fStop": 2.799999952316284,
-        "focalLength": 50,
-        "maxCoc": 24,
+        "focusMode": "manual",
+        "maxBlurPct": 2.200000047683716,
         "taps": 48,
         "radiusPerCoc": 0.5
       }

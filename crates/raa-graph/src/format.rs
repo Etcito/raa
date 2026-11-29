@@ -361,7 +361,7 @@ fn parse_node(value: &JsonValue, index: usize, issues: &mut Vec<Issue>) -> Optio
         None => None,
     };
     let params = match params {
-        Some(JsonValue::Object(entries)) => entries.clone(),
+        Some(JsonValue::Object(entries)) => migrate_legacy_params(&type_id, entries.clone()),
         Some(_) => {
             schema(issues, &pointer(&at, "params"), "params must be an object");
             Vec::new()
@@ -405,6 +405,29 @@ fn parse_node(value: &JsonValue, index: usize, issues: &mut Vec<Issue>) -> Optio
         params,
         compute,
     })
+}
+
+/// Legacy parameters of `pass.dof`, mapped when a document is read: the lens follows the camera,
+/// so `focalLength` (mm) is dropped; the blur size is a percentage of the height, so `maxCoc`
+/// (pixels, at the 1080 line reference) becomes `maxBlurPct = maxCoc / 1080 * 100` unless the
+/// document already holds `maxBlurPct`.
+pub(crate) fn migrate_legacy_params(
+    type_id: &str,
+    mut params: Vec<(String, JsonValue)>,
+) -> Vec<(String, JsonValue)> {
+    if type_id != "pass.dof" {
+        return params;
+    }
+    params.retain(|(key, _)| key != "focalLength");
+    if let Some(at) = params.iter().position(|(key, _)| key == "maxCoc") {
+        let (_, legacy) = params.remove(at);
+        let has_new = params.iter().any(|(key, _)| key == "maxBlurPct");
+        if let (JsonValue::Number(px), false) = (legacy, has_new) {
+            let pct = px / 1080.0 * 100.0;
+            params.insert(at, ("maxBlurPct".to_string(), JsonValue::Number(pct)));
+        }
+    }
+    params
 }
 
 fn parse_wgsl(value: Option<&JsonValue>, at: &str, issues: &mut Vec<Issue>) -> String {

@@ -396,3 +396,34 @@ fn s50_simple_forward_example_round_trips() {
     let doc = parse_graph(SIMPLE_FORWARD).expect("simple forward document");
     assert_eq!(write_graph(&doc), SIMPLE_FORWARD);
 }
+
+fn dof_params(text: &str) -> Vec<(String, JsonValue)> {
+    let doc = parse_graph(text).expect("document parses");
+    doc.nodes
+        .into_iter()
+        .find(|node| node.type_id == "pass.dof")
+        .expect("a dof node")
+        .params
+}
+
+#[test]
+fn legacy_dof_params_are_migrated_when_read() {
+    // focalLength is dropped (the lens follows the camera); maxCoc px becomes % of the 1080 line
+    let params = dof_params(
+        r#"{"format":"raa.render-graph","version":1,"name":"x","nodes":[{"id":"d","type":"pass.dof","params":{"focusDistance":4,"focalLength":85,"maxCoc":54,"fStop":2}}],"links":[]}"#,
+    );
+    let keys: Vec<&str> = params.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["focusDistance", "maxBlurPct", "fStop"]);
+    assert_eq!(params[1].1, JsonValue::Number(5.0));
+    // a document that already holds maxBlurPct keeps it; the legacy pixels are dropped
+    let params = dof_params(
+        r#"{"format":"raa.render-graph","version":1,"name":"x","nodes":[{"id":"d","type":"pass.dof","params":{"maxBlurPct":1.5,"maxCoc":54}}],"links":[]}"#,
+    );
+    assert_eq!(params, [("maxBlurPct".to_string(), JsonValue::Number(1.5))]);
+    // other node types keep a key of that name
+    let other = parse_graph(
+        r#"{"format":"raa.render-graph","version":1,"name":"x","nodes":[{"id":"a","type":"pass.forward","params":{"maxCoc":3}}],"links":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(other.nodes[0].params.len(), 1);
+}

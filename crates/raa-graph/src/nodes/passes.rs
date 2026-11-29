@@ -1853,7 +1853,7 @@ fn post_types() -> Vec<NodeTypeSpec> {
             source,
         )
     };
-    let dof_p = |key, label, default, range, source| {
+    let dof_p = |key, label, default, range, options, source| {
         value(
             Fid::Dof,
             key,
@@ -1861,7 +1861,7 @@ fn post_types() -> Vec<NodeTypeSpec> {
             "Depth of field",
             default,
             range,
-            &[],
+            options,
             source,
         )
     };
@@ -2359,7 +2359,8 @@ fn post_types() -> Vec<NodeTypeSpec> {
                         "Focus distance",
                         num(dof.focus_distance_m),
                         POSITIVE,
-                        "crates/raa-dof/src/desc.rs:35",
+                        &[],
+                        "crates/raa-dof/src/desc.rs:76",
                     ),
                     "m",
                 ),
@@ -2368,27 +2369,27 @@ fn post_types() -> Vec<NodeTypeSpec> {
                     "Aperture",
                     num(dof.f_stop),
                     ranged(0.7, 64.0),
-                    "crates/raa-dof/src/desc.rs:36",
+                    &[],
+                    "crates/raa-dof/src/desc.rs:78",
+                ),
+                dof_p(
+                    "focusMode",
+                    "Focus point",
+                    name(dof.focus_mode.name()),
+                    OPEN,
+                    &raa_dof::FocusMode::NAMES,
+                    "crates/raa-dof/src/desc.rs:87",
                 ),
                 with_unit(
                     dof_p(
-                        "focalLength",
-                        "Focal length",
-                        num(dof.focal_length_mm),
-                        ranged(8.0, 600.0),
-                        "crates/raa-dof/src/desc.rs:37",
+                        "maxBlurPct",
+                        "Max blur size",
+                        num(dof.max_coc_pct),
+                        ranged(0.0, 10.0),
+                        &[],
+                        "crates/raa-dof/src/desc.rs:85",
                     ),
-                    "mm",
-                ),
-                with_unit(
-                    dof_p(
-                        "maxCoc",
-                        "Max circle of confusion",
-                        num(dof.max_coc_px),
-                        ranged(0.0, 64.0),
-                        "crates/raa-dof/src/desc.rs:39",
-                    ),
-                    "px",
+                    "% of height",
                 ),
             ],
             vec![

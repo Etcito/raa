@@ -14,9 +14,9 @@
 struct DofParams {
     inv_proj: mat4x4<f32>, // @0
     lens: vec4<f32>,       // @64 (focus m, aperture term K px, max coc px at viewport_h, near m)
-    lens2: vec4<f32>,      // @80 (focal length f m, 0, 0, 0)
+    lens2: vec4<f32>,      // @80 (focal length f m, focus target distance m, 0, 0)
     viewport: vec4<f32>,   // @96 (w, h, 1/w, 1/h)
-    autofocus: vec4<f32>,  // @112 (u, v, enabled 0|1, blend factor per frame)
+    autofocus: vec4<f32>,  // @112 (u, v, mode 0 off|1 depth at uv|2 distance lens2.y, blend factor per frame)
 }
 
 // All entries.
@@ -95,6 +95,10 @@ fn cs_autofocus() {
     let p = min(vec2<u32>(params.autofocus.xy * vec2<f32>(size)), size - vec2<u32>(1u));
     let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(size);
     var z = dof_linear_depth(uv, textureLoad(depth_tex, p, 0));
+    if params.autofocus.z > 1.5 {
+        // a host focus target: its view distance (lens2.y), eased like a depth sample
+        z = params.lens2.y;
+    }
     if !dof_valid_depth(z) {
         z = select(params.lens.x, prev, dof_valid_depth(prev));
     }

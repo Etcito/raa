@@ -17,17 +17,36 @@ export interface SsrSettings {
   thickness?: number;
 }
 
-/** Depth of field for {@link Engine.setDof}. Every field is optional and merged over the current values. */
+/** Where depth of field takes its focus distance from. */
+export type DofFocusMode = 'center' | 'target' | 'manual';
+
+/**
+ * Depth of field for {@link Engine.setDof}. Every field is optional and merged over the current values.
+ * The lens follows the camera: the focal length comes from the active camera's vertical field of view
+ * every frame (on a 36 mm sensor height), so the blur always agrees with the view, including zooms.
+ */
 export interface DofSettings {
-  /** Focus distance in metres, > 0. Default 8. Ignored while `autofocus` is set. */
+  /** Focus distance in metres, > 0. Default 10. Used only in `'manual'` focus mode. */
   focusDistance?: number;
-  /** Aperture f-number, [1, 32]. Default 2.8. */
+  /** Aperture f-number, [0.7, 64]. Default 2.8. */
   fStop?: number;
-  /** Focal length in metres, (0, 0.3]. Default 0.05 (50 mm). */
-  focalLength?: number;
-  /** Screen point [u, v] in [0, 1] (top left origin) to focus on, or `null` for manual focus. Default `null`. */
+  /**
+   * Where the focal plane comes from. `'center'`: the scene depth at the screen centre (read from the depth
+   * buffer on the GPU, eased over a few frames). `'target'`: the world point given to
+   * {@link Engine.setDofFocusTarget} (the screen centre while there is none). `'manual'`: `focusDistance`.
+   * Default `'center'`.
+   */
+  focusMode?: DofFocusMode;
+  /** Largest circle of confusion as a percentage of the render height, (0, 10]. Default 2.2. */
+  maxBlurPct?: number;
+  /**
+   * Screen point [u, v] in [0, 1] (top left origin) that `'center'` focus samples instead of the screen
+   * centre. `[u, v]` selects `'center'` focus, `null` selects `'manual'`; an explicit `focusMode` wins.
+   */
   autofocus?: [number, number] | null;
-  /** Largest circle of confusion in pixels, [0, 64]. Default 12. */
+  /** @deprecated The lens follows the camera; this value is ignored. */
+  focalLength?: number;
+  /** @deprecated Pixels at the 1080 line reference; converted to `maxBlurPct` (`px / 1080 * 100`) unless that is given. */
   maxCoc?: number;
 }
 
@@ -154,6 +173,13 @@ export interface Engine {
    *   `api.invalid_argument` (argument is not an object).
    */
   setDof(settings: DofSettings): void;
+
+  /**
+   * The world point depth of field focuses on in `'target'` focus mode, or `null` for the screen centre.
+   * Generic: the host decides what the point is (an enemy, a pickup, a cursor hit) and calls this each
+   * frame it moves; the focus eases toward it. A point behind the camera focuses the screen centre.
+   */
+  setDofFocusTarget(target: [number, number, number] | null): void;
 
   /**
    * Validates and applies fog settings. `preset` is applied first, then the other fields override

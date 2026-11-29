@@ -12,7 +12,7 @@ before. A refusal changes nothing. Lengths are metres, colours are linear RGB un
 ## Exports
 
 - `SsrSettings`: `{ intensity?, maxRoughness?, thickness? }`.
-- `DofSettings`: `{ focusDistance?, fStop?, focalLength?, autofocus?, maxCoc? }`.
+- `DofSettings`: `{ focusMode?, focusDistance?, fStop?, maxBlurPct?, autofocus? }` (`focalLength` and `maxCoc` are deprecated); `Engine.setDofFocusTarget`.
 - `FogPreset`: `'clear' | 'haze' | 'snow' | 'jungle' | 'night'`.
 - `FogSettings`: `{ preset?, density?, heightFalloff?, baseHeight?, start?, color?, inscatter?, aerialStrength?, aerialDistance? }`.
 - `SunShaftsSettings`: `{ intensity?, density?, maxDistance? }`.
@@ -48,15 +48,36 @@ as it would be without it.
 
 | field | default | range |
 |---|---|---|
-| `focusDistance` | 8 | metres, > 0; ignored while `autofocus` is set |
-| `fStop` | 2.8 | [1, 32] |
-| `focalLength` | 0.05 | metres, (0, 0.3] (0.05 is 50 mm) |
-| `autofocus` | `null` | `[u, v]` in [0, 1] (top left origin), or `null` for manual focus |
-| `maxCoc` | 12 | pixels, [0, 64] |
+| `focusMode` | `center` | `center`, `target` or `manual` |
+| `focusDistance` | 10 | metres, > 0; used only in `manual` mode |
+| `fStop` | 2.8 | [0.7, 64] |
+| `maxBlurPct` | 2.2 | largest blur radius as a percentage of the render height, (0, 10] |
+| `autofocus` | none | `[u, v]` in [0, 1] (top left origin): selects `center` focus on that screen point; `null` selects `manual` |
 
-With `autofocus: [u, v]` the focal plane follows the depth under that screen point. Focus eases
-towards the measured depth a fixed fraction per frame, not per second, so warm-up frames rendered
-at a fixed time (dt 0) converge the same way as live frames.
+The lens follows the camera: every frame the focal length is taken from the active camera's
+vertical field of view (`f = 18 mm / tan(fov / 2)` on a 36 mm sensor height), so the blur always
+agrees with the view, including an aim zoom. There is no focal length setting; `focalLength` is
+accepted for older callers and ignored.
+
+The blur size is a percentage of the height of the target the pass runs on, so the look is the
+same at 720p, 1080p and 4K, with dynamic resolution and with half-resolution recipes. The older
+`maxCoc` (pixels) is converted as `px / 1080 * 100` when `maxBlurPct` is not given.
+
+Focus modes:
+
+- `center`: the focal plane follows the scene depth at the screen centre, read from the depth
+  buffer on the GPU (no readback).
+- `target`: the focal plane is the view distance of the world point given to
+  `setDofFocusTarget([x, y, z])` (call it each frame it moves; `null` clears it). With no target,
+  or a target behind the camera, it focuses the screen centre. The point is host-defined (an
+  enemy, a pickup, a cursor hit).
+- `manual`: `focusDistance`.
+
+Focus eases towards the measured depth or target distance a fixed fraction per frame, not per
+second, so warm-up frames rendered at a fixed time (dt 0) converge the same way as live frames.
+
+In a render graph the `pass.dof` node has `focusDistance`, `fStop`, `focusMode` and
+`maxBlurPct`; documents that still carry `focalLength` or `maxCoc` are migrated when read.
 
 ## Height fog and aerial perspective
 

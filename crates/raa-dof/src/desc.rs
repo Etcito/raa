@@ -8,13 +8,68 @@ pub const POST_INVALID: &str = "post.invalid";
 /// Sensor width in millimetres the thin-lens circle of confusion is mapped onto.
 pub const SENSOR_WIDTH_MM: f32 = 36.0;
 
-/// Viewport height the `max_coc_px` value is expressed at (S12 default 24 px at 720p).
-pub const REFERENCE_VIEWPORT_H: f32 = 720.0;
+/// Viewport height the legacy pixel blur size (`maxCoc`, S12 24 px) is converted at when a
+/// document that still carries it is migrated to `max_coc_pct` (`px / 1080 * 100`).
+pub const REFERENCE_VIEWPORT_H: f32 = 1080.0;
+
+/// Largest circle of confusion in pixels of a viewport `viewport_h` pixels high: the blur
+/// size is a percentage of the height, so every resolution gets the same relative blur.
+pub fn max_coc_px_at(pct: f32, viewport_h: f32) -> f32 {
+    pct / 100.0 * viewport_h
+}
+
+/// Legacy `maxCoc` pixels to `max_coc_pct` (percent of the viewport height).
+pub fn pct_from_legacy_px(px: f32) -> f32 {
+    px / REFERENCE_VIEWPORT_H * 100.0
+}
+
+/// Where the focal plane comes from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FocusMode {
+    /// `focus_distance_m` as written.
+    Manual,
+    /// The scene depth under the screen centre (or the `autofocus` point), read from the
+    /// depth buffer on the GPU and eased over a few frames.
+    Center,
+    /// The world point the host gave `DofHandle::set_focus_target` (centre while there is none).
+    Target,
+}
+
+impl FocusMode {
+    /// The catalog option names.
+    pub const NAMES: [&'static str; 3] = ["center", "target", "manual"];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FocusMode::Manual => "manual",
+            FocusMode::Center => "center",
+            FocusMode::Target => "target",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<FocusMode> {
+        match name {
+            "manual" => Some(FocusMode::Manual),
+            "center" => Some(FocusMode::Center),
+            "target" => Some(FocusMode::Target),
+            _ => None,
+        }
+    }
+}
+
+/// Focal length in millimetres of a vertical field of view, on the 36 mm sensor height the
+/// CoC maps onto the viewport height: `f = 18 / tan(fov / 2)`. From a projection matrix,
+/// `proj[1][1] = 1 / tan(fov / 2)`, so `f = 18 * proj[1][1]`.
+pub fn focal_length_from_proj_y(proj_y_scale: f32) -> f32 {
+    SENSOR_WIDTH_MM * 0.5 * proj_y_scale
+}
 
 /// Depth-of-field parameters.
 ///
-/// `Default` is DOF: focus at 10 m, f/2.8, 50 mm lens, no autofocus, at most 24 px of
-/// CoC at 720p.
+/// `Default` is DOF: focus on the screen centre (10 m while manual), f/2.8, at most 2.2 % of
+/// the viewport height of CoC. The lens follows the camera: the pass derives the focal
+/// length from the projection every frame, `focal_length_mm` is only the value used while
+/// no camera is set.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DofDesc {
     /// Focus distance in metres.
@@ -23,10 +78,13 @@ pub struct DofDesc {
     pub f_stop: f32,
     /// Focal length in millimetres, in `[8, 600]`.
     pub focal_length_mm: f32,
-    /// Optional autofocus sample in screen UV (`x` right, `y` down), each in `[0, 1]`.
+    /// Optional screen sample (UV, `x` right, `y` down, each in `[0, 1]`) of `Center` focus;
+    /// `None` is the screen centre.
     pub autofocus: Option<[f32; 2]>,
-    /// CoC clamp in pixels at 720p, in `(0, 64]`; scaled by `viewport_h / 720`.
-    pub max_coc_px: f32,
+    /// CoC clamp in percent of the viewport height, in `(0, 10]`.
+    pub max_coc_pct: f32,
+    /// Where the focal plane comes from.
+    pub focus_mode: FocusMode,
 }
 
 impl Default for DofDesc {
@@ -36,7 +94,8 @@ impl Default for DofDesc {
             f_stop: 2.8,
             focal_length_mm: 50.0,
             autofocus: None,
-            max_coc_px: 24.0,
+            max_coc_pct: 2.2,
+            focus_mode: FocusMode::Center,
         }
     }
 }
@@ -48,7 +107,7 @@ impl DofDesc {
         finite("focus_distance_m", self.focus_distance_m)?;
         finite("f_stop", self.f_stop)?;
         finite("focal_length_mm", self.focal_length_mm)?;
-        finite("max_coc_px", self.max_coc_px)?;
+        finite("max_coc_pct", self.max_coc_pct)?;
 
         let focal_m = self.focal_length_mm / 1000.0;
         if self.focus_distance_m <= focal_m {
@@ -69,10 +128,10 @@ impl DofDesc {
                 self.focal_length_mm
             )));
         }
-        if !(self.max_coc_px > 0.0 && self.max_coc_px <= 64.0) {
+        if !(self.max_coc_pct > 0.0 && self.max_coc_pct <= 10.0) {
             return Err(invalid(format!(
-                "`max_coc_px` must be in (0, 64], got {}",
-                self.max_coc_px
+                "`max_coc_pct` must be in (0, 10], got {}",
+                self.max_coc_pct
             )));
         }
         if let Some(uv) = self.autofocus {
@@ -116,7 +175,7 @@ fn invalid(message: String) -> RaaError {
 /// with `f` the focal length in metres, `N` the f-number, `s` the focus distance and `z`
 /// the depth of the sample in metres. The result is negative in front of the focus plane
 /// (the near layer) and positive behind it (the far layer), and is clamped to
-/// `+-max_coc_px * viewport_h / 720`. A non-finite or non-positive `z`, or a description
+/// `+-max_coc_pct / 100 * viewport_h`. A non-finite or non-positive `z`, or a description
 /// the formula cannot use (focus not beyond the focal point), returns 0.
 pub fn coc_px(z: f32, d: &DofDesc, viewport_h: f32) -> f32 {
     if !z.is_finite() || z <= 0.0 {
@@ -128,7 +187,7 @@ pub fn coc_px(z: f32, d: &DofDesc, viewport_h: f32) -> f32 {
     if !(d.focus_distance_m.is_finite()
         && d.f_stop.is_finite()
         && d.focal_length_mm.is_finite()
-        && d.max_coc_px.is_finite())
+        && d.max_coc_pct.is_finite())
     {
         return 0.0;
     }
@@ -145,6 +204,6 @@ pub fn coc_px(z: f32, d: &DofDesc, viewport_h: f32) -> f32 {
     let aperture = f / n;
     let coc_mm = aperture * f * (z - s) / (z * (s - f)) * 1000.0;
     let px = coc_mm / f64::from(SENSOR_WIDTH_MM) * f64::from(viewport_h);
-    let limit = f64::from(d.max_coc_px) * f64::from(viewport_h) / f64::from(REFERENCE_VIEWPORT_H);
+    let limit = f64::from(max_coc_px_at(d.max_coc_pct, viewport_h));
     px.clamp(-limit, limit) as f32
 }

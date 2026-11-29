@@ -20,12 +20,12 @@ use std::rc::Rc;
 
 use raa_core::wgpu;
 use raa_core::{GpuContext, RaaError};
-use raa_math::{Mat4, Vec4};
+use raa_math::{Mat4, Vec3, Vec4};
 use raa_pipeline::{
     FeaturePass, HDR_FORMAT, ImageDesc, ImageDim, Pipeline, PrepareCtx, RecordCtx, Targets,
 };
 
-use crate::desc::{DofDesc, POST_INVALID, REFERENCE_VIEWPORT_H};
+use crate::desc::{DofDesc, FocusMode, POST_INVALID, focal_length_from_proj_y, max_coc_px_at};
 use crate::resources::{DofPipelines, DofTargets};
 use crate::shaders::{COC_WORKGROUP, PARAMS_LENS2_OFFSET, PARAMS_SIZE, aperture_term_px};
 use crate::tunables::{TUNABLES, constants};
@@ -68,6 +68,62 @@ struct DofCamera {
     #[allow(dead_code)]
     proj: Mat4,
     inv_proj: Mat4,
+    /// World to view (right-handed, looking down -Z): the distance of a focus target.
+    view: Mat4,
+    /// Focal length in millimetres of this projection on the 36 mm sensor height.
+    focal_mm: f32,
+}
+
+/// Focal length range the camera-derived lens is kept in (about 129 to 4 degrees of vertical field).
+const FOCAL_MM_RANGE: (f32, f32) = (4.0, 1000.0);
+
+/// The description the pass uses this frame: the lens follows the camera, so the focal
+/// length comes from the projection, and the manual focus stays beyond the focal point.
+fn lens_desc(desc: &DofDesc, camera: Option<&DofCamera>) -> DofDesc {
+    let mut d = *desc;
+    if let Some(c) = camera {
+        d.focal_length_mm = c.focal_mm.clamp(FOCAL_MM_RANGE.0, FOCAL_MM_RANGE.1);
+    }
+    d.focus_distance_m = d.focus_distance_m.max(d.focal_length_mm / 1000.0 + 0.001);
+    d
+}
+
+/// How the GPU focus distance is chosen this frame.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Autofocus {
+    /// Manual focus, or no camera.
+    Off,
+    /// The depth under this screen UV.
+    Depth([f32; 2]),
+    /// This view distance in metres (a host focus target in front of the camera).
+    Distance(f32),
+}
+
+/// Distance in metres along the view axis of the world point `target`, if it is in front of
+/// the camera.
+fn target_distance(camera: &DofCamera, target: [f32; 3]) -> Option<f32> {
+    let v = camera
+        .view
+        .transform_point(Vec3::new(target[0], target[1], target[2]));
+    let d = -v.z;
+    (d.is_finite() && d > 0.0).then_some(d)
+}
+
+/// The focus choice of `desc`: manual is off, centre reads the depth under the screen centre
+/// (or the `autofocus` point), target uses the host's world point and falls back to the
+/// centre while there is none or it is behind the camera.
+fn autofocus_of(desc: &DofDesc, camera: Option<&DofCamera>, target: Option<[f32; 3]>) -> Autofocus {
+    let Some(c) = camera else {
+        return Autofocus::Off;
+    };
+    let centre = Autofocus::Depth(desc.autofocus.unwrap_or([0.5, 0.5]));
+    match desc.focus_mode {
+        FocusMode::Manual => Autofocus::Off,
+        FocusMode::Center => centre,
+        FocusMode::Target => target
+            .and_then(|t| target_distance(c, t))
+            .map_or(centre, Autofocus::Distance),
+    }
 }
 
 /// State shared by the pass and every clone of a `DofHandle`.
@@ -75,6 +131,8 @@ struct DofState {
     desc: DofDesc,
     /// None until the first `set_camera`.
     camera: Option<DofCamera>,
+    /// The world point of `FocusMode::Target`, set by the host.
+    target: Option<[f32; 3]>,
     /// Current tunable values, indexed like `crate::tunables::TUNABLES`.
     tunables: [f64; 2],
     /// Incremented by each `set_tunable` that changes a value.
@@ -86,6 +144,7 @@ impl DofState {
         DofState {
             desc: DofDesc::default(),
             camera: None,
+            target: None,
             tunables: TUNABLES.map(|t| t.default),
             generation: 0,
         }
@@ -123,15 +182,18 @@ fn pack_params(
     out: &mut [u8; PARAMS_LEN],
     desc: &DofDesc,
     camera: Option<&DofCamera>,
+    target: Option<[f32; 3]>,
     size: (u32, u32),
     blend: f32,
 ) {
+    let af = autofocus_of(desc, camera, target);
+    let desc = &lens_desc(desc, camera);
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
     let (inv_proj, k, max_coc, near) = match camera {
         Some(c) => (
             c.inv_proj,
             aperture_term_px(desc, h),
-            desc.max_coc_px * h / REFERENCE_VIEWPORT_H,
+            max_coc_px_at(desc.max_coc_pct, h),
             near_of(&c.inv_proj),
         ),
         None => (Mat4::IDENTITY, 0.0, 0.0, 0.0),
@@ -141,12 +203,22 @@ fn pack_params(
     let lens2 = PARAMS_LENS2_OFFSET as usize;
     write_vec4(
         &mut out[lens2..lens2 + 16],
-        [desc.focal_length_mm / 1000.0, 0.0, 0.0, 0.0],
+        [
+            desc.focal_length_mm / 1000.0,
+            match af {
+                Autofocus::Distance(d) => d,
+                _ => 0.0,
+            },
+            0.0,
+            0.0,
+        ],
     );
     write_vec4(&mut out[96..112], [w, h, 1.0 / w, 1.0 / h]);
-    let autofocus = match (desc.autofocus, camera) {
-        (Some([u, v]), Some(_)) => [u, v, 1.0, blend],
-        _ => [0.0, 0.0, 0.0, blend],
+    // enabled: 1 samples the depth at (u, v), 2 takes the distance in lens2.y
+    let autofocus = match af {
+        Autofocus::Depth([u, v]) => [u, v, 1.0, blend],
+        Autofocus::Distance(_) => [0.5, 0.5, 2.0, blend],
+        Autofocus::Off => [0.0, 0.0, 0.0, blend],
     };
     write_vec4(&mut out[112..128], autofocus);
 }
@@ -249,9 +321,9 @@ impl FeaturePass for DofPass {
 
     /// Writes `DofParams` from the handle's description and camera (in place).
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
-        let (desc, camera, values, generation) = {
+        let (desc, camera, target, values, generation) = {
             let st = self.state.try_borrow().map_err(|_| state_busy())?;
-            (st.desc, st.camera, st.tunables, st.generation)
+            (st.desc, st.camera, st.target, st.tunables, st.generation)
         };
         if generation != self.built_generation {
             self.pipelines.rebuild_gather(ctx.gpu, &constants(&values));
@@ -274,7 +346,7 @@ impl FeaturePass for DofPass {
             return Ok(());
         };
         self.has_camera = camera.is_some();
-        self.autofocus = desc.autofocus.is_some() && self.has_camera;
+        self.autofocus = autofocus_of(&desc, camera.as_ref(), target) != Autofocus::Off;
         let blend = if self.autofocus {
             let b = if self.snap { 1.0 } else { AUTOFOCUS_BLEND };
             self.snap = false;
@@ -287,6 +359,7 @@ impl FeaturePass for DofPass {
             &mut self.bytes,
             &desc,
             camera.as_ref(),
+            target,
             targets.sizes.full,
             blend,
         );
@@ -543,15 +616,29 @@ impl DofHandle {
     /// computed with `Mat4::inverse`; a singular `proj` keeps the previous camera. `view`
     /// is not used by the pass. Ignored on a re-entrant call.
     pub fn set_camera(&self, view: &Mat4, proj: &Mat4) {
-        let _ = view;
         let Some(inv_proj) = proj.inverse() else {
             return;
         };
+        let focal_mm = focal_length_from_proj_y(proj.cols[1][1].abs());
+        if !focal_mm.is_finite() || focal_mm <= 0.0 {
+            return;
+        }
         if let Ok(mut st) = self.state.try_borrow_mut() {
             st.camera = Some(DofCamera {
                 proj: *proj,
                 inv_proj,
+                view: *view,
+                focal_mm,
             });
+        }
+    }
+
+    /// The world point `FocusMode::Target` focuses on (`None` focuses the screen centre).
+    /// Non-finite components count as `None`. Ignored on a re-entrant call.
+    pub fn set_focus_target(&self, target: Option<[f32; 3]>) {
+        let target = target.filter(|t| t.iter().all(|c| c.is_finite()));
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            st.target = target;
         }
     }
 }
@@ -572,6 +659,8 @@ mod tests {
         DofCamera {
             proj,
             inv_proj: proj.inverse().unwrap(),
+            view: Mat4::IDENTITY,
+            focal_mm: focal_length_from_proj_y(proj.cols[1][1]),
         }
     }
 
@@ -584,19 +673,34 @@ mod tests {
     #[test]
     fn params_scale_max_coc_with_the_viewport() {
         let desc = DofDesc::default();
+        let cam = camera();
         let mut out = [0u8; PARAMS_LEN];
-        pack_params(&mut out, &desc, Some(&camera()), (2560, 1440), 0.25);
+        pack_params(&mut out, &desc, Some(&cam), None, (2560, 1440), 0.25);
         let lens = vec4_at(&out, 64);
         assert_eq!(lens[0], 10.0);
-        assert!((lens[1] - aperture_term_px(&desc, 1440.0)).abs() < 1e-6);
-        assert_eq!(lens[2], 48.0);
+        // the lens is the camera's: the aperture term uses its focal length, not the desc's 50 mm
+        let eff = lens_desc(&desc, Some(&cam));
+        assert!(
+            (eff.focal_length_mm - 32.95).abs() < 0.01,
+            "{}",
+            eff.focal_length_mm
+        );
+        assert!((lens[1] - aperture_term_px(&eff, 1440.0)).abs() < 1e-6);
+        // 2.2 % of the height, whatever the resolution
+        assert!((lens[2] - 31.68).abs() < 1e-3, "{}", lens[2]);
+        pack_params(&mut out, &desc, Some(&cam), None, (1280, 720), 0.25);
+        assert!((vec4_at(&out, 64)[2] - 15.84).abs() < 1e-3);
+        pack_params(&mut out, &desc, Some(&cam), None, (2560, 1440), 0.25);
         assert!((lens[3] - 0.1).abs() < 1e-4, "near {}", lens[3]);
-        assert_eq!(vec4_at(&out, 80), [0.05, 0.0, 0.0, 0.0]);
+        let lens2 = vec4_at(&out, 80);
+        assert!((lens2[0] - eff.focal_length_mm / 1000.0).abs() < 1e-7);
+        assert_eq!(lens2[1..], [0.0, 0.0, 0.0]);
         assert_eq!(
             vec4_at(&out, 96),
             [2560.0, 1440.0, 1.0 / 2560.0, 1.0 / 1440.0]
         );
-        assert_eq!(vec4_at(&out, 112), [0.0, 0.0, 0.0, 0.25]);
+        // the default focus is the screen centre
+        assert_eq!(vec4_at(&out, 112), [0.5, 0.5, 1.0, 0.25]);
         let mut inv = [0u8; 64];
         camera().inv_proj.write_le_bytes(&mut inv);
         assert_eq!(&out[0..64], &inv[..]);
@@ -609,16 +713,123 @@ mod tests {
             ..DofDesc::default()
         };
         let mut out = [0u8; PARAMS_LEN];
-        pack_params(&mut out, &desc, Some(&camera()), (1280, 720), 1.0);
+        pack_params(&mut out, &desc, Some(&camera()), None, (1280, 720), 1.0);
         assert_eq!(vec4_at(&out, 112), [0.25, 0.75, 1.0, 1.0]);
-        assert_eq!(vec4_at(&out, 64)[2], 24.0);
+        assert!((vec4_at(&out, 64)[2] - 15.84).abs() < 1e-3);
+        // manual focus: no autofocus
+        let manual = DofDesc {
+            focus_mode: FocusMode::Manual,
+            ..desc
+        };
+        pack_params(&mut out, &manual, Some(&camera()), None, (1280, 720), 1.0);
+        assert_eq!(vec4_at(&out, 112)[2], 0.0);
         // without a camera: identity, CoC 0 and autofocus off
-        pack_params(&mut out, &desc, None, (1280, 720), 1.0);
+        pack_params(&mut out, &desc, None, None, (1280, 720), 1.0);
         assert_eq!(vec4_at(&out, 112)[2], 0.0);
         assert_eq!(vec4_at(&out, 64)[1..3], [0.0, 0.0]);
         let mut id = [0u8; 64];
         Mat4::IDENTITY.write_le_bytes(&mut id);
         assert_eq!(&out[0..64], &id[..]);
+    }
+
+    #[test]
+    fn target_focus_packs_the_view_distance_and_falls_back_to_the_centre() {
+        let desc = DofDesc {
+            focus_mode: FocusMode::Target,
+            ..DofDesc::default()
+        };
+        let mut cam = camera();
+        // the camera sits at z = +2 looking down -Z: a target at the origin is 2 m away
+        cam.view = Mat4::from_cols(
+            Vec4::new(1.0, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 1.0, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(0.0, 0.0, -2.0, 1.0),
+        );
+        let mut out = [0u8; PARAMS_LEN];
+        pack_params(
+            &mut out,
+            &desc,
+            Some(&cam),
+            Some([0.0, 0.0, 0.0]),
+            (1280, 720),
+            0.25,
+        );
+        assert_eq!(vec4_at(&out, 112)[2], 2.0);
+        assert!((vec4_at(&out, 80)[1] - 2.0).abs() < 1e-6);
+        // a target behind the camera and no target both focus the centre
+        pack_params(
+            &mut out,
+            &desc,
+            Some(&cam),
+            Some([0.0, 0.0, 5.0]),
+            (1280, 720),
+            0.25,
+        );
+        assert_eq!(vec4_at(&out, 112), [0.5, 0.5, 1.0, 0.25]);
+        pack_params(&mut out, &desc, Some(&cam), None, (1280, 720), 0.25);
+        assert_eq!(vec4_at(&out, 112), [0.5, 0.5, 1.0, 0.25]);
+        assert_eq!(vec4_at(&out, 80)[1], 0.0);
+        // centre and manual ignore the target
+        let centre = DofDesc {
+            focus_mode: FocusMode::Center,
+            ..desc
+        };
+        pack_params(
+            &mut out,
+            &centre,
+            Some(&cam),
+            Some([0.0, 0.0, 0.0]),
+            (1280, 720),
+            0.25,
+        );
+        assert_eq!(vec4_at(&out, 112)[2], 1.0);
+        let manual = DofDesc {
+            focus_mode: FocusMode::Manual,
+            ..desc
+        };
+        pack_params(
+            &mut out,
+            &manual,
+            Some(&cam),
+            Some([0.0, 0.0, 0.0]),
+            (1280, 720),
+            0.25,
+        );
+        assert_eq!(vec4_at(&out, 112)[2], 0.0);
+    }
+
+    #[test]
+    fn handle_target_ignores_non_finite_points() {
+        let h = handle();
+        h.set_focus_target(Some([1.0, 2.0, 3.0]));
+        assert_eq!(h.state.borrow().target, Some([1.0, 2.0, 3.0]));
+        h.set_focus_target(Some([f32::NAN, 0.0, 0.0]));
+        assert_eq!(h.state.borrow().target, None);
+        h.set_focus_target(Some([1.0, 2.0, 3.0]));
+        h.set_focus_target(None);
+        assert_eq!(h.state.borrow().target, None);
+    }
+
+    #[test]
+    fn camera_fov_sets_the_focal_length_each_frame() {
+        let h = handle();
+        let wide = Mat4::perspective_rh_zo(1.5, 1.0, 0.1, 100.0);
+        let narrow = Mat4::perspective_rh_zo(0.4, 1.0, 0.1, 100.0);
+        h.set_camera(&Mat4::IDENTITY, &wide);
+        let f_wide = h.state.borrow().camera.unwrap().focal_mm;
+        h.set_camera(&Mat4::IDENTITY, &narrow);
+        let f_narrow = h.state.borrow().camera.unwrap().focal_mm;
+        assert!((f_wide - 18.0 / (0.75f32).tan()).abs() < 1e-3);
+        assert!((f_narrow - 18.0 / (0.2f32).tan()).abs() < 1e-3);
+        // the manual focus never sits inside the lens
+        let c = h.state.borrow().camera;
+        let near = DofDesc {
+            focus_distance_m: 0.01,
+            ..DofDesc::default()
+        };
+        let eff = lens_desc(&near, c.as_ref());
+        assert!(eff.focus_distance_m > eff.focal_length_mm / 1000.0);
     }
 
     #[test]

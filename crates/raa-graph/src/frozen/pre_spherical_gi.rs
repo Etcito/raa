@@ -1127,12 +1127,12 @@ pub fn plan() -> crate::plan::GraphPlan {
                         crate::catalog::ParamValue::Number(2.799999952316284),
                     ),
                     (
-                        "focalLength".to_string(),
-                        crate::catalog::ParamValue::Number(50.0),
+                        "focusMode".to_string(),
+                        crate::catalog::ParamValue::Enum("manual".to_string()),
                     ),
                     (
-                        "maxCoc".to_string(),
-                        crate::catalog::ParamValue::Number(24.0),
+                        "maxBlurPct".to_string(),
+                        crate::catalog::ParamValue::Number(2.200000047683716),
                     ),
                     ("taps".to_string(), crate::catalog::ParamValue::Int(48)),
                     (

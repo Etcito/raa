@@ -39,6 +39,8 @@ const EXCLUDED: &[(&str, &str, &str)] = &[
     ("VirtualGeometrySettings", "runtimeBake", "bake policy of the Engine, not a pipeline setting"),
     ("VirtualGeometrySettings", "instanceDefault", "default for instances, not a pipeline setting"),
     ("DofSettings", "autofocus", "[number, number] | null: no ParamValue holds null (m14:29)"),
+    ("DofSettings", "focalLength", "deprecated: the lens follows the camera, the value is ignored"),
+    ("DofSettings", "maxCoc", "deprecated pixels, converted to maxBlurPct (px / 1080 * 100)"),
     ("AoSettings", "slices", "AoQuality effort (raa-gtao desc.rs:46), not in S51"),
     ("AoSettings", "steps", "AoQuality effort (raa-gtao desc.rs:46), not in S51"),
 ];

@@ -127,13 +127,14 @@ fn oit_in_range(field: &str, v: u32, range: RangeInclusive<u32>) -> Result<(), R
     })
 }
 
-/// DoF `focalLength` is the raw `focal_length_mm` field, as the catalog declares it (mm).
+/// DoF has no focal length key: the lens follows the camera. `maxBlurPct` is the CoC clamp in
+/// percent of the viewport height; `focusMode` is `center`, `target` or `manual`.
 pub(super) fn get_dof(d: &DofDesc, key: &str) -> Option<ParamValue> {
     match key {
         "focusDistance" => Some(f32_value(d.focus_distance_m)),
         "fStop" => Some(f32_value(d.f_stop)),
-        "focalLength" => Some(f32_value(d.focal_length_mm)),
-        "maxCoc" => Some(f32_value(d.max_coc_px)),
+        "focusMode" => Some(named(d.focus_mode.name())),
+        "maxBlurPct" => Some(f32_value(d.max_coc_pct)),
         _ => None,
     }
 }
@@ -142,8 +143,8 @@ pub(super) fn set_dof(d: &mut DofDesc, key: &str, value: &ParamValue) -> Result<
     match key {
         "focusDistance" => d.focus_distance_m = float(key, value)?,
         "fStop" => d.f_stop = float(key, value)?,
-        "focalLength" => d.focal_length_mm = float(key, value)?,
-        "maxCoc" => d.max_coc_px = float(key, value)?,
+        "focusMode" => d.focus_mode = choice(key, value, raa_dof::FocusMode::from_name)?,
+        "maxBlurPct" => d.max_coc_pct = float(key, value)?,
         _ => return Err(unknown(key)),
     }
     Ok(())

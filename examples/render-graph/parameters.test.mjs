@@ -22,7 +22,7 @@ const PARAMS = {
   'pass.ao.gtao': [['power', 1, 0, 8]],
   'pass.shadow.contact': [['distance', 0.35, 0, 5]],
   'pass.ssr': [['maxSteps', 64]],
-  'pass.dof': [['focusDistance', 10], ['fStop', 2.8, 0.7, 64], ['focalLength', 50], ['maxCoc', 24]],
+  'pass.dof': [['focusDistance', 10], ['fStop', 2.8, 0.7, 64], ['focusMode', 'center'], ['maxBlurPct', 2.2]],
   'pass.fog': [['density', 0, 0]],
   'pass.sunshafts': [['intensity', 1, 0, 8], ['density', 0.02, 0, 1], ['maxDistance', 60]],
   'pass.bloom': [['strength', 0.04, 0, 1]],
@@ -60,7 +60,7 @@ const CATALOG_NODES = [
 // The nodes each added family adds to the starter, at the fixture's catalog defaults.
 const ADDS = { dof: ['dof'], shafts: ['sunshafts'], grading: ['grading'], oit: ['transparentOit'] };
 const ADDED_EXPECTED = {
-  dof: { id: 'dof', type: 'pass.dof', params: { focusDistance: 10, fStop: 2.8, focalLength: 50, maxCoc: 24 } },
+  dof: { id: 'dof', type: 'pass.dof', params: { focusDistance: 10, fStop: 2.8, focusMode: 'center', maxBlurPct: 2.2 } },
   sunshafts: { id: 'sunshafts', type: 'pass.sunshafts', params: { intensity: 1, density: 0.02, maxDistance: 60 } },
   grading: {
     id: 'grading', type: 'pass.grading',

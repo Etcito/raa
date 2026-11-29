@@ -2296,8 +2296,8 @@ Files: `crates/raa-dof/**`.
 Depth of field (S12 `dof`). Depends on raa-core, raa-pipeline, raa-shader, raa-math.
 
 **Description and CoC**
-- `DofDesc { focus_distance_m (10), f_stop (2.8), focal_length_mm (50), autofocus: Option<[f32; 2]> (uv), max_coc_px (24 at 720p) }`. `validate` gives `post.invalid`.
-- `coc_px(z, d, viewport_h)`: thin lens with a 36 mm sensor mapped onto viewport_h. It is signed (near negative) and clamped to max_coc_px x h / 720.
+- `DofDesc { focus_distance_m (10), f_stop (2.8), focal_length_mm (50, only until a camera is set: the pass derives f from the projection every frame), autofocus: Option<[f32; 2]> (uv of centre focus), max_coc_pct (2.2, percent of the viewport height), focus_mode (Center | Target | Manual) }`. `validate` gives `post.invalid`. `DofHandle::set_focus_target(Option<[f32; 3]>)` is the host target of `Target`.
+- `coc_px(z, d, viewport_h)`: thin lens with a 36 mm sensor mapped onto viewport_h. It is signed (near negative) and clamped to max_coc_pct / 100 x h.
 - `coc_px_at_focus(z, desc, viewport_h, s_prime)` equals `coc_px` with focus s' within 1e-3 relative.
 
 **`DofFeature::install(gpu, pipeline) -> DofHandle`**

@@ -91,7 +91,7 @@ test('bloom-before-dof-pair sends the two reordered documents', async () => {
   const [left, right] = engine.documents;
   for (const doc of [left, right]) {
     assert.deepEqual(doc.nodes.find(node => node.id === 'bloom').params, { strength: 0.35, radius: 1 });
-    assert.deepEqual(doc.nodes.find(node => node.id === 'dof'), { id: 'dof', type: 'pass.dof', params: { focusDistance: 2, fStop: 0.7, focalLength: 85, maxCoc: 48 } });
+    assert.deepEqual(doc.nodes.find(node => node.id === 'dof'), { id: 'dof', type: 'pass.dof', params: { focusDistance: 2, fStop: 0.7, focusMode: 'manual', maxBlurPct: 4.4 } });
   }
   assert.deepEqual(['bloom.color', 'dof.color', 'tonemap.color'].map(to => link(left, to)), ['taa.color', 'bloom.color', 'dof.color']);
   assert.deepEqual(['dof.color', 'bloom.color', 'tonemap.color'].map(to => link(right, to)), ['taa.color', 'dof.color', 'bloom.color']);

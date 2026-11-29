@@ -49,8 +49,9 @@ pub(crate) const FS_COMPOSITE: &str = "fs_composite";
 
 /// Byte size of `DofParams`: inv_proj @0 (mat4x4); lens @64 (focus s m, aperture term
 /// `K = A * f / (s - f)` in px at viewport_h, max CoC px at viewport_h, camera near m =
-/// lower bound of the autofocus distance); lens2 @80 (focal length f m, 0, 0, 0); viewport
-/// @96 (w, h, 1/w, 1/h); autofocus @112 (u, v, enabled 0|1, blend factor per frame).
+/// lower bound of the autofocus distance); lens2 @80 (focal length f m, focus target distance m, 0, 0);
+/// viewport @96 (w, h, 1/w, 1/h); autofocus @112 (u, v, mode 0 off | 1 depth at uv | 2 the
+/// distance lens2.y, blend factor per frame).
 pub(crate) const PARAMS_SIZE: u64 = 128;
 /// Byte offset of `DofParams.lens2` (focal length in metres in `x`).
 pub(crate) const PARAMS_LENS2_OFFSET: u64 = 80;
