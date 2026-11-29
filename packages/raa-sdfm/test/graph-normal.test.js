@@ -2,7 +2,8 @@
 // normal map) in the field interpreter: fieldPartShading with a material's `normal`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldPartShading } from '../src/field-shading.js';
+import { fieldPartShading, fieldShadingCore } from '../src/field-shading.js';
+import { fieldBakeWgsl } from '../src/field-bake.js';
 
 const FIELD = `struct PmfSample { d: f32, g: vec3f, la: u32, lb: u32, t: f32 }
 fn pmf_eval(base: u32, p: vec3f) -> PmfSample { return PmfSample(length(p) - pmf_f(base + 3u), p, 0u, 1u, 0.5); }`;
@@ -43,4 +44,14 @@ test('fieldPartShading: an authored normal resets the authored outputs before th
   const r = fieldPartShading(shading(['rock']), [authored], { field: FIELD });
   assert.ok(r.wgsl.includes('mat_authored_reset();\n    let pn = '));
   assert.ok(r.wgsl.includes('pn, j, np, mat_out_normal);'));
+});
+
+test('a material normal cannot reintroduce the rejected field gradient of a thin wall', () => {
+  const part = shading(['rock']);
+  const { wgsl } = fieldPartShading(part, [bumped], { field: FIELD });
+  assert.match(wgsl, /\*rest = nr;[\s\S]+if \(validate_field && !\(dot\(m, n\) >= 0\.5\)\) \{ return n; \}\s+\*rest = g;/);
+  assert.match(wgsl, /o\.normal = sdff_normal\(in, s, moved, &rest_n\);[\s\S]+sdff_material\(base, s, q, o\.normal, rest_n\);/);
+  assert.match(wgsl, /normalize\(sdff_rows_linear\(base \+ 8u, rest\)\)/);
+  const { core } = fieldShadingCore(part, [bumped], { field: FIELD });
+  assert.match(fieldBakeWgsl(core), /sdff_material\(base, s, f\.rest, g, g\)/);
 });

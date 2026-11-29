@@ -718,7 +718,7 @@ export function fieldSurfaceAttributes(positions: Float32Array, normals: Float32
   { colors: Float32Array; uvs: Float32Array; tangents: Float32Array };
 /**
  * The interpreter's text without an entry point (structs, graphs, the field evaluator, the operand shading
- * `sdff_material(base, s, q, n)`) and the part's data block; it reads the block through `raa_material_word` /
+ * `sdff_material(base, s, q, n, rest)`) and the part's data block; it reads the block through `raa_material_word` /
  * `raa_material_f32`, which the RAA prelude (fieldPartShading) or the bake shim (field-bake) define.
  */
 export function fieldShadingCore(shading: SdfmPartShading, materials: ReadonlyMap<string, SdfmCompiledMaterial> | readonly SdfmCompiledMaterial[],

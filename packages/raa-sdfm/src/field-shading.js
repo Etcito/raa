@@ -113,12 +113,13 @@ const MODE = { colour: 0, constant: 1, graph: 2 };
 export const FIELD_FRAME_WGSL = /* wgsl */ `
 const SDFM_TANGENT_AXIS = vec3f(${REST_TANGENT_AXIS.map((v) => Math.fround(v).toPrecision(9)).join(', ')});
 
-fn sdfm_pose_normal(in: MaterialInput, g: vec3f, validate_field: bool) -> vec3f {
+fn sdfm_pose_normal(in: MaterialInput, g: vec3f, validate_field: bool, rest: ptr<function, vec3f>) -> vec3f {
   let n = normalize(in.normal);
-  if (dot(g, g) == 0.0) { return n; }
   let nr0 = vec3f(in.uv, in.color.w);
   if (dot(nr0, nr0) < 1e-12) { return n; }
   let nr = normalize(nr0);
+  *rest = nr;
+  if (dot(g, g) == 0.0) { return n; }
   let tr0 = cross(SDFM_TANGENT_AXIS, nr0);
   let trp = tr0 - nr * dot(nr, tr0);
   let tw = in.tangent.xyz - n * dot(n, in.tangent.xyz);
@@ -134,11 +135,14 @@ fn sdfm_pose_normal(in: MaterialInput, g: vec3f, validate_field: bool) -> vec3f 
   // At the silhouette the SDF normal of a facet the camera sees can lean past the view: keep it visible (no dark rim).
   let d = dot(m, in.view_dir);
   if (d < 0.02 && dot(n, in.view_dir) > 0.0) { m = normalize(m + in.view_dir * (0.02 - d)); }
+  if (validate_field && !(dot(m, n) >= 0.5)) { return n; }
+  *rest = g;
   return m;
 }
 
 fn sdfm_posed_normal(in: MaterialInput, g: vec3f) -> vec3f {
-  return sdfm_pose_normal(in, g, false);
+  var rest: vec3f;
+  return sdfm_pose_normal(in, g, false, &rest);
 }
 
 // The inverse: a world (posed) direction v re-expressed in the rest frame, the space of the field. A rotation only: with
@@ -202,15 +206,14 @@ fn sdff_rest_ray(in: MaterialInput, q0: vec3f) -> vec3f {
 }
 `;
 
-/** `sdff_normal(in, s)`: the field's normal at the fragment, on the posed surface (needs FIELD_FRAME_WGSL and the field). */
+/** The fragment's field normal and the accepted rest-space normal for material shading. */
 export const FIELD_NORMAL_WGSL = /* wgsl */ `
-fn sdff_normal(in: MaterialInput, s: PmfSample) -> vec3f {
-  let mesh = normalize(in.normal);
+fn sdff_normal(in: MaterialInput, s: PmfSample, moved: bool, rest: ptr<function, vec3f>) -> vec3f {
   let len = length(s.g);
-  if (!(len > 0.0) || len > 3.0e38) { return mesh; }
-  let m = sdfm_pose_normal(in, s.g / len, true);
-  // Keep the corrected normal within 60 degrees of the mesh at the silhouette too.
-  return select(mesh, m, dot(m, mesh) >= 0.5);
+  var g = vec3f(0.0);
+  if (len > 0.0 && len < 3.0e38) { g = s.g / len; }
+  // A relief hit can legitimately face 90 degrees away from the mesh face.
+  return sdfm_pose_normal(in, g, !moved, rest);
 }
 `;
 
@@ -269,24 +272,24 @@ fn sdff_mix(a: SdfmMaterialFull, b: SdfmMaterialFull, t: f32) -> SdfmMaterialFul
 
 // The material of the field at rest point q: the heaviest operand of the sample s, mixed with the second by the field's
 // weight (both through ONE sdff_label site); the second label is read only when it differs and its weight is above 0.
-// A graph's bump or authored normal bends the label normals (mixed like the materials): sdff_bent and sdff_rest_n.
-fn sdff_material(base: u32, s: PmfSample, q: vec3<f32>, n: vec3<f32>) -> SdfmMaterialFull {
+// A graph's bump or authored normal bends the selected geometric normal, even where a thin wall or coarse triangle
+// made us reject the field gradient. The two label normals mix like the materials: sdff_bent and sdff_rest_n.
+fn sdff_material(base: u32, s: PmfSample, q: vec3<f32>, n: vec3<f32>, rest: vec3<f32>) -> SdfmMaterialFull {
   let p = sdff_affine(base + 8u, q);
   let table = sdff_w(base + 3u);
   let count = sdff_w(base + 4u);
   let labels = select(1u, 2u, s.lb != s.la && s.t > 0.0);
   sdff_bent = false;
-  let gl = length(s.g);
-  let field = gl > 0.0 && gl < 3.0e38;
+  let has_normal = dot(rest, rest) > 0.0;
   // The frame of p is a similarity of the rest frame: a normal maps by its linear part, and back by its transpose.
-  let np = select(vec3<f32>(0.0, 0.0, 1.0), normalize(sdff_rows_linear(base + 8u, s.g / max(gl, 1e-30))), field);
+  let np = select(vec3<f32>(0.0, 0.0, 1.0), normalize(sdff_rows_linear(base + 8u, rest)), has_normal);
   var nm = np;
   var m = SdfmMaterialFull(vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0);
   for (var k = 0u; k < labels; k = k + 1u) {
     let label = sdff_label(base, table, count, select(s.lb, s.la, k == 0u), p, n, np);
     if (k == 0u) { m = label; nm = sdff_label_n; } else { m = sdff_mix(m, label, s.t); nm = mix(nm, sdff_label_n, s.t); }
   }
-  sdff_bent = sdff_bent && field && dot(nm, nm) > 1e-20;
+  sdff_bent = sdff_bent && has_normal && dot(nm, nm) > 1e-20;
   if (sdff_bent) { sdff_rest_n = normalize(sdff_rows_transposed(base + 8u, normalize(nm))); }
   return m;
 }
@@ -495,14 +498,11 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
   }
   let q = q0 + rd * t;
   let moved = t > 0.0;
+  var rest_n: vec3f;
+  o.normal = sdff_normal(in, s, moved, &rest_n);
   if (moved) {
-    // The recess surface: its own field normal (no 60-degree rule, a reveal's side is 90 degrees off the face) and an
-    // ambient occlusion that deepens with the depth behind the face (ambient only, RAA's AO rule).
-    let len = length(s.g);
-    if (len > 0.0 && len < 3.0e38) { o.normal = sdfm_posed_normal(in, s.g / len); }
+    // The recess darkens with depth behind the face (ambient only, RAA's AO rule).
     o.ao = 1.0 - 0.55 * clamp(t * into / max(depth, 1e-4), 0.0, 1.0);
-  } else {
-    o.normal = sdff_normal(in, s);
   }
   if ((flags & ${FIELD_FLAG_DEBUG}u) != 0u) {
     // The normal debug view shows no material: the one sample already gives its normal, so skip the label reads.
@@ -512,7 +512,7 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
     o.emissive = o.normal * 0.5 + vec3<f32>(0.5);
     return o;
   }
-__SDFF_FOOTPRINT__  let m = sdff_material(base, s, q, o.normal);
+__SDFF_FOOTPRINT__  let m = sdff_material(base, s, q, o.normal, rest_n);
   if (sdff_bent) { o.normal = sdfm_posed_normal(in, sdff_rest_n); }
   o.base_color = m.base_color;
   o.emissive = m.emissive;
