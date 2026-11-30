@@ -90,11 +90,10 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
         let r=textureLoad(previous,clamp(here+ex,vec3i(0),hi),0);
         let b=textureLoad(previous,clamp(here-ey,vec3i(0),hi),0);
         let u=textureLoad(previous,clamp(here+ey,vec3i(0),hi),0);
-        let div=(r.x-l.x+u.y-b.y)*0.5;
-        let pressure=(r.z+l.z+b.z+u.z-div)*0.25;
+        let pressure=v.z;
         let spin=(r.y-l.y-u.x+b.x)*0.5;
         let rolled=vec2f(-(u.z-b.z),r.z-l.z)*spin*0.45*control.ground.z;
-        let drift = (a.xy + dt * (force+rolled) - vec2f(r.z-l.z,u.z-b.z)*0.5) / (1+dt*0.55);
+        let drift = (a.xy + dt * (force+rolled)) / (1+dt*0.55);
         let rim = smoothstep(0.0,0.13,1-max(abs(xy.x),abs(xy.y)));
         let d = min(2.0,a.w*exp(-dt*(control.ground.y+3*wake_amount))+jet*dt*control.ground.x*control.sources[0].w)*rim;
         textureStore(updated,vec3i(id),vec4f(drift,pressure,d));
@@ -150,7 +149,20 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
 }
 
 fn pressure_stage(id:vec3u,subtract_gradient:bool) {
-    if(id.z==0u || id.z>=193u || id.x>=64u || id.y>=96u){return;}
+    if(id.z>=193u || id.x>=64u || id.y>=96u){return;}
+    if(id.z==0u){
+        if(id.y>=64u || control.sources[0].w<=0){return;}
+        let p=vec3i(id);let hi=vec3i(63,63,0);
+        let l=textureLoad(previous,clamp(p-vec3i(1,0,0),vec3i(0),hi),0);
+        let r=textureLoad(previous,clamp(p+vec3i(1,0,0),vec3i(0),hi),0);
+        let b=textureLoad(previous,clamp(p-vec3i(0,1,0),vec3i(0),hi),0);
+        let u=textureLoad(previous,clamp(p+vec3i(0,1,0),vec3i(0),hi),0);
+        let field=textureLoad(previous,p,0);
+        let v=field.xy-select(vec2f(0),vec2f(r.z-l.z,u.z-b.z)*0.5,subtract_gradient);
+        let div=(r.x-l.x+u.y-b.y)*0.5;
+        let pressure=select((r.z+l.z+u.z+b.z-div)*0.25,field.z,subtract_gradient);
+        textureStore(updated,p,vec4f(v,pressure,field.w));return;
+    }
     let slot=(id.z-1u)/48u+1u;
     if(control.sources[slot].w<=0){return;}
     let here=vec3i(id);let lo=vec3i(0,0,i32((slot-1u)*48u+1u));let hi=lo+vec3i(extent)-1;
@@ -165,7 +177,7 @@ fn pressure_stage(id:vec3u,subtract_gradient:bool) {
                  textureLoad(previous,f,0).z-textureLoad(previous,n,0).z);
     let state=textureLoad(previous,here,0);let mass=textureLoad(previous,here+bank,0);
     let expansion=mass.z*control.forces.z;
-    let pressure=(pl+pr+pb+pu+pn+pf-div+expansion)/6;
+    let pressure=select((pl+pr+pb+pu+pn+pf-div+expansion)/6,mass.y,subtract_gradient);
     let v=state.xyz-select(vec3f(0),0.5*vec3f(pr-pl,pu-pb,pf-pn),subtract_gradient);
     textureStore(updated,here,vec4f(v,state.w));
     textureStore(updated,here+bank,vec4f(mass.x,pressure,mass.zw));

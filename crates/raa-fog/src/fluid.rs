@@ -362,24 +362,24 @@ impl Fluid {
         let depth = (1 + slots * 48).div_ceil(4);
         pass.dispatch_workgroups(16, if slots == 0 { 16 } else { 24 }, depth);
         let iterations = settings[11] as u32;
-        if slots > 0 && iterations > 0 {
-            for iteration in 1..=iterations {
-                pass.set_pipeline(if iteration == iterations {
-                    &self.project
-                } else {
-                    &self.relax
-                });
-                let from = if iteration % 2 == 1 {
-                    1 - self.index
-                } else {
-                    self.index
-                };
-                pass.set_bind_group(0, &self.step_groups[from], &[]);
-                pass.dispatch_workgroups(16, 24, depth);
-            }
+        let rows = if slots == 0 { 16 } else { 24 };
+        // Advection wrote to the opposite field. Each Jacobi dispatch updates pressure
+        // only; the last dispatch subtracts the gradient of the Nth (not N−1th) pressure.
+        let mut current = 1 - self.index;
+        for _ in 0..iterations {
+            pass.set_pipeline(&self.relax);
+            pass.set_bind_group(0, &self.step_groups[current], &[]);
+            pass.dispatch_workgroups(16, rows, depth);
+            current = 1 - current;
+        }
+        if iterations > 0 {
+            pass.set_pipeline(&self.project);
+            pass.set_bind_group(0, &self.step_groups[current], &[]);
+            pass.dispatch_workgroups(16, rows, depth);
+            current = 1 - current;
         }
         drop(pass);
-        self.index = 1 - self.index;
+        self.index = current;
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("fluid.depth-clipped-volume"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
