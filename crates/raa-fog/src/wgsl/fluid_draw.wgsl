@@ -63,8 +63,9 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     let core=smoothstep(0.21,0.43,front)*smoothstep(0.19,0.53,heat);
     let reaction=(1.38*mantle+core)*sqrt(clamp(flame*2.0,0,1));
     let fire_sigma=fluid.optics.w*reaction;
-    let smoke_sigma=soot*fluid.optics.y*smoothstep(0.18,0.82,coarse.g*0.6+fine.b*0.4);
-    let orange=mix(vec3f(3.4,0.035,0.003),vec3f(5.6,0.55,0.012),
+    let swirl=coarse.g*0.52+fine.b*0.32+filament.r*0.16;
+    let smoke_sigma=soot*fluid.optics.y*smoothstep(0.24,0.73,swirl);
+    let orange=mix(vec3f(2.65,0.014,0.002),vec3f(5.3,0.40,0.008),
                    smoothstep(0.10,0.35,front));
     let core_glow=mix(vec3f(5.6,1.0,0.03),vec3f(6.3,4.1,1.25),
                       smoothstep(0.51,0.92,heat+fold));
@@ -77,7 +78,7 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
             let light_q=clamp(q+ray*f32(j*j),vec3f(0.5),extent-0.5);
             optical_depth+=textureSampleLevel(atlas,filt,(light_q+offset)/atlas_size+vec3f(0.5,0,0),0).x*0.19;
         }
-        sunlight=exp(-optical_depth*fluid.optics.z);
+        sunlight=exp(-1.47*optical_depth*fluid.optics.z);
     }
     // The cooler soot above the reaction zone receives light from below.
     // Use neighbouring resolved flame and heat, so an unlit plume stays cool.
@@ -86,8 +87,11 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     let ember_coord=(max(q-vec3f(0,19,0),vec3f(0.5))+offset+vec3f(64,0,0))/atlas_size;
     let deep_flame=textureSampleLevel(atlas,filt,ember_coord,0).z;
     let scatter=clamp(1.04*sqrt(max(below,0))+0.55*sqrt(max(deep_flame,0))+0.52*heat,0,1);
-    let soot_color=mix(vec3f(0.018,0.022,0.031),vec3f(0.22,0.226,0.235),sunlight)*(1.0-0.64*scatter)+
-                   vec3f(1.24,0.095,0.019)*scatter*fluid.optics.x;
+    // Thin faces of a soot billow receive sky light; shielded layers retain
+    // the darker carbon core and receive local red light from burning fuel.
+    let sky=pow(sunlight,1.6)*mix(0.72,1.15,smoothstep(0.25,0.72,swirl));
+    let soot_color=mix(vec3f(0.012,0.014,0.019),vec3f(0.17,0.178,0.19),sky)*(1.0-0.74*scatter)+
+                   vec3f(1.37,0.088,0.011)*scatter*fluid.optics.x;
     return vec4f(fire_sigma*glow+smoke_sigma*soot_color,fire_sigma+smoke_sigma);
 
 }

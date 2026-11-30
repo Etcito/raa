@@ -154,7 +154,22 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
     let shear=vec3f(2.45*sin(4.6*height+0.67*time+spatial.z),0,
                     1.35*cos(4.1*height-0.51*time+spatial.x));
     let roll=stirred(spatial*2.15,time*0.68)*vec3f(1.8,0.66,1.25)+shear;
-    let force=buoyancy + control.forces.y*1.65*cap*roll +
+    // Entrain the surrounding air as well as the smoke. Counter-rotating
+    // cells draw air in below the smoke head and carry hot gas out across
+    // its upper edge. Their unequal lift breaks the axis of the rising plume.
+    let lift=fract(time*0.47);
+    let centre_y=1.48+lift*1.60;
+    let envelope=sin(3.14159*lift);
+    let crosswind=0.18*sin(time*1.17+pos.y*0.87);
+    var eddy=vec3f(0);
+    for(var side=0u;side<2u;side++){
+        let sign=f32(side)*2.0-1.0;
+        let r=vec3f((pos.x-crosswind-sign*0.27)/0.48,
+                    (pos.y-centre_y-sign*0.19)/0.57,(pos.z-sign*0.08)/0.49);
+        let weight=exp(-1.34*dot(r,r))*envelope;
+        eddy+=sign*weight*vec3f(r.y,-r.x,0.32*r.y);
+    }
+    let force=buoyancy + control.forces.y*(1.65*cap*roll+5.7*eddy) +
               turbulent*clamp(heat+soot*0.72,0,1.2)+
               (confinement+shred*6)*control.forces.x;
     let velocity=clamp((field.xyz+dt*force)/(1+dt*control.transport.x),vec3f(-70),vec3f(100));
