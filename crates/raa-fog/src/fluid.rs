@@ -284,7 +284,7 @@ impl Fluid {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("fluid.depth-clipped-volume"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.targets.hdr().src(),
+                view: ctx.targets.hdr().dst(),
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {

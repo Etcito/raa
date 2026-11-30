@@ -327,7 +327,6 @@ impl FeaturePass for FogPass {
         pass.set_bind_group(2, &private.group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        hdr.swap();
         let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
         if state.reset {
             self.fluid = None;
@@ -338,6 +337,9 @@ impl FeaturePass for FogPass {
                 .get_or_insert_with(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit))
                 .record(ctx, &self.lit, &state.sources, self.dt);
         }
+        // Both draws write the fog destination. Explicit graph wiring keeps src and dst
+        // fixed until after_record, while the default chain advances here.
+        hdr.swap();
         let (width, height) = ctx.targets.size();
         ctx.resources.publish(
             NAME,
