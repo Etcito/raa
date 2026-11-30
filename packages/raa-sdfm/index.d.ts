@@ -711,7 +711,7 @@ export function checkPartShading(shading: unknown): SdfmPartShading;
  * bytes, pages without `pagesBase`).
  */
 export function fieldPartShading(shading: SdfmPartShading, materials: ReadonlyMap<string, SdfmCompiledMaterial> | readonly SdfmCompiledMaterial[],
-  options: { field: string; debug?: boolean; interiors?: SdfmFieldInteriors; pagesBase?: number }): { name: string; wgsl: string; words: Uint32Array; tintMode: 'graph' | 'multiply'; missing: string[];
+  options: { field: string; debug?: boolean; interiors?: SdfmFieldInteriors; pagesBase?: number; compact?: (wgsl: string) => string | null }): { name: string; wgsl: string; words: Uint32Array; tintMode: 'graph' | 'multiply'; missing: string[];
     interiors: SdfmFieldInteriorSlot[] };
 /** The vertex streams of a field-shaded mesh: colours = rest position + rest normal z, uvs = rest normal xy, tangents = restTangent. */
 export function fieldSurfaceAttributes(positions: Float32Array, normals: Float32Array):

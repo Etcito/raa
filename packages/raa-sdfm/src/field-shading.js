@@ -619,7 +619,8 @@ export { textHash };
  *
  * @param {object} shading PartShading (MAMA field-program.ts)
  * @param {ReadonlyMap<string, object> | readonly object[]} materials SdfmCompiledMaterial by name, or a list of them
- * @param {{ field: string, debug?: boolean, interiors?: FieldInteriors, pagesBase?: number }} options `field`: MAMA FIELD_PROGRAM_WGSL (the evaluator, pmf_eval)
+ * @param {{ field: string, debug?: boolean, interiors?: FieldInteriors, pagesBase?: number, compact?: (source: string) => string | null }} options `field`: MAMA FIELD_PROGRAM_WGSL (the evaluator, pmf_eval)
+ * When supplied, compact removes unreachable declarations from an oversized material_main before the size check.
  * @returns {{ name: string, wgsl: string, words: Uint32Array, tintMode: 'graph' | 'multiply', missing: string[],
  *   interiors: { operand: number, set: string, at: number, tiles: number }[] }}
  * @throws {SdfmError} `sdfm.schema` for a malformed record or evaluator; `sdfm.material_unmappable` for a material that
@@ -628,11 +629,18 @@ export { textHash };
 export function fieldPartShading(shading, materials, options) {
   const { core, words, tintMode, missing, interiors, footprint } = fieldShadingCore(shading, materials, options);
   const main = INTERPRETER_MAIN_WGSL.replace('__SDFF_FOOTPRINT__', footprint ? '  mat_footprint = sdfm_footprint(in);\n' : '');
-  const wgsl = [core, FIELD_FRAME_WGSL, FIELD_NORMAL_WGSL, INTERIOR_WGSL, ...(footprint ? [FOOTPRINT_WGSL] : []), main].join('\n');
+  let wgsl = [core, FIELD_FRAME_WGSL, FIELD_NORMAL_WGSL, INTERIOR_WGSL, ...(footprint ? [FOOTPRINT_WGSL] : []), main].join('\n');
   const fail = (what) => { throw new SdfmError('sdfm.material_unmappable', what); };
   const forbidden = forbiddenToken(wgsl);
   if (forbidden) fail(`'${forbidden}' is forbidden in a material function (S11)`);
-  const bytes = new TextEncoder().encode(wgsl).length;
+  const encoder = new TextEncoder();
+  let bytes = encoder.encode(wgsl).length;
+  if (bytes > MATERIAL_FUNCTION_MAX_BYTES && options.compact) {
+    wgsl = options.compact(wgsl) ?? wgsl;
+    const token = forbiddenToken(wgsl);
+    if (token) fail(`'${token}' is forbidden in a material function (S11)`);
+    bytes = encoder.encode(wgsl).length;
+  }
   if (bytes > MATERIAL_FUNCTION_MAX_BYTES) fail(`the per-pixel SDF shading needs ${bytes} bytes of WGSL (RAA limit ${MATERIAL_FUNCTION_MAX_BYTES})`);
   return { name: `sdff.${textHash(wgsl)}`, wgsl, words, tintMode, missing, interiors };
 }

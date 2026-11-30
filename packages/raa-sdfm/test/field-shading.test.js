@@ -202,3 +202,15 @@ test('the rest frame is linear in the rest normal and the WGSL axis is REST_TANG
   assert.deepEqual(Array.from(s.uvs), [0, 0]);
   assert.deepEqual(Array.from(s.tangents), [...restTangent([0, 0, 1]).map(Math.fround), 1]);
 });
+
+test('oversized field modules use the host reducer and retain the same validation and data', () => {
+  const comment = '/*' + 'x'.repeat(MATERIAL_FUNCTION_MAX_BYTES) + '*/';
+  const original = fieldPartShading(shading(), [], { field: FIELD });
+  const oversized = { field: FIELD + comment };
+  assert.throws(() => fieldPartShading(shading(), [], oversized), /RAA limit/);
+  const reduced = fieldPartShading(shading(), [], { ...oversized, compact: text => text.replace(comment, '') });
+  assert.equal(reduced.name, original.name);
+  assert.deepEqual(reduced.words, original.words);
+  assert.throws(() => fieldPartShading(shading(), [], { ...oversized, compact: () => null }), /RAA limit/);
+  assert.throws(() => fieldPartShading(shading(), [], { ...oversized, compact: text => '@group(0)' + text }), /forbidden/);
+});
