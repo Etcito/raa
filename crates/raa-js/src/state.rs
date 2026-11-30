@@ -249,7 +249,19 @@ impl MeshSources {
 /// weights (`f32x4`) per vertex, with the rest geometry they were validated against.
 pub(crate) struct SkinEntry {
     pub mesh: LitMeshId,
-    pub skin: SkinMesh,
+    skin: SkinMesh,
+    pose_joints: usize,
+}
+
+impl SkinEntry {
+    fn new(mesh: LitMeshId, skin: SkinMesh) -> Self {
+        let pose_joints = skin_pose_joints(&skin);
+        Self {
+            mesh,
+            skin,
+            pose_joints,
+        }
+    }
 }
 
 struct SkinnedMeshGpu {
@@ -277,11 +289,15 @@ pub(crate) fn skin_pose_joints(skin: &SkinMesh) -> usize {
 /// (`skin.pose_length`, `skin.cap_joints`), every referenced joint present
 /// (`skin.joint_range`) and exactly [`skin_pose_joints`] joints, the batch layout's
 /// per-instance slice (`skin.pose_length`).
-pub(crate) fn validate_skin_pose(skin: &SkinMesh, matrices: &[f32]) -> Result<(), RaaError> {
+fn validate_skin_pose(skin: &SkinEntry, matrices: &[f32]) -> Result<(), RaaError> {
     let joints = validate_pose(matrices).map_err(|e| skin_error(&e))?;
-    skin.validate_joint_count(joints)
-        .map_err(|e| skin_error(&e))?;
-    let expected = skin_pose_joints(skin);
+    let expected = skin.pose_joints;
+    // Only a short pose needs a vertex scan to identify the first offending joint.
+    if joints < expected {
+        skin.skin
+            .validate_joint_count(joints)
+            .map_err(|e| skin_error(&e))?;
+    }
     if joints != expected {
         return Err(api_error(
             "skin.pose_length",
@@ -298,13 +314,13 @@ pub(crate) fn validate_skin_pose(skin: &SkinMesh, matrices: &[f32]) -> Result<()
 /// 16 x [`skin_pose_joints`] per skin, concatenated in order (mixed joint counts
 /// allowed). Every slice, and the total `floats`, is validated before any upload.
 pub(crate) fn skin_pose_ranges(
-    skins: &[&SkinMesh],
+    skins: &[&SkinEntry],
     matrices: &[f32],
 ) -> Result<Vec<(usize, usize)>, RaaError> {
     let floats = matrices.len();
     let total = skins
         .iter()
-        .map(|skin| skin_pose_joints(skin) * 16)
+        .map(|skin| skin.pose_joints * 16)
         .sum::<usize>();
     let mismatch = || {
         api_error(
@@ -319,7 +335,7 @@ pub(crate) fn skin_pose_ranges(
     let mut ranges = Vec::with_capacity(skins.len());
     let mut offset = 0usize;
     for skin in skins {
-        let end = offset + skin_pose_joints(skin) * 16;
+        let end = offset + skin.pose_joints * 16;
         let slice = matrices.get(offset..end).ok_or_else(mismatch)?;
         validate_skin_pose(skin, slice)?;
         ranges.push((offset, end));
@@ -914,7 +930,7 @@ impl EngineState {
     pub(crate) fn set_skin(&mut self, mesh: LitMeshId, skin: Option<SkinMesh>) {
         self.clear_skin(mesh);
         if let Some(skin) = skin {
-            self.skins.push(SkinEntry { mesh, skin });
+            self.skins.push(SkinEntry::new(mesh, skin));
         }
         if let Some(feature) = self.features.get::<SkinFeature>() {
             feature.forget_mesh(mesh);
@@ -923,7 +939,11 @@ impl EngineState {
 
     /// The S18 skin of `mesh`, when it was uploaded with joints and weights.
     pub(crate) fn skin(&self, mesh: LitMeshId) -> Option<&SkinMesh> {
-        self.skins.iter().find(|e| e.mesh == mesh).map(|e| &e.skin)
+        self.skin_entry(mesh).map(|entry| &entry.skin)
+    }
+
+    fn skin_entry(&self, mesh: LitMeshId) -> Option<&SkinEntry> {
+        self.skins.iter().find(|entry| entry.mesh == mesh)
     }
 
     /// Drops the skin of `mesh`, if any.
@@ -942,7 +962,7 @@ impl EngineState {
         let mut skins = Vec::with_capacity(instances.len());
         for &h in instances {
             let group = self.instance_group(h)?;
-            let skin = self.skin(group.mesh).ok_or_else(|| {
+            let skin = self.skin_entry(group.mesh).ok_or_else(|| {
                 api_error(
                     "skin.not_skinned",
                     format!("instance {h} draws a mesh without S18 joints and weights"),
@@ -1647,7 +1667,7 @@ mod tests {
 
     #[test]
     fn skin_pose_validation_uses_the_s18_codes() {
-        let skin = test_skin(&[0, 0, 0, 0, 2, 0, 0, 0]);
+        let skin = SkinEntry::new(LitMeshId(0), test_skin(&[0, 0, 0, 0, 2, 0, 0, 0]));
         let code = |matrices: Vec<f32>| validate_skin_pose(&skin, &matrices).unwrap_err().code();
         validate_skin_pose(&skin, &[0.0; 48]).unwrap();
         assert_eq!(code(vec![]), "skin.pose_length");
@@ -1660,8 +1680,8 @@ mod tests {
 
     #[test]
     fn skin_pose_batch_slices_mixed_joint_counts_before_any_update() {
-        let one = test_skin(&[0; 4]);
-        let three = test_skin(&[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+        let one = SkinEntry::new(LitMeshId(0), test_skin(&[0; 4]));
+        let three = SkinEntry::new(LitMeshId(1), test_skin(&[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]));
         let skins = [&one, &three];
         let ok = vec![0.0; (1 + 3) * 16];
         assert_eq!(skin_pose_ranges(&skins, &ok).unwrap(), [(0, 16), (16, 64)]);
