@@ -10,8 +10,8 @@
 //!
 //! The capacity is the sum of the emitters' `max_particles` (at least 1; it also covers the
 //! end of the slot table, which a freed range in front of a live one can push past the
-//! sum). The buffers are recreated only when it grows; a new particle buffer is zeroed
-//! (age 0, life 0: every slot dead) and the tables are uploaded again. Slots past the end of
+//! sum). Growth copies the previous particle states on the GPU. New slots start dead, and a
+//! reassigned range is cleared before its first simulation or draw. Slots past the end of
 //! the slot table are written as `SLOT_FREE`.
 //!
 //! # Frame
@@ -286,10 +286,50 @@ impl SimPass {
         self.buffers.borrow().emitters.clone()
     }
 
+    fn update_slot_storage(
+        &mut self,
+        gpu: &GpuContext,
+        table: &EmitterTable,
+        old_capacity: u32,
+        capacity: u32,
+    ) -> Result<(), RaaError> {
+        let grown = capacity > old_capacity;
+        let mut reused = table.reused_ranges(old_capacity).peekable();
+        if grown || reused.peek().is_some() {
+            // One ordered GPU submission before the frame's simulation/draw submission,
+            // including frames that do not advance the fixed-step clock.
+            let mut encoder =
+                gpu.device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("raa-particles.preserve-slots"),
+                    });
+            if grown {
+                self.grow(gpu, capacity, &mut encoder)?;
+            }
+            let buffers = self.buffers.try_borrow().map_err(|_| state_busy())?;
+            for (base, len) in reused {
+                encoder.clear_buffer(
+                    &buffers.particles,
+                    u64::from(base) * PARTICLE_STRIDE,
+                    Some(u64::from(len) * PARTICLE_STRIDE),
+                );
+            }
+            gpu.queue().submit([encoder.finish()]);
+        }
+        Ok(())
+    }
+
     /// Recreates the capacity-sized buffers and the bind group for `capacity` slots.
-    fn grow(&mut self, gpu: &GpuContext, capacity: u32) -> Result<(), RaaError> {
+    fn grow(
+        &mut self,
+        gpu: &GpuContext,
+        capacity: u32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RaaError> {
         let mut buffers = self.buffers.try_borrow_mut().map_err(|_| state_busy())?;
-        buffers.particles = particle_buffer(gpu, capacity);
+        let next = particle_buffer(gpu, capacity);
+        encoder.copy_buffer_to_buffer(&buffers.particles, 0, &next, 0, buffers.particles.size());
+        buffers.particles = next;
         buffers.capacity = capacity;
         buffers.generation = buffers.generation.wrapping_add(1);
         self.slot_emitter = slot_buffer(gpu, capacity);
@@ -317,7 +357,7 @@ fn particle_buffer(gpu: &GpuContext, capacity: u32) -> wgpu::Buffer {
         gpu,
         "raa-particles.particles",
         u64::from(capacity) * PARTICLE_STRIDE,
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
     )
 }
 
@@ -409,14 +449,15 @@ impl FeaturePass for SimPass {
         let steps = table.advance(ctx.time_s).min(MAX_STEPS_PER_FRAME);
 
         let capacity = required_capacity(&table);
-        let grown = capacity
-            > self
-                .buffers
-                .try_borrow()
-                .map_err(|_| state_busy())?
-                .capacity;
-        if grown {
-            self.grow(ctx.gpu, capacity)?;
+        let old_capacity = self
+            .buffers
+            .try_borrow()
+            .map_err(|_| state_busy())?
+            .capacity;
+        let grown = capacity > old_capacity;
+        if grown || table.has_fresh_ranges() {
+            self.update_slot_storage(ctx.gpu, &table, old_capacity, capacity)?;
+            table.finish_slot_updates();
         }
         {
             let buffers = self.buffers.try_borrow().map_err(|_| state_busy())?;

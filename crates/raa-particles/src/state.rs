@@ -103,6 +103,8 @@ pub(crate) struct EmitterTable {
     sim_time_s: Option<f64>,
     /// The GPU tables changed since the last upload.
     gpu_dirty: bool,
+    /// Emitters with a newly assigned slot range since the last GPU preparation.
+    fresh_ranges: u64,
 }
 
 impl Default for EmitterTable {
@@ -121,6 +123,7 @@ impl Default for EmitterTable {
             sim_time_s: None,
             // The first frame uploads a zeroed table.
             gpu_dirty: true,
+            fresh_ranges: 0,
         }
     }
 }
@@ -188,6 +191,7 @@ impl EmitterTable {
             self.records[index] = record;
         }
         self.insert_range(SlotRange { id, base, len });
+        self.fresh_ranges |= 1u64 << id;
         self.capacity_used = total;
         self.rebuild_slots();
         self.gpu_dirty = true;
@@ -227,6 +231,7 @@ impl EmitterTable {
                 base,
                 len: new_len,
             });
+            self.fresh_ranges |= 1u64 << id;
             self.capacity_used = total;
             self.rebuild_slots();
             base
@@ -251,6 +256,7 @@ impl EmitterTable {
         };
         self.ranges.retain(|r| r.id != id);
         self.capacity_used -= entry.desc.max_particles;
+        self.fresh_ranges &= !(1u64 << id);
         if let Some(record) = self.records.get_mut(index) {
             *record = EmitterGpu::default();
         }
@@ -391,6 +397,24 @@ impl EmitterTable {
         std::mem::take(&mut self.gpu_dirty)
     }
 
+    /// Newly assigned ranges can reuse another emitter's old live particles. Only the
+    /// portion inside the previous allocation requires clearing; a new GPU tail is zeroed.
+    pub(crate) fn reused_ranges(&self, old_capacity: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let fresh = self.fresh_ranges;
+        self.ranges.iter().filter_map(move |r| {
+            let count = r.len.min(old_capacity.saturating_sub(r.base));
+            (fresh & (1u64 << r.id) != 0 && count != 0).then_some((r.base, count))
+        })
+    }
+
+    pub(crate) fn has_fresh_ranges(&self) -> bool {
+        self.fresh_ranges != 0
+    }
+
+    pub(crate) fn finish_slot_updates(&mut self) {
+        self.fresh_ranges = 0;
+    }
+
     fn live_count(&self) -> usize {
         self.entries.iter().filter(|e| e.is_some()).count()
     }
@@ -490,6 +514,8 @@ mod tests {
         steps: usize,
         sim_time: f64,
         gpu_dirty: bool,
+        /// Emitters with a newly assigned slot range since the last GPU preparation.
+        fresh_ranges: u64,
     }
 
     fn snapshot(t: &EmitterTable) -> Snapshot {
@@ -504,6 +530,7 @@ mod tests {
             steps: t.steps,
             sim_time: t.sim_time_s(),
             gpu_dirty: t.gpu_dirty,
+            fresh_ranges: t.fresh_ranges,
         }
     }
 
@@ -769,6 +796,27 @@ mod tests {
         assert_eq!(t.spawn_commands()[b as usize], [0, 1]);
         assert_eq!(t.spawn_commands()[MAX_EMITTERS], [0, 0]);
         assert_eq!(t.spawn_commands()[MAX_EMITTERS + b as usize], [1, 1]);
+    }
+
+    #[test]
+    fn newly_owned_ranges_clear_only_the_overlapping_prefix() {
+        let mut table = EmitterTable::new();
+        let mut desc = EmitterDesc::for_kind(ParticleKind::Smoke);
+        desc.max_particles = 4;
+        let first = table.add(desc.clone()).unwrap();
+        let second = table.add(desc.clone()).unwrap();
+        assert_eq!(table.reused_ranges(1).collect::<Vec<_>>(), [(0, 1)]);
+        table.finish_slot_updates();
+        table.set(second, desc.clone()).unwrap();
+        assert_eq!(table.reused_ranges(8).count(), 0);
+        table.remove(first).unwrap();
+        assert_eq!(table.add(desc.clone()).unwrap(), first);
+        table.add(desc.clone()).unwrap();
+        assert_eq!(table.reused_ranges(8).collect::<Vec<_>>(), [(0, 4)]);
+        table.finish_slot_updates();
+        desc.max_particles = 6;
+        table.set(2, desc).unwrap();
+        assert_eq!(table.reused_ranges(12).collect::<Vec<_>>(), [(8, 4)]);
     }
 
     #[test]
