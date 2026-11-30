@@ -15,7 +15,7 @@ use raa_gi::{
     IndirectMode, SsgiQuality,
 };
 use raa_grading::{GradingDesc, GradingHandle};
-use raa_gtao::{AoDesc, GtaoHandle};
+use raa_gtao::{AoAlgorithm, AoDesc, GtaoHandle};
 use raa_lit::{AreaShadowSettings, AreaShadowTier, StochasticMode, StochasticShadowSettings};
 use raa_oit::{OitHandle, OitSettings};
 use raa_sdf_trace::mesh::{LightingOutput, SphericalGiSettings};
@@ -129,7 +129,13 @@ pub fn setting_keys(feature: &FeatureId) -> &'static [&'static str] {
         FeatureId::AreaShading => &["mode"],
         &SPHERICAL => &SPHERICAL_KEYS[..SPHERICAL_KEYS.len() - 1],
         &ISOLATION => &["lightingOutput", "localShadows"],
-        FeatureId::Gtao => &["radius", "intensity", "power", "indirectDiffuse"],
+        FeatureId::Gtao => &[
+            "radius",
+            "intensity",
+            "power",
+            "indirectDiffuse",
+            "algorithm",
+        ],
         FeatureId::Contact => &["distance", "thickness", "intensity"],
         FeatureId::Ssr => &["intensity", "maxRoughness", "thickness"],
         FeatureId::Fog => &[
@@ -336,7 +342,7 @@ enum Desc {
     Gi(GiSettings),
     AreaShadows((AreaShadowSettings, StochasticShadowSettings)),
     AreaShading(bool),
-    Gtao(AoDesc, bool),
+    Gtao(AoDesc, bool, AoAlgorithm),
     Spherical(SphericalGiSettings),
     Isolation(LightingOutput, bool),
     Contact(ContactDesc),
@@ -363,7 +369,7 @@ fn default_desc(feature: &FeatureId) -> Option<Desc> {
             StochasticShadowSettings::standard(),
         )),
         FeatureId::AreaShading => Desc::AreaShading(false),
-        FeatureId::Gtao => Desc::Gtao(AoDesc::default(), false),
+        FeatureId::Gtao => Desc::Gtao(AoDesc::default(), false, AoAlgorithm::default()),
         &SPHERICAL => Desc::Spherical(SphericalGiSettings::default()),
         &ISOLATION => Desc::Isolation(LightingOutput::Combined, false),
         FeatureId::Contact => Desc::Contact(ContactDesc::default()),
@@ -389,7 +395,11 @@ fn desc_of(applied: &AppliedDescs, feature: &FeatureId) -> Option<Desc> {
         FeatureId::Gi => Desc::Gi(applied.gi?),
         FeatureId::AreaShadows => Desc::AreaShadows(applied.area_shadows?),
         FeatureId::AreaShading => Desc::AreaShading(applied.area_shading?),
-        FeatureId::Gtao => Desc::Gtao(applied.gtao?, applied.gtao_indirect),
+        FeatureId::Gtao => Desc::Gtao(
+            applied.gtao?,
+            applied.gtao_indirect,
+            applied.gtao_algorithm,
+        ),
         &SPHERICAL => Desc::Spherical(applied.spherical?),
         &ISOLATION => {
             let (output, screen_space) = applied.isolation?;
@@ -418,8 +428,13 @@ fn desc_get(desc: &Desc, key: &str) -> Option<ParamValue> {
         Desc::Gi(d) => get_gi(d, key),
         Desc::AreaShadows(d) => get_area_shadows(d, key),
         Desc::AreaShading(on) => get_area_shading(*on, key),
-        Desc::Gtao(_, indirect) if key == "indirectDiffuse" => Some(ParamValue::Bool(*indirect)),
-        Desc::Gtao(d, _) => get_gtao(d, key),
+        Desc::Gtao(_, indirect, _) if key == "indirectDiffuse" => {
+            Some(ParamValue::Bool(*indirect))
+        }
+        Desc::Gtao(_, _, algorithm) if key == "algorithm" => {
+            Some(ParamValue::Enum(algorithm.name().into()))
+        }
+        Desc::Gtao(d, ..) => get_gtao(d, key),
         Desc::Spherical(d) => spherical_get(*d, key),
         Desc::Isolation(mode, _) if key == "lightingOutput" => LIGHTING
             .iter()
@@ -457,11 +472,15 @@ fn desc_set(desc: &mut Desc, key: &str, value: &ParamValue) -> Result<(), String
         Desc::Gi(d) => set_gi(d, key, value),
         Desc::AreaShadows(d) => set_area_shadows(d, key, value),
         Desc::AreaShading(on) => set_area_shading(on, key, value),
-        Desc::Gtao(_, indirect) if key == "indirectDiffuse" => {
+        Desc::Gtao(_, indirect, _) if key == "indirectDiffuse" => {
             *indirect = flag(key, value)?;
             Ok(())
         }
-        Desc::Gtao(d, _) => set_gtao(d, key, value),
+        Desc::Gtao(_, _, algorithm) if key == "algorithm" => {
+            *algorithm = choice(key, value, |text| AoAlgorithm::parse(text).ok())?;
+            Ok(())
+        }
+        Desc::Gtao(d, ..) => set_gtao(d, key, value),
         Desc::Spherical(d) => spherical_set(d, key, value),
         Desc::Isolation(mode, _) if key == "lightingOutput" => {
             *mode = choice(key, value, |text| lookup(&LIGHTING, text))?;
@@ -498,7 +517,7 @@ fn desc_check(desc: &Desc) -> Result<(), RaaError> {
             s.validate().map(|_| ())
         }
         Desc::AreaShading(_) => Ok(()),
-        Desc::Gtao(d, _) => d.validate(),
+        Desc::Gtao(d, ..) => d.validate(),
         Desc::Spherical(d) => d.validate().map(|_| ()),
         Desc::Isolation(..) => Ok(()),
         Desc::Contact(d) => d.validate(),
@@ -539,8 +558,11 @@ fn desc_apply(h: &mut FeatureHandles<'_>, desc: &Desc) -> Result<(), RaaError> {
             }
             Ok(())
         }
-        Desc::Gtao(d, indirect) => {
-            if_installed(h.handles.gtao.as_ref(), |g| g.set(*d))?;
+        Desc::Gtao(d, indirect, algorithm) => {
+            if_installed(h.handles.gtao.as_ref(), |g| {
+                g.set(*d)?;
+                g.set_algorithm(*algorithm)
+            })?;
             if let Some(lit) = h.lit.as_deref_mut() {
                 lit.set_frame_feature(RAA_INDIRECT_DIFFUSE_AO_FEATURE, *indirect);
             }
@@ -671,6 +693,7 @@ pub struct AppliedDescs {
     pub area_shading: Option<bool>,
     pub gtao: Option<AoDesc>,
     gtao_indirect: bool,
+    gtao_algorithm: AoAlgorithm,
     spherical: Option<SphericalGiSettings>,
     isolation: Option<(LightingOutput, bool)>,
     pub contact: Option<ContactDesc>,
@@ -702,6 +725,11 @@ impl AppliedDescs {
                 .as_deref()
                 .map(|lit| lit.frame_feature(AREA_FORM_FACTOR_FEATURE_ID)),
             gtao: h.handles.gtao.as_ref().map(GtaoHandle::get),
+            gtao_algorithm: h
+                .handles
+                .gtao
+                .as_ref()
+                .map_or_else(AoAlgorithm::default, GtaoHandle::algorithm),
             gtao_indirect: h
                 .lit
                 .as_deref()
@@ -770,7 +798,10 @@ impl AppliedDescs {
         if self.area_shading != live.area_shading {
             out.push(FeatureId::AreaShading);
         }
-        if self.gtao != live.gtao || self.gtao_indirect != live.gtao_indirect {
+        if self.gtao != live.gtao
+            || self.gtao_indirect != live.gtao_indirect
+            || self.gtao_algorithm != live.gtao_algorithm
+        {
             out.push(FeatureId::Gtao);
         }
         if self.contact != live.contact {
@@ -1175,8 +1206,27 @@ mod tests {
                 pair("intensity", ParamValue::Number(0.6f32 as f64)),
                 pair("power", ParamValue::Number(1.0)),
                 pair("indirectDiffuse", ParamValue::Bool(false)),
+                pair("algorithm", ParamValue::Enum("gtao".to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn ao_algorithm_is_selected_by_name_and_other_values_are_refused() {
+        let cortao = pair("algorithm", ParamValue::Enum("cortao".to_owned()));
+        let values =
+            merge_values(&FeatureId::Gtao, &[], std::slice::from_ref(&cortao)).unwrap();
+        assert!(values.contains(&cortao));
+        for bad in [
+            ParamValue::Enum("CORTAO".to_owned()),
+            ParamValue::Enum("hbao".to_owned()),
+            ParamValue::Bool(true),
+        ] {
+            match merge_values(&FeatureId::Gtao, &[], &[pair("algorithm", bad)]) {
+                Err((key, _)) => assert_eq!(key, "algorithm"),
+                other => panic!("must be refused under `algorithm`, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1223,6 +1273,7 @@ mod tests {
                 pair("intensity", ParamValue::Number(0.6f32 as f64)),
                 pair("power", ParamValue::Number(3.0)),
                 pair("indirectDiffuse", ParamValue::Bool(true)),
+                pair("algorithm", ParamValue::Enum("gtao".to_owned())),
             ])
         );
     }

@@ -85,6 +85,39 @@ impl AoQuality {
     }
 }
 
+/// The technique of an `ao.gtao` pass (`algorithm`). Both read `depth` and `normal`, write the
+/// same `raw`, `blur` and `ao` textures and share [`AoDesc`] (radius, intensity, power).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum AoAlgorithm {
+    /// Ground-truth ambient occlusion with the 7-tap bilateral denoise (`"gtao"`).
+    #[default]
+    Gtao,
+    /// Circular Occluder Ray-Traced AO with its prepass and 13-tap filter (`"cortao"`), the
+    /// port in `raa-cortao`. Its sampling effort is `cortaoSamples`; [`AoQuality`] is GTAO's.
+    Cortao,
+}
+
+impl AoAlgorithm {
+    /// The name in graphs and in `setAo`.
+    pub fn name(self) -> &'static str {
+        match self {
+            AoAlgorithm::Gtao => "gtao",
+            AoAlgorithm::Cortao => "cortao",
+        }
+    }
+
+    /// The algorithm called `name`; `ao.invalid` for any other string.
+    pub fn parse(name: &str) -> Result<Self, RaaError> {
+        match name {
+            "gtao" => Ok(AoAlgorithm::Gtao),
+            "cortao" => Ok(AoAlgorithm::Cortao),
+            other => Err(invalid(format!(
+                "`algorithm` must be 'gtao' or 'cortao', got '{other}'"
+            ))),
+        }
+    }
+}
+
 fn invalid(message: String) -> RaaError {
     RaaError::FrameGraph {
         code: "ao.invalid",

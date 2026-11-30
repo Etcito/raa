@@ -200,10 +200,18 @@ pub fn plan() -> crate::plan::GraphPlan {
                         "indirectDiffuse".to_string(),
                         crate::catalog::ParamValue::Bool(true),
                     ),
+                    (
+                        "algorithm".to_string(),
+                        crate::catalog::ParamValue::Enum("gtao".to_string()),
+                    ),
                     ("slices".to_string(), crate::catalog::ParamValue::Int(4)),
                     ("steps".to_string(), crate::catalog::ParamValue::Int(8)),
                     ("scale".to_string(), crate::catalog::ParamValue::Int(1)),
                     ("upsample".to_string(), crate::catalog::ParamValue::Int(1)),
+                    (
+                        "cortaoSamples".to_string(),
+                        crate::catalog::ParamValue::Int(16),
+                    ),
                 ],
                 inputs: vec![
                     crate::plan::PlanInput {
@@ -502,6 +510,10 @@ pub fn plan() -> crate::plan::GraphPlan {
                     (
                         "lightingOutput".to_string(),
                         crate::catalog::ParamValue::Enum("combined".to_string()),
+                    ),
+                    (
+                        "localShadows".to_string(),
+                        crate::catalog::ParamValue::Enum("authored".to_string()),
                     ),
                 ],
                 inputs: vec![

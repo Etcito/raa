@@ -21,6 +21,18 @@ provider `gtao`. The pass follows Jimenez 2016:
   multi-bounce term is applied in the ambient slot.
 - Fixed values: radius 0.8 m, 4 slices x 8 steps per side, 2 denoise passes.
 
+## CORTAO (`AoAlgorithm::Cortao`)
+
+`GtaoHandle::set_algorithm` selects `gtao` (default) or `cortao` for one pass or instance.
+CORTAO is the WebGPU port in `raa-cortao` (MIT derivative, see its README for the source and
+the deviations). In the same FeaturePass it replaces the three GTAO dispatches with: prepass
+(packed linear depth and normal, `r32uint`, up to 8 mips, two dispatches), main pass (16 rays,
+`cortaoSamples` occluders, into `raw`) and the 13-tap filter (into `blur` and the AO texture).
+The `ao`, `raw` and `blur` ports, the `Ao` slot, `radius`/`intensity`/`power`, `scale` and
+`upsample` behave as for GTAO; `slices` and `steps` are ignored. Pipelines, the occluder table
+and the uniform are made at the first CORTAO build; the packed texture and bind groups with
+each build (resize, input, scale or algorithm change). Nothing is allocated per frame.
+
 ## Public items
 
 - `AoDesc` (S12): `radius_m: f32` (0.8; `(0, 10]`), `intensity: f32` (0.6; `[0, 1]`),

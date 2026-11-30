@@ -9,6 +9,7 @@ description = "Ground-truth ambient occlusion (GTAO) with depth-aware denoise."
 [dependencies]
 raa-core = { workspace = true }
 raa-math = { workspace = true }
+raa-cortao = { path = "../raa-cortao" }
 wgpu = { workspace = true }
 raa-shader = { path = "../raa-shader" }
 raa-pipeline = { path = "../raa-pipeline" }

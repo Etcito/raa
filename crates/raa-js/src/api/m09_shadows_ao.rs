@@ -10,7 +10,7 @@
 use js_sys::Reflect;
 use raa_contact::{ContactFeature, ContactHandle};
 use raa_core::{GpuContext, RaaError};
-use raa_gtao::{GtaoFeature, GtaoHandle};
+use raa_gtao::{AoAlgorithm, GtaoFeature, GtaoHandle};
 use raa_shader::RAA_INDIRECT_DIFFUSE_AO_FEATURE;
 use raa_shadow::{ShadowFeature, ShadowHandle};
 use raa_web::FrameInput;
@@ -270,8 +270,9 @@ impl Engine {
     /// Sets ambient occlusion, merging the supplied fields over the current settings.
     /// `indirectDiffuse` opts into attenuating diffuse GI and model-assisted diffuse bounce. `slices` (1..8 directions per pixel) and `steps` (1..16
     /// horizon samples per side) are the sampling effort, 4 x 8 by default; fewer is cheaper
-    /// and noisier. Out-of-range values throw `ao.invalid` naming the field; nothing changes
-    /// on a refusal.
+    /// and noisier. `algorithm` selects 'gtao' (default) or 'cortao'; `cortaoSamples` (1..32,
+    /// default 16) is CORTAO's occluder samples per pixel, which ignores `slices` and `steps`.
+    /// Out-of-range values throw `ao.invalid` naming the field; nothing changes on a refusal.
     #[wasm_bindgen(js_name = setAo)]
     pub fn set_ao(&mut self, settings: JsValue) -> Result<(), JsValue> {
         self.with_state(|_, st| {
@@ -282,6 +283,15 @@ impl Engine {
                         .ok_or_else(|| invalid("'indirectDiffuse' must be a boolean".into()))
                 })
                 .transpose()?;
+            let algorithm = get(&settings, "algorithm")?
+                .map(|v| {
+                    let name = v
+                        .as_string()
+                        .ok_or_else(|| invalid("'algorithm' must be a string".into()))?;
+                    AoAlgorithm::parse(&name)
+                })
+                .transpose()?;
+            let cortao_samples = optional_f64(&settings, "cortaoSamples")?;
             let ao = st.features.require_mut::<GtaoHandle>("ao")?;
             let mut d = ao.get();
             read_f32(&settings, "radius", &mut d.radius_m)?;
@@ -292,6 +302,18 @@ impl Engine {
             read_count(&settings, "steps", &mut q.steps)?;
             d.validate()?;
             q.validate()?;
+            if let Some(samples) = cortao_samples {
+                // Refused here, before anything is stored.
+                raa_pipeline::validate_tunable(raa_gtao::tunables(), "cortaoSamples", samples)
+                    .map_err(|message| RaaError::FrameGraph {
+                        code: "ao.invalid",
+                        message,
+                    })?;
+                ao.set_tunable("cortaoSamples", samples)?;
+            }
+            if let Some(algorithm) = algorithm {
+                ao.set_algorithm(algorithm)?;
+            }
             ao.set(d)?;
             ao.set_quality(q)?;
             if let Some(enabled) = indirect_diffuse {

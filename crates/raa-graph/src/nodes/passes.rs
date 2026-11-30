@@ -1417,7 +1417,7 @@ fn shadow_gi_types() -> Vec<NodeTypeSpec> {
             "pass.ao.gtao",
             Lighting,
             "GTAO",
-            "Horizon-based ambient occlusion.",
+            "Screen-space ambient occlusion: GTAO (default) or CORTAO.",
             "ao.gtao",
             40,
             vec![gbuffer_input("depth"), gbuffer_input("normal")],
@@ -1458,8 +1458,10 @@ fn shadow_gi_types() -> Vec<NodeTypeSpec> {
                     "raa-gtao/src/desc.rs:27",
                 ),
             ],
-            // raa-gtao/src/wgsl/gtao.wgsl:27-30 and denoise.wgsl:17-21 (group 0).
-            vec![budget(Compute, 2, 0, 2, 0, 1)],
+            // The largest dispatch of either algorithm (group 0). Sampled textures: the CORTAO
+            // main pass (packed, normal, occluder table); storage textures: its prepass (four
+            // mips). raa-gtao/src/wgsl and raa-cortao/src/wgsl.
+            vec![budget(Compute, 3, 0, 4, 0, 1)],
         ),
         pass_type(
             "pass.gi.screen",

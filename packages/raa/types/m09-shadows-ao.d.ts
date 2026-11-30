@@ -105,10 +105,18 @@ export interface ShadowStats {
 }
 
 /**
- * Horizon-based ambient occlusion (GTAO) for {@link Engine.setAo}. Every field is optional and
- * merged over the current values.
+ * Screen-space ambient occlusion, GTAO or CORTAO, for {@link Engine.setAo}. Every field is
+ * optional and merged over the current values.
  */
 export interface AoSettings {
+  /**
+   * `gtao` (default): horizon-based GTAO with a 7-tap bilateral denoise. `cortao`: circular
+   * occluder ray-traced AO, 16 rays per pixel, with its own prepass and 13-tap filter.
+   * `radius`, `intensity` and `power` apply to both.
+   */
+  algorithm?: 'gtao' | 'cortao';
+  /** CORTAO only: occluder samples per pixel, a whole number in 1..32. Default 16. */
+  cortaoSamples?: number;
   /**
    * World-space sampling radius in metres; finite, > 0 and <= 10. Default 0.8.
    */
@@ -123,7 +131,7 @@ export interface AoSettings {
    */
   power?: number;
   /**
-   * Sampling effort: slice directions per pixel, a whole number in 1..8. Default 4. Fewer is
+   * GTAO sampling effort: slice directions per pixel, a whole number in 1..8. Default 4. Fewer is
    * cheaper and noisier.
    */
   slices?: number;
@@ -176,7 +184,7 @@ export interface Engine {
   shadowStats(): ShadowStats;
 
   /**
-   * Validates and applies horizon-based ambient occlusion (GTAO). Merges `settings` over the
+   * Validates and applies screen-space ambient occlusion (GTAO or CORTAO). Merges `settings` over the
    * current values. A refusal changes nothing. Enabling or disabling the feature stays
    * `setPassEnabled('ao.gtao', on)`.
    * @throws RaaError `ao.invalid` (a field is out of range, non-finite or of the wrong type;

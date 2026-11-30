@@ -150,8 +150,11 @@ not a graph is set.
   Both modes publish `pass.gi.screen.gi` for `pass.forward.gi`. Spherical GI can coexist with
   the existing volume and screen passes. Forward shading blends the spherical result with
   its existing diffuse fallback according to spherical coverage.
-- `pass.ao.gtao` owns `radius`, `intensity`, `power`, `slices`, `steps` and
-  `indirectDiffuse`. The last setting uses the same diffuse AO shader control as `setAo`.
+- `pass.ao.gtao` owns `radius`, `intensity`, `power`, `slices`, `steps`,
+  `indirectDiffuse`, `algorithm` and `cortaoSamples`. `indirectDiffuse` uses the same diffuse
+  AO shader control as `setAo`. `algorithm` is `gtao` (default, also for documents without it)
+  or `cortao`, per AO node; its ports are the same: `raw` is the unfiltered trace, `blur` the
+  filtered AO grid (for GTAO the horizontal denoise only) and `ao` the final texture.
 - `pass.forward.lightingOutput` selects `combined`, `direct` or `indirect` in the raster
   shader. Use the mesh reference node's `lightingOutput` and `lightingDepth` for an exact
   bounce, since the forward pass has no per-bounce signal. `shadow` shows the sun

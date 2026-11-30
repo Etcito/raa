@@ -116,6 +116,10 @@ pub fn plan() -> crate::plan::GraphPlan {
                         "lightingOutput".to_string(),
                         crate::catalog::ParamValue::Enum("combined".to_string()),
                     ),
+                    (
+                        "localShadows".to_string(),
+                        crate::catalog::ParamValue::Enum("authored".to_string()),
+                    ),
                 ],
                 inputs: vec![
                     crate::plan::PlanInput {

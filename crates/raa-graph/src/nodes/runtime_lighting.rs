@@ -324,6 +324,14 @@ impl NodeFamily for RuntimeLighting {
                 ParamValue::Bool(false),
                 &[],
             ));
+            ao.params.push(setting(
+                FeatureId::Gtao,
+                "algorithm",
+                "Algorithm",
+                ParamKind::Enum,
+                ParamValue::Enum("gtao".into()),
+                &["gtao", "cortao"],
+            ));
         }
     }
 

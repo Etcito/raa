@@ -14,17 +14,23 @@
 //! The values are fixed by the architecture: radius 0.8 m, 4 slices x 8 steps per side, 2
 //! separable 7-tap depth-aware denoise passes.
 //!
+//! [`AoAlgorithm::Cortao`] (`GtaoHandle::set_algorithm`, default [`AoAlgorithm::Gtao`])
+//! replaces GTAO and its denoise inside the same passes with the CORTAO port of `raa-cortao`:
+//! a packed depth and normal prepass, a 16-ray circular-occluder trace and its own filter.
+//! The textures, ports, `Ao` slot and upsample are unchanged.
+//!
 //! [`GtaoFeature::install`] adds the provider and the pass; the returned [`GtaoHandle`]
 //! sets the description and the frame's camera. Until a camera is set, or while the pass is
 //! disabled, the lighting keeps the dummy AO (1).
 
 pub mod blur;
+mod cortao;
 mod desc;
 mod feature;
 mod shaders;
 pub mod stages;
 mod tunables;
 
-pub use desc::{AoDesc, AoQuality};
+pub use desc::{AoAlgorithm, AoDesc, AoQuality};
 pub use feature::{GtaoFeature, GtaoHandle, GtaoScale};
 pub use tunables::tunables;

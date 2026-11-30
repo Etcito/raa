@@ -138,8 +138,10 @@ interface AoSettings {
   radius?: number;     // metres, > 0 and <= 10
   intensity?: number;  // [0, 1]
   power?: number;      // > 0 and <= 8
-  slices?: number;     // whole number, 1..8
-  steps?: number;      // whole number, 1..16
+  slices?: number;     // whole number, 1..8 (GTAO)
+  steps?: number;      // whole number, 1..16 (GTAO)
+  algorithm?: 'gtao' | 'cortao';        // default 'gtao'
+  cortaoSamples?: number;               // whole number, 1..32 (CORTAO)
 }
 ```
 
@@ -155,6 +157,8 @@ smooth the raw signal without bleeding across depth edges.
 | `power` | - | `1.0` | > 0 and <= 8 | Exponent shaping the AO falloff. |
 | `slices` | directions | `4` | whole, 1..8 | Sampling effort: slice directions per pixel. |
 | `steps` | samples | `8` | whole, 1..16 | Sampling effort: horizon samples per side of a slice. |
+| `algorithm` | - | `'gtao'` | `'gtao'`, `'cortao'` | The technique (see below). |
+| `cortaoSamples` | samples | `16` | whole, 1..32 | CORTAO only: occluder samples per pixel. |
 
 `slices` and `steps` are the AO quality: the pass costs about `slices x steps` samples per pixel,
 so `2 x 4` is about a quarter of the default and noisier (the denoise passes smooth part of it).
@@ -162,7 +166,17 @@ They are stored apart from the look (`radius`, `intensity`, `power`), so a quali
 look set later never overwrite each other.
 
 A wrong type, a non-finite number or a value outside its range throws `ao.invalid` naming the
-field.
+field. A non-string `algorithm` throws `api.invalid_argument`.
+
+`algorithm: 'cortao'` replaces GTAO and its denoise with
+[CORTAO](https://github.com/theagentd/CORTAO) (Circular Occluder Ray-Traced AO, MIT, Daniel
+Isheden), ported in `crates/raa-cortao`: a prepass packs linear depth and the normal into a
+mipped `r32uint` texture, the main pass traces 16 rays per pixel against circular occluders
+(`cortaoSamples` of them), and its sparse 13-tap filter follows. `radius`, `intensity` and
+`power` keep their meaning (`intensity: 1, power: 1` is CORTAO's physical result); `slices` and
+`steps` are ignored. The AO textures, the lighting slot, `indirectDiffuse` and the pixel-scale
+upsample are the same. The upstream filter is a prefilter meant to precede temporal
+antialiasing, and the noise changes every frame, as GTAO's does. No bent normal is produced.
 
 ### `setAo`
 

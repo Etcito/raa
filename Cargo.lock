@@ -847,6 +847,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raa-cortao"
+version = "0.5.0"
+dependencies = [
+ "naga",
+ "raa-math",
+]
+
+[[package]]
 name = "raa-csg"
 version = "0.5.0"
 dependencies = [
@@ -1004,6 +1012,7 @@ name = "raa-gtao"
 version = "0.5.0"
 dependencies = [
  "raa-core",
+ "raa-cortao",
  "raa-lit",
  "raa-math",
  "raa-pipeline",

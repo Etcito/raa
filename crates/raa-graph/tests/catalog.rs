@@ -43,6 +43,7 @@ const EXCLUDED: &[(&str, &str, &str)] = &[
     ("DofSettings", "maxCoc", "deprecated pixels, converted to maxBlurPct (px / 1080 * 100)"),
     ("AoSettings", "slices", "AoQuality effort (raa-gtao desc.rs:46), not in S51"),
     ("AoSettings", "steps", "AoQuality effort (raa-gtao desc.rs:46), not in S51"),
+    ("AoSettings", "cortaoSamples", "CORTAO effort, a Tunable of pass.ao.gtao, not a Setting"),
 ];
 
 /// A feature with Setting keys: its setter, and the typings file and interface of its input.

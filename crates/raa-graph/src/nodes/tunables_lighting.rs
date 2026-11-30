@@ -24,6 +24,7 @@ const GTAO_ROWS: &[MetaRow] = &[
     ("steps", "pass.ao.gtao", "Quality", "Steps"),
     ("scale", "pass.ao.gtao", "Quality", "Pixels per AO texel"),
     ("upsample", "pass.ao.gtao", "Quality", "Bilateral upsample"),
+    ("cortaoSamples", "pass.ao.gtao", "Quality", "CORTAO samples"),
 ];
 
 /// The raa-contact row of docs/render-graph/tunables.md.
@@ -154,7 +155,7 @@ mod tests {
         let before = find_node(&types, "pass.ao.gtao").params.len();
         family().extend_types(&mut types);
         let gtao = find_node(&types, "pass.ao.gtao");
-        assert_eq!(gtao.params.len(), before + 4);
+        assert_eq!(gtao.params.len(), before + 5);
         assert_eq!(gtao.params[before].key, "slices");
         assert_eq!(gtao.params[before + 1].key, "steps");
 

@@ -1,0 +1,14 @@
+[package]
+name = "raa-cortao"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "CORTAO (circular occluder ray-traced AO) core: WGSL port, CPU parameters and occluder table."
+
+# No wgpu dependency, on purpose: every test of this crate is a CPU test.
+[dependencies]
+raa-math = { workspace = true }
+
+[dev-dependencies]
+naga = { workspace = true }

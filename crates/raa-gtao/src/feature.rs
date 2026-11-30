@@ -12,13 +12,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use raa_core::{GpuContext, RaaError};
+use raa_cortao::params::{CortaoConfig, CortaoFrame, pack_params as pack_cortao};
 use raa_lit::LitRenderer;
 use raa_math::Mat4;
 use raa_pipeline::{
     FeaturePass, ImageDesc, ImageDim, LightingResources, Pipeline, PrepareCtx, RecordCtx, Targets,
 };
 
-use crate::desc::{AoDesc, AoQuality};
+use crate::cortao::{CortaoKernels, CortaoSurface, CortaoViews};
+use crate::desc::{AoAlgorithm, AoDesc, AoQuality};
 use crate::shaders::{DENOISE_WGSL, GTAO_WGSL, PARAMS_SIZE, ao_provider};
 
 /// S12 name of the pass.
@@ -97,6 +99,23 @@ struct GtaoState {
     scale: GtaoScale,
     /// None until the first `set_camera`.
     camera: Option<GtaoCamera>,
+    algorithm: AoAlgorithm,
+    /// CORTAO occluder samples per pixel.
+    cortao_samples: u32,
+}
+
+impl GtaoState {
+    /// The defaults of a new pass: GTAO, no camera.
+    fn new() -> Self {
+        GtaoState {
+            desc: AoDesc::default(),
+            quality: AoQuality::default(),
+            scale: GtaoScale::default(),
+            camera: None,
+            algorithm: AoAlgorithm::default(),
+            cortao_samples: raa_cortao::DEFAULT_SAMPLES,
+        }
+    }
 }
 
 type SharedGtao = Rc<RefCell<GtaoState>>;
@@ -160,6 +179,9 @@ struct Textures {
     /// The depth and normal views the three groups were built from.
     depth: wgpu::TextureView,
     normal: wgpu::TextureView,
+    /// Some when the textures were built for CORTAO, which then replaces the three GTAO
+    /// dispatches.
+    cortao: Option<CortaoSurface>,
 }
 
 /// One compute pipeline and its derived group-0 layout.
@@ -234,6 +256,8 @@ struct GtaoPass {
     denoise_h: Kernel,
     denoise_v: Kernel,
     upsample: Kernel,
+    /// Made by the first CORTAO build and kept.
+    cortao: Option<Box<CortaoKernels>>,
     uniform: wgpu::Buffer,
     bytes: [u8; PARAMS_LEN],
     textures: Option<Textures>,
@@ -265,6 +289,7 @@ impl GtaoPass {
             denoise_h: Kernel::new(device, &denoise_module, "denoise_h"),
             denoise_v: Kernel::new(device, &denoise_module, "denoise_v"),
             upsample: Kernel::new(device, &denoise_module, "upsample"),
+            cortao: None,
             uniform,
             bytes: [0; PARAMS_LEN],
             textures: None,
@@ -278,12 +303,14 @@ impl GtaoPass {
     /// Rgba16Float at full size. The lighting gets the new view at the next prepare.
     fn build(
         &mut self,
-        device: &wgpu::Device,
+        gpu: &GpuContext,
         size: (u32, u32),
         scale: GtaoScale,
+        algorithm: AoAlgorithm,
         depth: wgpu::TextureView,
         normal: wgpu::TextureView,
     ) {
+        let device = gpu.device();
         let factor = scale.factor.clamp(1, 8);
         let low_size = (size.0.div_ceil(factor), size.1.div_ceil(factor));
         let (raw, raw_view) =
@@ -309,6 +336,19 @@ impl GtaoPass {
         let denoised = low.as_ref().map_or(&out_view, |(_, view, _)| view);
         let (gtao_group, denoise_h_group, denoise_v_group) =
             self.groups(device, &raw_view, &blur_view, denoised, &depth, &normal);
+        let cortao = (algorithm == AoAlgorithm::Cortao).then(|| {
+            let kernels = self
+                .cortao
+                .get_or_insert_with(|| Box::new(CortaoKernels::new(gpu)));
+            let views = CortaoViews {
+                depth: &depth,
+                normal: &normal,
+                raw: &raw_view,
+                blur: &blur_view,
+                denoised,
+            };
+            kernels.surface(device, size, low_size, &views)
+        });
         self.textures = Some(Textures {
             size,
             _raw: raw,
@@ -325,6 +365,7 @@ impl GtaoPass {
             denoise_v_group,
             depth,
             normal,
+            cortao,
         });
         self.needs_bind = true;
     }
@@ -426,11 +467,16 @@ impl FeaturePass for GtaoPass {
     /// prepare. Each bind group lists only the bindings its entry uses (derived layouts).
     fn resize(&mut self, gpu: &GpuContext, targets: &Targets) {
         let (w, h) = targets.size();
-        let scale = self.state.try_borrow().map(|st| st.scale).unwrap_or_default();
+        let (scale, algorithm) = self
+            .state
+            .try_borrow()
+            .map(|st| (st.scale, st.algorithm))
+            .unwrap_or_default();
         self.build(
-            gpu.device(),
+            gpu,
             (w.max(1), h.max(1)),
             scale,
+            algorithm,
             targets.depth().clone(),
             targets.normal().clone(),
         );
@@ -452,9 +498,13 @@ impl FeaturePass for GtaoPass {
 
     /// Without a camera or textures: `clear_ao` (once, so the lighting bind group is not
     /// rebuilt every frame while it already holds the dummy). Otherwise writes `GtaoParams`
-    /// and, when needed, sets the output view on the lighting.
+    /// and, when needed, sets the output view on the lighting. With CORTAO it also writes
+    /// `CortaoParams` (`ao.invalid`, nothing written, for a camera CORTAO does not support).
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
-        let scale = self.state.try_borrow().map_err(|_| state_busy())?.scale;
+        let (scale, algorithm) = {
+            let st = self.state.try_borrow().map_err(|_| state_busy())?;
+            (st.scale, st.algorithm)
+        };
         let depth = ctx.targets.depth_input(ctx.resources, &self.name);
         let normal = ctx.targets.normal_input(ctx.resources, &self.name);
         let wanted = GtaoScale {
@@ -464,11 +514,14 @@ impl FeaturePass for GtaoPass {
         if let Some((size, stale)) = self.textures.as_ref().map(|t| {
             (
                 t.size,
-                t.depth != depth || t.normal != normal || t.scale != wanted,
+                t.depth != depth
+                    || t.normal != normal
+                    || t.scale != wanted
+                    || t.cortao.is_some() != (algorithm == AoAlgorithm::Cortao),
             )
         }) && stale
         {
-            self.build(ctx.gpu.device(), size, wanted, depth, normal);
+            self.build(ctx.gpu, size, wanted, algorithm, depth, normal);
         }
         let st = self.state.try_borrow().map_err(|_| state_busy())?;
         if let Some(t) = self.textures.as_ref() {
@@ -524,6 +577,35 @@ impl FeaturePass for GtaoPass {
                 None => [0.0; 4],
             },
         );
+        if textures.cortao.is_some()
+            && let Some(kernels) = self.cortao.as_mut()
+        {
+            let factor = textures.scale.factor;
+            let frame = CortaoFrame {
+                size: textures.size,
+                factor,
+                block_offset: phase.unwrap_or([factor / 2; 2]),
+                samples: st.cortao_samples,
+                frame: ctx.frame,
+                intensity: st.desc.intensity,
+                power: st.desc.power,
+            };
+            let config = CortaoConfig {
+                max_radius: st.desc.radius_m,
+                ..CortaoConfig::default()
+            };
+            pack_cortao(
+                &mut kernels.bytes,
+                &camera.proj,
+                &camera.inv_proj,
+                &frame,
+                &config,
+            )
+            .map_err(|e| refusal("ao.invalid", &e.0))?;
+            ctx.gpu
+                .queue()
+                .write_buffer(&kernels.uniform, 0, &kernels.bytes);
+        }
         ctx.gpu.queue().write_buffer(&self.uniform, 0, &self.bytes);
         if !self.instance && self.needs_bind {
             ctx.lighting.set_ao(textures.out_view.clone());
@@ -534,7 +616,9 @@ impl FeaturePass for GtaoPass {
     }
 
     /// One compute pass: gtao -> raw, denoise_h raw -> blur, denoise_v blur -> out, each
-    /// ceil(w / 8) x ceil(h / 8) workgroups (nothing without a camera).
+    /// ceil(w / 8) x ceil(h / 8) workgroups (nothing without a camera). With CORTAO those
+    /// three are its prepass, main pass (-> raw) and filter (-> blur and out). The upsample
+    /// follows either.
     ///
     /// The primary pass (the `Ao` slot's texture) records nothing on a G frame of forward
     /// "layers-interlaced" (`LightingInterlace::skip_ao`): the texture stays bound and published
@@ -560,14 +644,18 @@ impl FeaturePass for GtaoPass {
                 label: Some("raa-gtao.ao"),
                 timestamp_writes: None,
             });
-        for (kernel, group) in [
-            (&self.gtao, &t.gtao_group),
-            (&self.denoise_h, &t.denoise_h_group),
-            (&self.denoise_v, &t.denoise_v_group),
-        ] {
-            pass.set_pipeline(&kernel.pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+        if let (Some(surface), Some(kernels)) = (t.cortao.as_ref(), self.cortao.as_ref()) {
+            kernels.record(&mut pass, surface);
+        } else {
+            for (kernel, group) in [
+                (&self.gtao, &t.gtao_group),
+                (&self.denoise_h, &t.denoise_h_group),
+                (&self.denoise_v, &t.denoise_v_group),
+            ] {
+                pass.set_pipeline(&kernel.pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
         }
         if let Some((_, _, group)) = t.low.as_ref() {
             pass.set_pipeline(&self.upsample.pipeline);
@@ -604,12 +692,7 @@ impl GtaoFeature {
             ));
         }
         lit.add_slot(ao_provider())?;
-        let state = Rc::new(RefCell::new(GtaoState {
-            desc: AoDesc::default(),
-            quality: AoQuality::default(),
-            scale: GtaoScale::default(),
-            camera: None,
-        }));
+        let state = Rc::new(RefCell::new(GtaoState::new()));
         p.add(Box::new(GtaoPass::new(gpu, state.clone())))?;
         Ok(GtaoHandle { state })
     }
@@ -639,12 +722,7 @@ impl GtaoFeature {
                 &format!("the pass `{name}` is already installed"),
             ));
         }
-        let state = Rc::new(RefCell::new(GtaoState {
-            desc: AoDesc::default(),
-            quality: AoQuality::default(),
-            scale: GtaoScale::default(),
-            camera: None,
-        }));
+        let state = Rc::new(RefCell::new(GtaoState::new()));
         p.add(Box::new(GtaoPass::named(gpu, state.clone(), name, true)))?;
         Ok(GtaoHandle { state })
     }
@@ -687,7 +765,8 @@ impl GtaoHandle {
     /// Sets one S56 tunable. Today it validates through `raa_pipeline::validate_tunable`
     /// against [`crate::tunables`], refuses with `ao.invalid` without changing anything, and
     /// writes `slices`/`steps` through [`GtaoHandle::set_quality`] (a uniform written each
-    /// prepare; raa-gtao has no WGSL row to store for the next prepare).
+    /// prepare; raa-gtao has no WGSL row to store for the next prepare). `cortaoSamples` is
+    /// CORTAO's sampling effort, also a uniform.
     ///
     /// Handoff: card 'Executor extension: apply Tunable bindings' calls it through
     /// `HandleSet.gtao` (crates/raa-graph/src/exec.rs) with a catalog key and its value as f64.
@@ -702,6 +781,11 @@ impl GtaoHandle {
                 } else {
                     st.scale.bilateral = value != 0.0;
                 }
+                return Ok(());
+            }
+            "cortaoSamples" => {
+                let mut st = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+                st.cortao_samples = value as u32;
                 return Ok(());
             }
             _ => {}
@@ -720,6 +804,31 @@ impl GtaoHandle {
             .try_borrow()
             .map(|st| st.quality)
             .unwrap_or_default()
+    }
+
+    /// Selects the technique. The pass rebuilds its textures at the next prepare (the
+    /// CORTAO pipelines are made the first time only). `pipeline.busy` on a re-entrant call.
+    pub fn set_algorithm(&self, algorithm: AoAlgorithm) -> Result<(), RaaError> {
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| state_busy())?
+            .algorithm = algorithm;
+        Ok(())
+    }
+
+    /// The selected technique (GTAO until set).
+    pub fn algorithm(&self) -> AoAlgorithm {
+        self.state
+            .try_borrow()
+            .map(|st| st.algorithm)
+            .unwrap_or_default()
+    }
+
+    /// CORTAO's occluder samples per pixel (16 until set).
+    pub fn cortao_samples(&self) -> u32 {
+        self.state
+            .try_borrow()
+            .map_or(raa_cortao::DEFAULT_SAMPLES, |st| st.cortao_samples)
     }
 
     /// Copies `source`'s camera (None stays None) into this handle's state. Does nothing when
@@ -761,12 +870,7 @@ mod tests {
     #[test]
     fn set_tunable_writes_quality_and_refusals_change_nothing() {
         let h = GtaoHandle {
-            state: Rc::new(RefCell::new(GtaoState {
-                desc: AoDesc::default(),
-                quality: AoQuality::default(),
-                scale: GtaoScale::default(),
-                camera: None,
-            })),
+            state: Rc::new(RefCell::new(GtaoState::new())),
         };
         h.set_tunable("slices", 6.0).unwrap();
         h.set_tunable("steps", 12.0).unwrap();
@@ -824,12 +928,7 @@ mod tests {
     #[test]
     fn handle_set_refuses_invalid_and_keeps_desc() {
         let handle = GtaoHandle {
-            state: Rc::new(RefCell::new(GtaoState {
-                desc: AoDesc::default(),
-                quality: AoQuality::default(),
-                scale: GtaoScale::default(),
-                camera: None,
-            })),
+            state: Rc::new(RefCell::new(GtaoState::new())),
         };
         let bad = AoDesc {
             radius_m: 0.0,
@@ -860,17 +959,31 @@ mod tests {
     }
 
     #[test]
+    fn algorithm_defaults_to_gtao_and_cortao_samples_are_bounded() {
+        let handle = GtaoHandle {
+            state: Rc::new(RefCell::new(GtaoState::new())),
+        };
+        assert_eq!(handle.algorithm(), AoAlgorithm::Gtao);
+        assert_eq!(handle.cortao_samples(), 16);
+        handle.set_algorithm(AoAlgorithm::Cortao).unwrap();
+        handle.set_tunable("cortaoSamples", 24.0).unwrap();
+        for bad in [0.0, 33.0, 8.5, f64::NAN] {
+            let e = handle.set_tunable("cortaoSamples", bad).unwrap_err();
+            assert_eq!(e.code(), "ao.invalid");
+        }
+        assert_eq!(handle.clone().algorithm(), AoAlgorithm::Cortao);
+        assert_eq!(handle.cortao_samples(), 24);
+        assert_eq!(handle.quality(), AoQuality::default());
+        assert_eq!(handle.get(), AoDesc::default());
+    }
+
+    #[test]
     fn prepare_publishes_ao_raw_and_blur() {
         let Some(gpu) = raa_core::testing::software_gpu() else {
             raa_core::testing::skip("prepare_publishes_ao_raw_and_blur", "software_gpu is None");
             return;
         };
-        let state = Rc::new(RefCell::new(GtaoState {
-            desc: AoDesc::default(),
-            quality: AoQuality::default(),
-            scale: GtaoScale::default(),
-            camera: None,
-        }));
+        let state = Rc::new(RefCell::new(GtaoState::new()));
         let mut pass = GtaoPass::new(&gpu, state);
         let targets = Targets::new(&gpu, (8, 8));
         pass.resize(&gpu, &targets);
