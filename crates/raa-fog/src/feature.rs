@@ -66,7 +66,7 @@ struct FogState {
     sources: [f32; crate::fluid::LANES],
     legacy: [f32; 20],
     legacy_reset: bool,
-    settings: [f32; 20],
+    settings: [f32; 24],
     wake: [f32; 8],
     reset: bool,
     desc: FogDesc,
@@ -471,19 +471,22 @@ impl FogHandle {
     pub fn set_fluid_settings(&self, values: &[f32]) -> Result<(), RaaError> {
         let mut settings = crate::fluid::DEFAULT_SETTINGS;
         if !values.is_empty() {
-            if values.len() != 20
-                || values
+            if ![20, 24].contains(&values.len())
+                || values[..20]
                     .iter()
                     .any(|v| !v.is_finite() || *v < 0.0 || *v > 1000.0)
                 || values[1] < 0.01
                 || ![0.0, 2.0, 4.0, 6.0].contains(&values[11])
+                || (values.len() == 24
+                    && (values[23] != 1.0
+                        || values[20..23].iter().any(|v| !v.is_finite() || *v <= 0.0)))
             {
                 return Err(refusal(
                     "post.invalid",
-                    "fluid graph expects 20 nonnegative finite settings <=1000, lifetime >=0.01 and 0/2/4/6 pressure iterations",
+                    "fluid graph expects 20 valid settings, optionally followed by three finite positive box dimensions and a box flag of 1",
                 ));
             }
-            settings.copy_from_slice(values);
+            settings[..values.len()].copy_from_slice(values);
         }
         self.state
             .try_borrow_mut()
@@ -576,6 +579,31 @@ mod tests {
         assert_eq!(err.code(), "post.invalid");
         assert_eq!(handle.get(), haze);
         assert_eq!(handle.clone().get(), haze);
+    }
+
+    #[test]
+    fn fluid_settings_accept_optional_box_and_preserve_existing_state_on_refusal() {
+        let mut settings = crate::fluid::DEFAULT_SETTINGS;
+        let handle = FogHandle {
+            state: Rc::new(RefCell::new(FogState {
+                desc: FogDesc::default(),
+                sources: [0.0; crate::fluid::LANES],
+                legacy: [0.0; 20],
+                legacy_reset: false,
+                settings,
+                wake: [0.0; 8],
+                reset: false,
+            })),
+        };
+        settings[20..24].copy_from_slice(&[3.0, 2.5, 6.0, 1.0]);
+        handle.set_fluid_settings(&settings).unwrap();
+        assert_eq!(handle.state.borrow().settings, settings);
+        let mut invalid = settings;
+        invalid[21] = f32::NAN;
+        assert!(handle.set_fluid_settings(&invalid).is_err());
+        assert_eq!(handle.state.borrow().settings, settings);
+        handle.set_fluid_settings(&settings[..20]).unwrap();
+        assert_eq!(&handle.state.borrow().settings[20..24], &[0.0; 4]);
     }
 
     #[test]

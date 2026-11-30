@@ -1,4 +1,4 @@
-struct Controls { sources: array<vec4f,5>, clock: vec4f, anchors:array<vec4f,32>, shifts:array<vec4f,4>, reaction:vec4f, transport:vec4f, forces:vec4f, optics:vec4f, ground:vec4f, wake:array<vec4f,2> }
+struct Controls { sources: array<vec4f,5>, clock: vec4f, anchors:array<vec4f,32>, shifts:array<vec4f,4>, reaction:vec4f, transport:vec4f, forces:vec4f, optics:vec4f, ground:vec4f, wake:array<vec4f,2>, ground_box:vec4f }
 @group(0) @binding(0) var<uniform> control: Controls;
 @group(0) @binding(1) var previous: texture_3d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
@@ -73,12 +73,16 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
             let delta = xy - vec2f(0.16 + 0.08*sin(time*0.5),sign*0.22);
             force += vec2f(-delta.y,delta.x)*sign*27*exp(-dot(delta,delta)*4)*control.ground.z;
         }
-        let world=control.sources[0].xz + xy*4;
+        let boxed=control.ground_box.w>0.0;
+        let half_size=select(vec2f(4),control.ground_box.xz*0.5,boxed);
+        let world=control.sources[0].xz + xy*half_size;
         let delta=world-control.wake[0].xz;
         let radius=control.wake[0].w;
         let speed=length(control.wake[1].xz);
         var wake_amount=0.0;
-        if(radius>0.005 && speed>0.001 && abs(control.sources[0].y-control.wake[0].y)<1.4){
+        let vertical_distance=abs(control.sources[0].y-control.wake[0].y);
+        let wake_reaches_sheet=select(vertical_distance<1.4,vertical_distance<=control.ground_box.y*0.5+0.12,boxed);
+        if(radius>0.005 && speed>0.001 && wake_reaches_sheet){
            let along=control.wake[1].xz/speed;
            let behind=clamp(-dot(delta,along),0.0,radius*3.0);
            let crosswind=delta+behind*along;

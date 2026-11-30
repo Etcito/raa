@@ -4,10 +4,10 @@ use raa_lit::LitHandle;
 use raa_pipeline::{HDR_FORMAT, RecordCtx};
 
 pub(crate) const LANES: usize = 148;
-const UNIFORM_FLOATS: usize = 196;
-pub(crate) const DEFAULT_SETTINGS: [f32; 20] = [
+const UNIFORM_FLOATS: usize = 200;
+pub(crate) const DEFAULT_SETTINGS: [f32; 24] = [
     1.0, 1.08, 2.8, 1.2, 0.95, 1.65, 0.7, 115.0, 13.0, 23.0, 0.42, 2.0, 1.0, 3.0, 2.0, 8.0, 2.1,
-    0.26, 1.0, 3.6,
+    0.26, 1.0, 3.6, 0.0, 0.0, 0.0, 0.0,
 ];
 const CELLS: wgpu::Extent3d = wgpu::Extent3d {
     width: 128,
@@ -22,6 +22,7 @@ pub(crate) struct Fluid {
     relax: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
     previous_centres: [[f32; 3]; 4],
+    previous_ground_box: Option<[f32; 6]>,
     draw: wgpu::RenderPipeline,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     controls: wgpu::Buffer,
@@ -196,7 +197,11 @@ impl Fluid {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: if binding == 0 { wgpu::ShaderStages::VERTEX_FRAGMENT } else { fragment },
+            visibility: if binding == 0 {
+                wgpu::ShaderStages::VERTEX_FRAGMENT
+            } else {
+                fragment
+            },
             ty,
             count: None,
         };
@@ -279,6 +284,7 @@ impl Fluid {
             relax,
             project,
             previous_centres: [[0.0; 3]; 4],
+            previous_ground_box: None,
             draw,
             draw_groups: None,
             controls,
@@ -297,7 +303,7 @@ impl Fluid {
         ctx: &mut RecordCtx<'_>,
         lit: &LitHandle,
         sources: &[f32; LANES],
-        settings: &[f32; 20],
+        settings: &[f32; 24],
         wake: &[f32; 8],
         dt: f32,
     ) {
@@ -324,6 +330,20 @@ impl Fluid {
             .enumerate()
             .fold(0u32, |mask, (i, s)| mask | (u32::from(s[3] > 0.0) << i));
         let mut reset = mask & !self.previous_mask;
+        let ground_box = (settings[23] == 1.0).then(|| {
+            [
+                roots[0],
+                roots[1],
+                roots[2],
+                settings[20],
+                settings[21],
+                settings[22],
+            ]
+        });
+        if ground_box != self.previous_ground_box {
+            reset |= mask & 1;
+            self.previous_ground_box = ground_box;
+        }
         let mut words = [0.0f32; UNIFORM_FLOATS];
         words[..20].copy_from_slice(roots);
         words[20] = dt;
@@ -343,8 +363,9 @@ impl Fluid {
             }
         }
         words[22] = reset as f32;
-        words[168..188].copy_from_slice(settings);
+        words[168..188].copy_from_slice(&settings[..20]);
         words[188..196].copy_from_slice(wake);
+        words[196..200].copy_from_slice(&settings[20..]);
         self.previous_mask = mask;
         let mut bytes = [0u8; UNIFORM_FLOATS * 4];
         for (out, v) in bytes.chunks_exact_mut(4).zip(words) {

@@ -1,5 +1,5 @@
 // Group 0 uses the RAA frame binding. Group 1 is local to this pass.
-struct FluidControls { sources: array<vec4f,5>, clock: vec4f, anchors:array<vec4f,32>, shifts:array<vec4f,4>, reaction:vec4f,transport:vec4f,forces:vec4f,optics:vec4f,ground:vec4f,wake:array<vec4f,2> }
+struct FluidControls { sources: array<vec4f,5>, clock: vec4f, anchors:array<vec4f,32>, shifts:array<vec4f,4>, reaction:vec4f,transport:vec4f,forces:vec4f,optics:vec4f,ground:vec4f,wake:array<vec4f,2>, ground_box:vec4f }
 @group(1) @binding(0) var<uniform> fluid: FluidControls;
 @group(1) @binding(1) var atlas: texture_3d<f32>;
 @group(1) @binding(2) var filt: sampler;
@@ -10,8 +10,11 @@ fn detail(p:vec3f)->vec3f {
     return textureSampleLevel(subcell,filt,p,0).xyz;
 }
 
-fn domain_size(i:u32)->vec3f { return select(vec3f(2.4,3.8,1.95),vec3f(8,0.67,8),i==0u); }
-fn domain_low(i:u32,size:vec3f)->vec3f { return fluid.sources[i].xyz-size*vec3f(0.5,0,0.5)-vec3f(0,select(0.18,0.0,i==0u),0); }
+fn domain_size(i:u32)->vec3f { return select(vec3f(2.4,3.8,1.95),select(vec3f(8,0.67,8),fluid.ground_box.xyz,fluid.ground_box.w>0.0),i==0u); }
+fn domain_low(i:u32,size:vec3f)->vec3f {
+    if (i==0u && fluid.ground_box.w>0.0) { return fluid.sources[i].xyz-size*0.5; }
+    return fluid.sources[i].xyz-size*vec3f(0.5,0,0.5)-vec3f(0,select(0.18,0.0,i==0u),0);
+}
 fn world(uv: vec2f,z:f32)->vec3f {
     let v=raa_frame.inv_proj*vec4f(uv*vec2f(2,-2)+vec2f(-1,1),z,1);
     return (raa_frame.inv_view*vec4f(v.xyz/v.w,1)).xyz;

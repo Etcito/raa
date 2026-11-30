@@ -191,6 +191,8 @@ export interface Engine {
   setFluidSources(values: Float32Array): void;
   setLegacyFluidSources(values: Float32Array): void;
   /** Five vec4 groups: reaction, transport, forces, optics, ground. Empty resets. */
+  /** 20 modern fluid controls, optionally followed by box width, height, depth and flag 1.
+   * Boxed ground sources use a world centre in slot zero; the 20-value form uses its bottom centre. */
   setFluidSettings(values: Float32Array): void;
   /** [world x,y,z,radius, velocity x,y,z,strength]. Empty disables. */
   setFluidWake(values: Float32Array): void;
