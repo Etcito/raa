@@ -9,7 +9,7 @@ struct Step {
     // xz limits of chip centers; remaining vertical limit, floor and drag in motion.
     limits: vec4f,
     motion: vec4f, // dt, floor, floor friction, ceiling
-    counts: vec4u, // chip count, vertex count
+    counts: vec4u, // chip count, vertex count, localized, refresh static faces
 }
 
 @group(0) @binding(0) var<storage, read> previous: array<Pose>;
@@ -19,6 +19,24 @@ struct Step {
 @group(0) @binding(4) var<uniform> step: Step;
 @group(0) @binding(5) var<storage, read> owners: array<u32>;
 @group(0) @binding(6) var<storage, read_write> surface: array<f32>;
+@group(0) @binding(7) var<storage, read> selection: array<u32>;
+@group(0) @binding(8) var<storage, read> face_neighbor: array<u32>;
+
+fn start_pose(pose: Pose, chip: u32) -> Pose {
+    let point = vec3f(bitcast<f32>(selection[0]), bitcast<f32>(selection[1]), bitcast<f32>(selection[2]));
+    let direction = vec3f(bitcast<f32>(selection[3]), bitcast<f32>(selection[4]), bitcast<f32>(selection[5]));
+    let strength = bitcast<f32>(selection[6]);
+    let radius = bitcast<f32>(selection[7]);
+    let offset = pose.center_radius.xyz - point;
+    let distance = length(offset);
+    let radial = offset / max(distance, 0.001);
+    let falloff = clamp(1.0 - distance / radius, 0.0, 1.0);
+    let speed = min(strength, 45.0) * falloff * falloff;
+    let velocity = (direction * 0.68 + radial * 0.52 + vec3f(0.0, 0.22, 0.0)) * speed;
+    let turn = sin(f32(chip) * 2.399963);
+    let spin = vec3f(radial.z + turn, radial.x * 0.7 - turn, -radial.x) * min(speed, 8.0);
+    return Pose(pose.center_radius, pose.rotation, vec4f(velocity, 1.0), vec4f(spin, 0.0));
+}
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
     let twice_cross = 2.0 * cross(q.xyz, v);
@@ -34,7 +52,14 @@ fn rest_position(index: u32) -> vec3f {
 fn integrate(@builtin(global_invocation_id) invocation: vec3u) {
     let chip = invocation.x;
     if (chip >= step.counts.x) { return; }
-    let pose = previous[chip];
+    var pose = previous[chip];
+    if (pose.velocity.w == 0.0) {
+        if (selection[chip + 8u] == 0u) {
+            next[chip] = pose;
+            return;
+        }
+        pose = start_pose(pose, chip);
+    }
     let dt = step.motion.x;
     var velocity = (pose.velocity.xyz + vec3f(0.0, -9.81 * dt, 0.0)) * exp(-0.45 * dt);
     var spin = pose.spin.xyz * exp(-0.6 * dt);
@@ -47,6 +72,7 @@ fn integrate(@builtin(global_invocation_id) invocation: vec3u) {
     for (var other = 0u; other < step.counts.x; other += 1u) {
         if (other == chip) { continue; }
         let neighbor = previous[other];
+        if (neighbor.velocity.w == 0.0) { continue; }
         let sum_radius = 0.67 * (radius + neighbor.center_radius.w);
         let separation = center - (neighbor.center_radius.xyz + neighbor.velocity.xyz * dt);
         let distance2 = dot(separation, separation);
@@ -93,7 +119,7 @@ fn integrate(@builtin(global_invocation_id) invocation: vec3u) {
     if (center.z != clamped_xz.y) { velocity.z = 0.0; }
     if (center.y > step.motion.w) { velocity.y = min(velocity.y, 0.0); }
     center = vec3f(clamped_xz.x, min(center.y, step.motion.w), clamped_xz.y);
-    next[chip] = Pose(vec4f(center, radius), rotation, vec4f(velocity, 0.0), vec4f(spin, 0.0));
+    next[chip] = Pose(vec4f(center, radius), rotation, vec4f(velocity, 1.0), vec4f(spin, 0.0));
 }
 
 @compute @workgroup_size(64)
@@ -101,15 +127,23 @@ fn rewrite_vertices(@builtin(global_invocation_id) invocation: vec3u) {
     let index = invocation.x;
     if (index >= step.counts.y) { return; }
     let chip = owners[index];
+    let pose = previous[chip];
+    if (pose.velocity.w == 0.0 && step.counts.w == 0u) { return; }
     let center_index = step.counts.x + 1u + step.counts.y + chip * 3u;
     let initial = vec3f(
         bitcast<f32>(vertices[center_index]),
         bitcast<f32>(vertices[center_index + 1u]),
         bitcast<f32>(vertices[center_index + 2u])
     );
-    let pose = previous[chip];
     let i = index * 6u;
-    let position = pose.center_radius.xyz + rotate(pose.rotation, rest_position(index) - initial);
+    var position = pose.center_radius.xyz + rotate(pose.rotation, rest_position(index) - initial);
+    if (step.counts.z != 0u && pose.velocity.w == 0.0) {
+        let neighbor = face_neighbor[index];
+        if (neighbor != 0xffffffffu && previous[neighbor].velocity.w == 0.0) {
+            // Internal, unbroken faces submit degenerate triangles; exposed faces retain their immutable rest geometry.
+            position = initial;
+        }
+    }
     let normal = rotate(pose.rotation, vec3f(rest[i + 3u], rest[i + 4u], rest[i + 5u]));
     surface[i] = position.x;
     surface[i + 1u] = position.y;

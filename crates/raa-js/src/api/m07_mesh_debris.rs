@@ -80,6 +80,9 @@ struct Debris {
     integrate: [wgpu::BindGroup; 2],
     rewrite: [wgpu::BindGroup; 2],
     params: wgpu::Buffer,
+    selection: wgpu::Buffer,
+    localized: bool,
+    rewrite_rest: bool,
     current: usize,
     chips: u32,
     vertices: u32,
@@ -146,6 +149,7 @@ impl Engine {
         owners: Uint32Array,
         centers: Float32Array,
         impact: Float32Array,
+        neighbors: Option<Uint32Array>,
     ) -> Result<(), JsValue> {
         self.with_state(|gpu, st| {
             let entry = st.mesh(mesh)?;
@@ -183,6 +187,18 @@ impl Engine {
                 return Err(invalid(
                     "invalid debris owner, center or impact array length",
                 ));
+            }
+            let localized = neighbors.is_some();
+            let neighbors = neighbors
+                .map(|array| array.to_vec())
+                .unwrap_or_else(|| vec![u32::MAX]);
+            if localized
+                && (neighbors.len() != lit.vertices as usize
+                    || neighbors
+                        .iter()
+                        .any(|&id| id != u32::MAX && id as usize >= chips))
+            {
+                return Err(invalid("invalid local debris face neighbors"));
             }
             let owners = owners.to_vec();
             let mut centers = centers.to_vec();
@@ -273,7 +289,12 @@ impl Engine {
                     Vec3::new(radial.z + turn, radial.x * 0.7 - turn, -radial.x) * speed.min(8.0);
                 initial.extend_from_slice(center);
                 initial.extend([0.0, 0.0, 0.0, 1.0]);
-                initial.extend([velocity.x, velocity.y, velocity.z, 0.0]);
+                initial.extend([
+                    velocity.x,
+                    velocity.y,
+                    velocity.z,
+                    if localized { 0.0 } else { 1.0 },
+                ]);
                 initial.extend([spin.x, spin.y, spin.z, 0.0]);
             }
             let states = [
@@ -305,6 +326,20 @@ impl Engine {
                 u32::to_le_bytes,
                 Usage::STORAGE,
             );
+            let selection = typed_buffer(
+                device,
+                "raa.mesh_debris.selection",
+                &vec![0u32; chips + 8],
+                u32::to_le_bytes,
+                Usage::STORAGE | Usage::COPY_DST,
+            );
+            let neighbors = typed_buffer(
+                device,
+                "raa.mesh_debris.neighbors",
+                &neighbors,
+                u32::to_le_bytes,
+                Usage::STORAGE,
+            );
             let params = [
                 travel.min.x.to_bits(),
                 travel.min.z.to_bits(),
@@ -316,7 +351,7 @@ impl Engine {
                 travel.max.y.to_bits(),
                 chips as u32,
                 lit.vertices,
-                0,
+                u32::from(localized),
                 0,
             ];
             let params = typed_buffer(
@@ -355,6 +390,7 @@ impl Engine {
                         (2, &rest),
                         (3, &table),
                         (4, &params),
+                        (7, &selection),
                     ],
                 )
             });
@@ -369,6 +405,7 @@ impl Engine {
                         (4, &params),
                         (5, &owners),
                         (6, &stream.stream0),
+                        (8, &neighbors),
                     ],
                 )
             });
@@ -378,11 +415,55 @@ impl Engine {
                     integrate,
                     rewrite,
                     params,
+                    selection,
+                    localized,
+                    rewrite_rest: localized,
                     current: 0,
                     chips: chips as u32,
                     vertices: lit.vertices,
                 },
             );
+            Ok(())
+        })
+    }
+
+    /// Queues selected cells of resident local debris for activation at the next step.
+    #[wasm_bindgen(js_name = activateMeshDebris)]
+    pub fn activate_mesh_debris(
+        &mut self,
+        mesh: u32,
+        cells: Uint32Array,
+        impact: Float32Array,
+    ) -> Result<(), JsValue> {
+        self.with_state(|gpu, st| {
+            let debris = st
+                .features
+                .get_mut::<MeshDebris>()
+                .and_then(|feature| feature.active.get_mut(&mesh))
+                .filter(|debris| debris.localized)
+                .ok_or_else(|| invalid("mesh has no resident local debris"))?;
+            let impact = impact.to_vec();
+            let cells = cells.to_vec();
+            if impact.len() != 10
+                || !impact.iter().all(|value| value.is_finite())
+                || impact[6] < 0.0
+                || impact[7] <= 0.0
+                || cells.is_empty()
+                || cells.iter().any(|&cell| cell >= debris.chips)
+                || !(0.999..=1.001).contains(&vec3(&impact[3..6]).length())
+            {
+                return Err(invalid("invalid local debris selection or impact"));
+            }
+            let mut command = vec![0u32; debris.chips as usize + 8];
+            for cell in cells {
+                command[cell as usize + 8] = 1;
+            }
+            for (word, value) in command.iter_mut().zip(&impact[..8]) {
+                *word = value.to_bits();
+            }
+            let bytes: Vec<_> = command.into_iter().flat_map(u32::to_le_bytes).collect();
+            gpu.queue().write_buffer(&debris.selection, 0, &bytes);
+            debris.rewrite_rest = true;
             Ok(())
         })
     }
@@ -416,6 +497,14 @@ impl Engine {
             let dt = dt_seconds / substeps as f32;
             gpu.queue()
                 .write_buffer(&debris.params, 16, &dt.to_le_bytes());
+            if debris.localized {
+                gpu.queue().write_buffer(
+                    &debris.params,
+                    44,
+                    &u32::from(debris.rewrite_rest).to_le_bytes(),
+                );
+                debris.rewrite_rest = false;
+            }
             let mut encoder = gpu.device().create_command_encoder(&Default::default());
             for _ in 0..substeps {
                 let mut pass = encoder.begin_compute_pass(&Default::default());

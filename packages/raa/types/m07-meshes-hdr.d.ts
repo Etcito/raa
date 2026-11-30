@@ -180,6 +180,8 @@ export interface Engine {
    * `impact` packs local xyz, unit direction xyz, impulse in m/s, impact radius
    * in metres, floor Y in local metres and floor friction in [0, 1].
    * Use a stationary, unit-scale, axis-aligned instance on the regular lit path.
+   * Optional per-vertex neighbors keep cells fixed until activateMeshDebris.
+   * The three vertices of a face share an adjacent cell or 0xffffffff for exterior.
    * Removing or replacing the mesh releases its simulation buffers.
    */
   startMeshDebris(
@@ -187,7 +189,11 @@ export interface Engine {
     owners: Uint32Array,
     centers: Float32Array,
     impact: Float32Array,
+    neighbors?: Uint32Array,
   ): void;
+
+  /** Selects resident local chips to activate in the next nonzero step. */
+  activateMeshDebris(mesh: number, cells: Uint32Array, impact: Float32Array): void;
 
   /** Advances GPU debris by 0–0.1 seconds before `render`; the lit vertex stream is overwritten on-device. */
   stepMeshDebris(mesh: number, dtSeconds: number): void;
