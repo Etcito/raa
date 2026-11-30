@@ -12,17 +12,18 @@ use std::{env, fs, io};
 
 fn main() {
     validate_prediction_shaders();
-    let path = "src/api/mesh_debris.wgsl";
-    println!("cargo:rerun-if-changed={path}");
-    let source = fs::read_to_string(path).expect("read debris WGSL");
-    let module = naga::front::wgsl::parse_str(&source)
+    for path in ["src/api/mesh_debris.wgsl", "src/api/mesh_cloth.wgsl"] {
+        println!("cargo:rerun-if-changed={path}");
+        let source = fs::read_to_string(path).expect("read simulation WGSL");
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    }
     println!("cargo:rerun-if-changed=src/api");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(raa_js_engine)");

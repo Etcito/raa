@@ -9,14 +9,12 @@ use wasm_bindgen::prelude::*;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 use crate::api::MeshDebris;
+use crate::cloth_topology::{FIBER_SLOTS, NONE, STEP, Topology, pack_settings};
 use crate::convert::{INVALID_ARGUMENT, api_error};
 use crate::engine::{Engine, InstallCtx};
 use crate::state::{EngineState, MeshOrigin, MeshSources};
 
 const WGSL: &str = include_str!("mesh_cloth.wgsl");
-const NONE: u32 = u32::MAX;
-const FIBER_SLOTS: u32 = 512;
-const STEP: f64 = 1.0 / 120.0;
 const EVENT_FLOATS: usize = 12;
 const EVENT_BYTES: u64 = (EVENT_FLOATS * 4) as u64;
 const MAX_SHOTS: usize = 32;
@@ -86,6 +84,7 @@ struct Cloth {
     seam_groups: u32,
     accumulated: f64,
     wall_time: f64,
+    wind_driven: bool,
     submitted_steps: u32,
     frames: u32,
     shots: u32,
@@ -153,6 +152,7 @@ const ENTRIES: &[&str] = &[
     "solve_seams",
     "support",
     "motion",
+    "measure_constraints",
     "end_step",
     "write_positions",
     "write_normals",
@@ -188,228 +188,6 @@ fn pipelines(device: &wgpu::Device) -> BTreeMap<&'static str, wgpu::ComputePipel
         .collect()
 }
 
-struct Topology {
-    nx: u32,
-    ny: u32,
-    cells: u32,
-    seams: u32,
-    rest: Vec<u32>,
-    groups: [Vec<u32>; 5],
-    particles: Vec<u32>,
-}
-
-fn pack_settings(source: &[[f32; 3]], settings: &[f32]) -> Result<Topology, RaaError> {
-    if settings.len() != 10 || settings.iter().any(|v| !v.is_finite()) {
-        return Err(invalid("cloth settings need 10 finite values"));
-    }
-    let nx = settings[0] as u32;
-    let ny = settings[1] as u32;
-    if !(8..=192).contains(&nx)
-        || !(6..=192).contains(&ny)
-        || nx as f32 != settings[0]
-        || ny as f32 != settings[1]
-    {
-        return Err(invalid(
-            "cloth dimensions must be an integer grid between 8x6 and 192x192",
-        ));
-    }
-    let width = settings[2];
-    let height = settings[3];
-    let wind = settings[4];
-    let stretch = settings[5];
-    let bend = settings[6];
-    let tear_radius = settings[7];
-    let tear_threshold = settings[8];
-    let fiber_length = settings[9];
-    if !(0.1..=100.0).contains(&width)
-        || !(0.1..=100.0).contains(&height)
-        || !(0.0..=50.0).contains(&wind)
-        || !(0.05..=1.0).contains(&stretch)
-        || !(0.0..=1.0).contains(&bend)
-        || !(0.001..=10.0).contains(&tear_radius)
-        || !(0.001..=100.0).contains(&tear_threshold)
-        || !(0.0..=2.0).contains(&fiber_length)
-    {
-        return Err(invalid("cloth settings out of range"));
-    }
-    let cells = nx * ny;
-    let vertex_count = cells * 4;
-    if source.len() as u32 != vertex_count + FIBER_SLOTS * 9 {
-        return Err(invalid(
-            "cloth needs four vertices per cell plus its reserved fringe stream",
-        ));
-    }
-    let v_count = (nx - 1) * ny;
-    let seams = v_count + nx * (ny - 1);
-    let mut groups: [Vec<u32>; 5] = std::array::from_fn(|_| Vec::new());
-    let mut connect =
-        |group: usize, a: u32, b: u32, length: f32, stiffness: f32, owner: u32, seam: u32| {
-            groups[group].extend([a, b, length.to_bits(), stiffness.to_bits(), owner, seam]);
-        };
-    let dist = |a: u32, b: u32| {
-        (Vec3::from_array(source[b as usize]) - Vec3::from_array(source[a as usize])).length()
-    };
-    for cell in 0..cells {
-        let b = cell * 4;
-        for (a, z) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
-            connect(0, b + a, b + z, dist(b + a, b + z), stretch, cell, NONE);
-        }
-        for (a, z) in [(0, 2), (1, 3)] {
-            connect(
-                0,
-                b + a,
-                b + z,
-                dist(b + a, b + z),
-                stretch * 0.68,
-                cell,
-                NONE,
-            );
-        }
-    }
-
-    let mut seam_records = vec![0_u32; (seams * 6) as usize];
-    let mut vs = vec![NONE; cells as usize];
-    let mut hs = vec![NONE; cells as usize];
-    let mut join = |group: usize, seam: u32, left: u32, right: u32, a: [u32; 4], b: [u32; 4]| {
-        seam_records[seam as usize * 6..(seam as usize + 1) * 6]
-            .copy_from_slice(&[left, right, a[0], a[1], b[0], b[1]]);
-        for k in 0..2 {
-            connect(group, a[k], b[k], 0.0, stretch, NONE, seam);
-        }
-        for k in 2..4 {
-            connect(group, a[k], b[k], dist(a[k], b[k]), bend, NONE, seam);
-        }
-    };
-    for i in 1..nx {
-        for j in 0..ny {
-            let seam = (i - 1) * ny + j;
-            let right = j * nx + i;
-            let left = right - 1;
-            let a = left * 4;
-            let b = right * 4;
-            join(
-                1 + (i % 2) as usize,
-                seam,
-                left,
-                right,
-                [a + 1, a + 2, a, a + 3],
-                [b, b + 3, b + 2, b + 1],
-            );
-            vs[right as usize] = seam;
-        }
-    }
-    for j in 1..ny {
-        for i in 0..nx {
-            let seam = v_count + i * (ny - 1) + j - 1;
-            let lower = j * nx + i;
-            let upper = lower - nx;
-            let a = upper * 4;
-            let b = lower * 4;
-            join(
-                3 + (j % 2) as usize,
-                seam,
-                upper,
-                lower,
-                [a + 3, a + 2, a, a + 1],
-                [b, b + 1, b + 2, b + 3],
-            );
-            hs[lower as usize] = seam;
-        }
-    }
-    let mut points = Vec::with_capacity(((nx + 1) * (ny + 1)) as usize);
-    for j in 0..=ny {
-        for i in 0..=nx {
-            let col = i.min(nx - 1);
-            let row = j.min(ny - 1);
-            let corner = match (i == nx, j == ny) {
-                (false, false) => 0,
-                (true, false) => 1,
-                (true, true) => 2,
-                (false, true) => 3,
-            };
-            points.push(Vec3::from_array(
-                source[((row * nx + col) * 4 + corner) as usize],
-            ));
-        }
-    }
-    let cw = width / nx as f32;
-    let ch = height / ny as f32;
-    let avg = (cw + ch) * 0.5;
-    let floor = (2.7 - height).min(0.0);
-    let mut rest = vec![
-        nx,
-        ny,
-        seams,
-        16,
-        16 + seams * 6,
-        16 + seams * 6 + cells,
-        16 + seams * 6 + cells * 2,
-        0,
-    ];
-    rest.extend(
-        [
-            wind,
-            (tear_threshold * cw.max(ch) * 4.0).powi(2),
-            (avg * 0.35).powi(2),
-            floor,
-            fiber_length,
-            (tear_radius * 2.0).max(avg * 1.5) / avg,
-            tear_radius,
-            avg,
-        ]
-        .map(f32::to_bits),
-    );
-    rest.extend(seam_records);
-    rest.extend(vs);
-    rest.extend(hs);
-    for (i, current) in points.iter().enumerate() {
-        let above = i.checked_sub((nx + 1) as usize);
-        rest.push(
-            above
-                .map_or(0.0, |above| (*current - points[above]).length())
-                .to_bits(),
-        );
-    }
-    let mut particles = Vec::with_capacity(vertex_count as usize * 12);
-    for v in 0..vertex_count {
-        let cell = v / 4;
-        let corner = v % 4;
-        let i = cell % nx + u32::from(corner == 1 || corner == 2);
-        let j = cell / nx + u32::from(corner == 2 || corner == 3);
-        let u = i as f32 / nx as f32;
-        let v_ratio = j as f32 / ny as f32;
-        let wind_scale =
-            0.7 + 0.3 * (u * 5.3 + v_ratio * 3.1).sin() + 0.08 * (v_ratio * 11.7).sin();
-        let [x, y, z] = source[v as usize];
-        particles.extend(
-            [
-                x,
-                y,
-                z,
-                if j == 0 { 0.0 } else { 1.0 },
-                x,
-                y,
-                z,
-                wind_scale,
-                x,
-                y,
-                z,
-                0.0,
-            ]
-            .map(f32::to_bits),
-        );
-    }
-    Ok(Topology {
-        nx,
-        ny,
-        cells,
-        seams,
-        rest,
-        groups,
-        particles,
-    })
-}
-
 impl Cloth {
     fn new(
         gpu: &GpuContext,
@@ -432,7 +210,9 @@ impl Cloth {
             Usage::STORAGE | Usage::COPY_DST,
         );
         // The authored gathered mesh is a stable sleeping pose from the start.
-        gpu.queue().write_buffer(&control, 0, &1u32.to_le_bytes());
+        let wind_driven = f32::from_bits(topology.rest[8]) > 0.0;
+        gpu.queue()
+            .write_buffer(&control, 0, &u32::from(!wind_driven).to_le_bytes());
         let clock = allocate(
             device,
             "raa.cloth.clock",
@@ -445,7 +225,7 @@ impl Cloth {
             EVENT_BYTES,
             Usage::STORAGE | Usage::COPY_SRC,
         );
-        let vertices = topology.cells * 4;
+        let vertices = topology.cells * 3;
         let vertex_groups = vertices.div_ceil(64);
         let node_groups = ((topology.nx + 1) * (topology.ny + 1)).div_ceil(64);
         let mut regular = BTreeMap::new();
@@ -453,7 +233,7 @@ impl Cloth {
             regular.insert(name, work(device, &pipelines[name], slots, groups));
         };
         pass("begin_frame", &[(2, &control)], 1);
-        pass("begin_step", &[(2, &control)], 1);
+        pass("begin_step", &[(1, &layout), (2, &control), (5, &clock)], 1);
         pass(
             "integrate",
             &[(0, &particles), (1, &layout), (2, &control), (5, &clock)],
@@ -469,7 +249,27 @@ impl Cloth {
             &[(0, &particles), (1, &layout), (2, &control)],
             vertex_groups,
         );
-        pass("end_step", &[(1, &layout), (2, &control)], 1);
+        // Only load-bearing distances and welds count toward settling; a free hinge can retain a bend.
+        let mut edges = Vec::new();
+        for group in &topology.groups {
+            for edge in group.chunks_exact(6) {
+                if edge[5] == NONE || edge[2] == 0 {
+                    edges.extend_from_slice(edge);
+                }
+            }
+        }
+        let residuals = bytes_buffer(device, "raa.cloth.residuals", &edges, Usage::STORAGE);
+        pass(
+            "measure_constraints",
+            &[
+                (0, &particles),
+                (1, &layout),
+                (2, &control),
+                (4, &residuals),
+            ],
+            (edges.len() as u32 / 6).div_ceil(64),
+        );
+        pass("end_step", &[(1, &layout), (2, &control), (5, &clock)], 1);
         pass(
             "write_positions",
             &[(0, &particles), (1, &layout), (2, &control), (3, &stream)],
@@ -494,9 +294,9 @@ impl Cloth {
             .map(|(index, group)| {
                 let edges = bytes_buffer(device, "raa.cloth.constraints", group, Usage::STORAGE);
                 let (pipeline, stride) = if index == 0 {
-                    ("solve_cells", 36)
+                    ("solve_cells", 18)
                 } else {
-                    ("solve_seams", 24)
+                    ("solve_seams", 18)
                 };
                 work(
                     device,
@@ -519,6 +319,7 @@ impl Cloth {
             seam_groups: topology.seams.div_ceil(64),
             accumulated: 0.0,
             wall_time: 0.0,
+            wind_driven,
             submitted_steps: 0,
             frames: 0,
             shots: 0,
@@ -544,10 +345,10 @@ impl Cloth {
         gpu: &GpuContext,
         pipelines: &BTreeMap<&str, wgpu::ComputePipeline>,
         elapsed: f64,
-        shots: &[[f32; 8]],
+        shots: &[[f32; 12]],
     ) {
         self.wall_time += elapsed;
-        if shots.is_empty() {
+        if shots.is_empty() && !self.wind_driven {
             let events = self.events.borrow();
             if !events.has_hit {
                 self.accumulated = if events.cursor < self.shots {
@@ -606,7 +407,12 @@ impl Cloth {
                 )
                 .run(&mut pass);
                 inputs("wake_hit", &[(2, control)], 1).run(&mut pass);
-                inputs("tear_cells", &[(1, layout), (2, control)], self.cell_groups).run(&mut pass);
+                inputs(
+                    "tear_cells",
+                    &[(1, layout), (2, control), (3, stream), (6, &shot)],
+                    self.cell_groups,
+                )
+                .run(&mut pass);
                 inputs(
                     "tear_seams",
                     &[(1, layout), (2, control), (3, stream), (6, &shot)],
@@ -645,7 +451,7 @@ impl Cloth {
                         color.run(&mut pass);
                     }
                 }
-                for stage in ["support", "motion", "end_step"] {
+                for stage in ["support", "motion", "measure_constraints", "end_step"] {
                     self.regular[stage].run(&mut pass);
                 }
             }
@@ -753,28 +559,32 @@ impl Engine {
         mesh: u32,
         elapsed_seconds: f64,
         shots: Float32Array,
+        stride: Option<u32>,
     ) -> Result<(), JsValue> {
+        let stride = stride.unwrap_or(8);
         if !elapsed_seconds.is_finite()
             || elapsed_seconds < 0.0
-            || shots.length() % 8 != 0
-            || shots.length() as usize / 8 > MAX_SHOTS
+            || !matches!(stride, 8 | 9)
+            || shots.length() % stride != 0
+            || (shots.length() / stride) as usize > MAX_SHOTS
         {
             return Err(located("invalid cloth delta or ray count"));
         }
         let mut packed = Vec::new();
-        for shot in shots.to_vec().chunks_exact(8) {
+        for shot in shots.to_vec().chunks_exact(stride as usize) {
             let ray = Vec3::new(shot[4], shot[5], shot[6]);
             let length = ray.length();
+            let energy = shot.get(8).copied().unwrap_or(1.0);
             if shot.iter().any(|x| !x.is_finite())
                 || !length.is_finite()
                 || length < 1e-9
-                || shot[7] <= 0.0
+                || shot[7] <= 0.0 || energy <= 0.0
             {
                 return Err(located("invalid cloth ray"));
             }
             let unit = (ray / length).to_array();
             packed.push([
-                shot[1], shot[2], shot[3], shot[0], unit[0], unit[1], unit[2], shot[7],
+                shot[1], shot[2], shot[3], shot[0], unit[0], unit[1], unit[2], shot[7], energy, 0.0, 0.0, 0.0,
             ]);
         }
         self.with_state(|gpu, st| {

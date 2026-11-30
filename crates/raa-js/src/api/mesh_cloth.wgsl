@@ -15,6 +15,7 @@ struct Step {
 struct Shot {
     origin_id: vec4f,
     direction_reach: vec4f,
+    response: vec4f, // energy after falloff and material response
 }
 @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(1) var<storage, read> rest_data: array<u32>;
@@ -41,11 +42,15 @@ const RAY_DISTANCE: u32 = 7u;
 const RAY_CELL: u32 = 8u;
 const STEP_NO: u32 = 9u;
 const DIRTY: u32 = 10u;
+const STRAIN: u32 = 11u;
+const WAKE: u32 = 12u;
+const SLEEP_WIND_X: u32 = 13u;
+const SLEEP_WIND_Z: u32 = 14u;
 
 fn nx() -> u32 { return rest_data[0]; }
 fn ny() -> u32 { return rest_data[1]; }
-fn cells() -> u32 { return nx() * ny(); }
-fn vertices() -> u32 { return cells() * 4u; }
+fn cells() -> u32 { return nx() * ny() * 2u; }
+fn vertices() -> u32 { return cells() * 3u; }
 fn seams() -> u32 { return rest_data[2]; }
 fn inactive(cell: u32) -> bool { return atomicLoad(&control[HEADER + cell]) != 0u; }
 fn broken(seam: u32) -> bool {
@@ -55,8 +60,7 @@ fn fibers_offset() -> u32 { return HEADER + cells() + seams() * 2u; }
 fn candidates_offset() -> u32 { return fibers_offset() + FIBER_COUNT; }
 fn setting(i: u32) -> f32 { return bitcast<f32>(rest_data[8u + i]); }
 fn seam_data(s: u32, field: u32) -> u32 { return rest_data[rest_data[3] + s * 6u + field]; }
-fn vertical(row: u32, col: u32) -> u32 { return rest_data[rest_data[4] + row * nx() + col]; }
-fn horizontal(row: u32, col: u32) -> u32 { return rest_data[rest_data[5] + row * nx() + col]; }
+fn node_record(i: u32, j: u32) -> u32 { return rest_data[4] + (j * (nx() + 1u) + i) * 12u; }
 fn rest_warp(i: u32, j: u32) -> f32 { return bitcast<f32>(rest_data[rest_data[6] + j * (nx() + 1u) + i]); }
 
 fn point(vertex: u32) -> vec3f {
@@ -80,10 +84,9 @@ fn safe_normal(v: vec3f) -> vec3f {
     return normalize(v);
 }
 fn face_normal(cell: u32) -> vec3f {
-    let a = cell * 4u;
+    let a = cell * 3u;
     let p = point(a);
-    let ac = point(a + 2u) - p;
-    return cross(point(a + 1u) - p, ac) + cross(ac, point(a + 3u) - p);
+    return cross(point(a + 1u) - p, point(a + 2u) - p);
 }
 fn hash01(seed: u32) -> f32 {
     var n = (seed ^ 61u) ^ (seed >> 16u);
@@ -107,28 +110,38 @@ fn break_seam(s: u32) {
 @compute @workgroup_size(1)
 fn begin_frame() { atomicStore(&control[STEP_NO], 0u); }
 
+fn wind_at_step() -> vec2f {
+    let t = step.clock.x + f32(atomicLoad(&control[STEP_NO]) - 1u) * DT;
+    let wind = setting(0u);
+    let gust = wind * (0.62 + 0.24 * sin(t * 1.31) + 0.14 * sin(t * 2.71 + 1.2));
+    return vec2f(wind * 0.13 * sin(t * 0.83 + 0.4), gust * (0.58 + 0.24 * sin(t * 2.13 + 1.1)));
+}
 @compute @workgroup_size(1)
 fn begin_step() {
     atomicAdd(&control[STEP_NO], 1u);
-    if (atomicLoad(&control[SLEEP]) != 0u) { return; }
+    if (atomicLoad(&control[SLEEP]) != 0u) {
+        let prior = vec2f(bitcast<f32>(atomicLoad(&control[SLEEP_WIND_X])), bitcast<f32>(atomicLoad(&control[SLEEP_WIND_Z])));
+        if (distance(wind_at_step(), prior) < 0.20) { return; }
+        atomicStore(&control[SLEEP], 0u);
+        atomicStore(&control[QUIET], 0u);
+        atomicStore(&control[WAKE], 1u);
+    }
     atomicStore(&control[MOTION], 0u);
     atomicStore(&control[PEAK], 0u);
+    atomicStore(&control[STRAIN], 0u);
     atomicStore(&control[DIRTY], 1u);
 }
 @compute @workgroup_size(64)
 fn integrate(@builtin(global_invocation_id) g: vec3u) {
     let v = g.x;
-    if (v >= vertices() || atomicLoad(&control[SLEEP]) != 0u || inactive(v / 4u)) { return; }
+    if (v >= vertices() || atomicLoad(&control[SLEEP]) != 0u || inactive(v / 3u)) { return; }
     let old = particles[v];
     if (old.p.w == 0.0) { return; }
-    let t = step.clock.x + f32(atomicLoad(&control[STEP_NO]) - 1u) * DT;
-    let wind = setting(0u);
-    let gust = wind * (0.62 + 0.24 * sin(t * 1.31) + 0.14 * sin(t * 2.71 + 1.2));
-    let wind_x = wind * 0.13 * sin(t * 0.83 + 0.4);
-    let wind_z = gust * (0.58 + 0.24 * sin(t * 2.13 + 1.1));
+    let velocity = select(old.p.xyz - old.previous.xyz, vec3f(0), atomicLoad(&control[WAKE]) != 0u);
+    let wind = wind_at_step();
     particles[v].before_step = old.p;
-    particles[v].p = vec4f(old.p.xyz + (old.p.xyz - old.previous.xyz) * 0.996
-        + vec3f(wind_x * old.previous.w, -9.81, wind_z * old.previous.w) * (DT * DT), old.p.w);
+    particles[v].p = vec4f(old.p.xyz + velocity * setting(8u)
+        + vec3f(wind.x * old.previous.w, -9.81, wind.y * old.previous.w) * (DT * DT), old.p.w);
     particles[v].previous = vec4f(old.p.xyz, old.previous.w);
 }
 fn solve_constraint(c: Constraint) {
@@ -156,27 +169,24 @@ fn solve_constraint(c: Constraint) {
     particles[c.ends.y].p = vec4f(b.xyz - adjustment * b.w, b.w);
 }
 
-// Each lane owns all four corners of one cell. Seam groups pair neighboring cells
-// on alternating columns or rows, so writes are also disjoint within those passes.
+// Each lane owns a triangle, or a seam between two triangles in a disjoint matching.
 @compute @workgroup_size(64)
 fn solve_cells(@builtin(global_invocation_id) g: vec3u) {
-    let first = g.x * 6u;
+    let first = g.x * 3u;
     if (first >= arrayLength(&constraints) || atomicLoad(&control[SLEEP]) != 0u) { return; }
-    for (var i = 0u; i < 6u; i++) { solve_constraint(constraints[first + i]); }
+    for (var i = 0u; i < 3u; i++) { solve_constraint(constraints[first + i]); }
 }
 @compute @workgroup_size(64)
 fn solve_seams(@builtin(global_invocation_id) g: vec3u) {
-    let first = g.x * 4u;
+    let first = g.x * 3u;
     if (first >= arrayLength(&constraints) || atomicLoad(&control[SLEEP]) != 0u) { return; }
-    for (var i = 0u; i < 4u; i++) { solve_constraint(constraints[first + i]); }
+    for (var i = 0u; i < 3u; i++) { solve_constraint(constraints[first + i]); }
 }
 
-fn corners(i: u32, j: u32) -> array<u32, 4> {
-    var v = array<u32, 4>(NONE, NONE, NONE, NONE);
-    if (i > 0u && j > 0u) { v[0] = ((j - 1u) * nx() + i - 1u) * 4u + 2u; }
-    if (i < nx() && j > 0u) { v[1] = ((j - 1u) * nx() + i) * 4u + 3u; }
-    if (i > 0u && j < ny()) { v[2] = (j * nx() + i - 1u) * 4u + 1u; }
-    if (i < nx() && j < ny()) { v[3] = (j * nx() + i) * 4u; }
+fn corners(i: u32, j: u32) -> array<u32, 6> {
+    let record=node_record(i,j);
+    var v: array<u32,6>;
+    for (var k=0u;k<6u;k++) { v[k]=rest_data[record+k]; }
     return v;
 }
 @compute @workgroup_size(64)
@@ -190,16 +200,22 @@ fn support(@builtin(global_invocation_id) g: vec3u) {
         var average = vec3f(0);
         var count = 0u;
         var live = 0u;
-        for (var k = 0u; k < 4u; k++) {
-            if (v[k] == NONE || inactive(v[k] / 4u)) { continue; }
+        for (var k = 0u; k < 6u; k++) {
+            if (v[k] == NONE || inactive(v[k] / 3u)) { continue; }
             average += particles[v[k]].p.xyz;
             count++;
             live |= 1u << k;
         }
         if (count == 0u) { has_prior = false; continue; }
         average /= f32(count);
+        let welds=joined(i,j,v);
+        var split=false;
+        for (var k=0u;k<6u;k++) {
+            if ((live&(1u<<k))!=0u && welds[k]!=live) { split=true; }
+        }
+        if (split) { has_prior=false; continue; }
         var spread = 0.0;
-        for (var k = 0u; k < 4u; k++) {
+        for (var k = 0u; k < 6u; k++) {
             if ((live & (1u << k)) == 0u) { continue; }
             let d = particles[v[k]].p.xyz - average;
             spread = max(spread, dot(d, d));
@@ -212,7 +228,7 @@ fn support(@builtin(global_invocation_id) g: vec3u) {
         if (d2 > (rest + 1e-5) * (rest + 1e-5)) {
             d *= rest * inverseSqrt(d2);
             let correction = prior + d - average;
-            for (var k = 0u; k < 4u; k++) {
+            for (var k = 0u; k < 6u; k++) {
                 if ((live & (1u << k)) == 0u) { continue; }
                 let p = particles[v[k]];
                 particles[v[k]].p = vec4f(p.p.xyz + correction, p.p.w);
@@ -226,7 +242,7 @@ fn support(@builtin(global_invocation_id) g: vec3u) {
 fn motion(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
     let v = g.x;
     var sample = vec2u(0);
-    if (v < vertices() && atomicLoad(&control[SLEEP]) == 0u && !inactive(v / 4u)) {
+    if (v < vertices() && atomicLoad(&control[SLEEP]) == 0u && !inactive(v / 3u)) {
         var p = particles[v];
         if (p.p.w != 0.0) {
             let floor = setting(3u);
@@ -256,34 +272,66 @@ fn motion(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_ind
         atomicMax(&control[PEAK], motion_reduce[0].y);
     }
 }
+// Post-projection residual of structural edges and unbroken welds, in cell-width units.
+@compute @workgroup_size(64)
+fn measure_constraints(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
+    var residual = 0.0;
+    if (atomicLoad(&control[SLEEP]) == 0u && g.x < arrayLength(&constraints)) {
+        let c = constraints[g.x];
+        if ((c.seam == NONE && !inactive(c.owner)) || (c.seam != NONE && !broken(c.seam))) {
+            let length_now = distance(particles[c.ends.x].p.xyz, particles[c.ends.y].p.xyz);
+            residual = abs(length_now - c.rest_weight.x) / max(c.rest_weight.x, setting(7u));
+        }
+    }
+    motion_reduce[lane].x = bitcast<u32>(residual);
+    workgroupBarrier();
+    for (var stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) { motion_reduce[lane].x = max(motion_reduce[lane].x, motion_reduce[lane + stride].x); }
+        workgroupBarrier();
+    }
+    if (lane == 0u) { atomicMax(&control[STRAIN], motion_reduce[0].x); }
+}
 @compute @workgroup_size(1)
 fn end_step() {
     if (atomicLoad(&control[SLEEP]) != 0u) { return; }
-    let count = (cells() - atomicLoad(&control[REMOVED])) * 4u;
-    let quiet = atomicLoad(&control[MOTION]) <= 22u * count
-        && bitcast<f32>(atomicLoad(&control[PEAK])) <= (0.22 * DT) * (0.22 * DT);
+    let count = (cells() - atomicLoad(&control[REMOVED])) * 3u;
+    let residual = bitcast<f32>(atomicLoad(&control[STRAIN]));
+    let quiet = residual <= 0.10 && atomicLoad(&control[MOTION]) <= 65u * count
+        && bitcast<f32>(atomicLoad(&control[PEAK])) <= (0.14 * DT) * (0.14 * DT);
     if (quiet) {
-        if (atomicAdd(&control[QUIET], 1u) >= 89u) { atomicStore(&control[SLEEP], 1u); }
-    } else { atomicStore(&control[QUIET], 0u); }
+        if (atomicAdd(&control[QUIET], 1u) + 1u >= u32(setting(9u))) {
+            let wind = wind_at_step();
+            atomicStore(&control[SLEEP_WIND_X], bitcast<u32>(wind.x));
+            atomicStore(&control[SLEEP_WIND_Z], bitcast<u32>(wind.y));
+            atomicStore(&control[SLEEP], 1u);
+        }
+    } else {
+        let count_before = atomicLoad(&control[QUIET]);
+        let strong = residual > 0.14 || atomicLoad(&control[MOTION]) > 180u * count
+            || bitcast<f32>(atomicLoad(&control[PEAK])) > (0.20 * DT) * (0.20 * DT);
+        atomicStore(&control[QUIET], select(count_before - min(count_before, 2u), 0u, strong));
+    }
+    atomicStore(&control[WAKE], 0u);
 }
 
-fn joined(i: u32, j: u32, v: array<u32, 4>) -> array<u32, 4> {
-    var group = array<u32, 4>(1u, 2u, 4u, 8u);
+fn joined(i: u32, j: u32, v: array<u32, 6>) -> array<u32, 6> {
+    var group = array<u32, 6>(1u, 2u, 4u, 8u, 16u, 32u);
     var live = 0u;
-    for (var k = 0u; k < 4u; k++) {
-        if (v[k] != NONE && !inactive(v[k] / 4u)) { live |= 1u << k; }
+    for (var k = 0u; k < 6u; k++) {
+        if (v[k] != NONE && !inactive(v[k] / 3u)) { live |= 1u << k; }
     }
-    if (i > 0u && i < nx()) {
-        if (j > 0u && (live & 3u) == 3u && !broken(vertical(j - 1u, i))) { group[0] |= 2u; group[1] |= 1u; }
-        if (j < ny() && (live & 12u) == 12u && !broken(vertical(j, i))) { group[2] |= 8u; group[3] |= 4u; }
+    let record=node_record(i,j)+6u;
+    for (var k=0u;k<6u;k++) {
+        let link=rest_data[record+k];
+        if (link==NONE || broken(link>>6u)) { continue; }
+        let a=(link>>3u)&7u;
+        let b=link&7u;
+        let pair=(1u<<a)|(1u<<b);
+        if ((live&pair)==pair) { group[a]|=1u<<b; group[b]|=1u<<a; }
     }
-    if (j > 0u && j < ny()) {
-        if (i > 0u && (live & 5u) == 5u && !broken(horizontal(j, i - 1u))) { group[0] |= 4u; group[2] |= 1u; }
-        if (i < nx() && (live & 10u) == 10u && !broken(horizontal(j, i))) { group[1] |= 8u; group[3] |= 2u; }
-    }
-    for (var k = 0u; k < 4u; k++) {
-        for (var n = 0u; n < 4u; n++) {
-            if ((group[n] & (1u << k)) != 0u) { group[n] |= group[k]; }
+    for (var k=0u;k<6u;k++) {
+        for (var n=0u;n<6u;n++) {
+            if ((group[n]&(1u<<k))!=0u) { group[n]|=group[k]; }
         }
     }
     return group;
@@ -295,14 +343,14 @@ fn write_positions(@builtin(global_invocation_id) g: vec3u) {
     if (j > ny() || atomicLoad(&control[DIRTY]) == 0u) { return; }
     let v = corners(i, j);
     let groups = joined(i, j, v);
-    for (var k = 0u; k < 4u; k++) {
+    for (var k = 0u; k < 6u; k++) {
         if (v[k] == NONE) { continue; }
         var p = vec3f(0);
-        if (inactive(v[k] / 4u)) {
-            let a = (v[k] / 4u) * 4u;
-            for (var m = 0u; m < 4u; m++) { p += particles[a + m].p.xyz * 0.25; }
+        if (inactive(v[k] / 3u)) {
+            let a = (v[k] / 3u) * 3u;
+            p = (particles[a].p.xyz + particles[a+1u].p.xyz + particles[a+2u].p.xyz) / 3.0;
         } else {
-            for (var m = 0u; m < 4u; m++) {
+            for (var m = 0u; m < 6u; m++) {
                 if ((groups[k] & (1u << m)) != 0u) { p += particles[v[m]].p.xyz; }
             }
             p /= f32(countOneBits(groups[k]));
@@ -317,12 +365,12 @@ fn write_normals(@builtin(global_invocation_id) g: vec3u) {
     if (j > ny() || atomicLoad(&control[DIRTY]) == 0u) { return; }
     let v = corners(i, j);
     let groups = joined(i, j, v);
-    for (var k = 0u; k < 4u; k++) {
+    for (var k = 0u; k < 6u; k++) {
         if (v[k] == NONE) { continue; }
         var n = vec3f(0);
-        if (!inactive(v[k] / 4u)) {
-            for (var m = 0u; m < 4u; m++) {
-                if ((groups[k] & (1u << m)) != 0u) { n += face_normal(v[m] / 4u); }
+        if (!inactive(v[k] / 3u)) {
+            for (var m = 0u; m < 6u; m++) {
+                if ((groups[k] & (1u << m)) != 0u) { n += face_normal(v[m] / 3u); }
             }
         }
         store_normal(v[k], safe_normal(n));
@@ -394,9 +442,8 @@ fn raycast(@builtin(global_invocation_id) g: vec3u) {
     if (cell >= cells()) { return; }
     var t = shot.direction_reach.w;
     if (!inactive(cell)) {
-        let a = cell * 4u;
+        let a = cell * 3u;
         t = ray_triangle(a, a + 1u, a + 2u, t);
-        t = ray_triangle(a, a + 2u, a + 3u, t);
     }
     let bits = bitcast<u32>(t);
     atomicStore(&control[candidates_offset() + cell], bits);
@@ -414,7 +461,7 @@ fn choose_hit(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(1)
 fn wake_hit() {
     if (atomicLoad(&control[RAY_CELL]) == NONE) { return; }
-    atomicStore(&control[SLEEP], 0u);
+    if (atomicExchange(&control[SLEEP], 0u) != 0u) { atomicStore(&control[WAKE], 1u); }
     atomicStore(&control[QUIET], 0u);
     atomicStore(&control[DIRTY], 1u);
 }
@@ -423,9 +470,18 @@ fn tear_cells(@builtin(global_invocation_id) g: vec3u) {
     let cell = g.x;
     let hit = atomicLoad(&control[RAY_CELL]);
     if (cell >= cells() || hit == NONE || inactive(cell)) { return; }
-    let d = vec2f(f32(cell % nx()) - f32(hit % nx()), f32(cell / nx()) - f32(hit / nx()));
-    let r = setting(5u);
-    if (dot(d, d) <= r * r) {
+    let quad=cell/2u;
+    let hit_quad=hit/2u;
+    let d=vec2f(f32(quad%nx())-f32(hit_quad%nx()),f32(quad/nx())-f32(hit_quad/nx()));
+    let scale=clamp(sqrt(shot.response.x),0.1,3.0);
+    let rr=setting(5u)*scale;
+    if(dot(d,d)>rr*rr) {return;}
+    let t=bitcast<f32>(atomicLoad(&control[RAY_DISTANCE]));
+    let x=shot.origin_id.xyz+shot.direction_reach.xyz*t;
+    let a=cell*3u;
+    let center=(point(a)+point(a+1u)+point(a+2u))/3.0;
+    let r=setting(6u)*scale*(0.79+0.25*hash01(cell*53u+hit*17u));
+    if (cell==hit || distance(center,x)<=r) {
         atomicStore(&control[HEADER + cell], 1u);
         atomicAdd(&control[REMOVED], 1u);
     }
@@ -445,7 +501,7 @@ fn tear_seams(@builtin(global_invocation_id) g: vec3u) {
     let projected = dir - normal * dot(dir, normal);
     let down = vec3f(0, -1, 0);
     let tangent = safe_normal(select(projected, down - normal * dot(down, normal), length(projected) < 0.2));
-    let radius = setting(6u);
+    let radius = setting(6u) * clamp(sqrt(shot.response.x),0.1,3.0);
     let sweep = min(shot.direction_reach.w - t, max(0.16, radius * 5.0));
     let midpoint = (point(seam_data(s, 2u)) + point(seam_data(s, 3u))) * 0.5;
     let delta = midpoint - x;

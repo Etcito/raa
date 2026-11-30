@@ -198,14 +198,15 @@ export interface Engine {
   /** Advances GPU debris by 0–0.1 seconds before `render`; the lit vertex stream is overwritten on-device. */
   stepMeshDebris(mesh: number, dtSeconds: number): void;
 
-  /** Starts WebGPU cloth on a fixed rectangular mesh with a reserved fringe stream.
+  /** Starts WebGPU cloth with two independent triangles (six vertices) per grid quad and a reserved fringe stream.
    * Settings contain columns, rows, width, height, wind, stretch, bend, tear radius,
-   * tear threshold and fiber length. This mesh must stay on the forward path.
+   * tear threshold and fiber length, optionally followed by drag (1/s) and quiet time before sleep (s).
+   * This mesh must stay on the forward path.
    */
   startMeshCloth(id: number, settings: Float32Array): void;
 
-  /** Advances the resident solver. Rays are flat records [id, ox, oy, oz, dx, dy, dz, reach]. */
-  stepMeshCloth(id: number, elapsedSeconds: number, shots: Float32Array): void;
+  /** Advances the resident solver. Rays are flat records [id, ox, oy, oz, dx, dy, dz, reach], with optional material-adjusted energy at stride 9. */
+  stepMeshCloth(id: number, elapsedSeconds: number, shots: Float32Array, stride?: 8 | 9): void;
 
   /** Completed ray records, in submission order, [id, hit, x, y, z, nx, ny, nz, cut seams,
    * removed cells, sleep flag, fiber count]. No mesh data is copied back.

@@ -5,6 +5,9 @@
 
 pub mod convert;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod cloth_topology;
+
 // Whole-object billboard level and direction selection (host and wasm32).
 pub mod billboard_selection;
 
