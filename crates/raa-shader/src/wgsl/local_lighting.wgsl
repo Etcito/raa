@@ -93,11 +93,9 @@ fn raa_local_map_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
 
 const RAA_SCREEN_SPACE_SHADOW_TAG: f32 = -0.25;
 
-fn raa_screen_shadow_project(p: vec3<f32>) -> vec3<f32> {
-    let c = raa_frame.proj * vec4<f32>(p, 1.0);
-    if c.w <= 1e-5 { return vec3<f32>(-1.0); }
-    let ndc = c.xyz / c.w + vec3<f32>(raa_frame.camera_jitter.xy, 0.0);
-    return ndc * vec3<f32>(0.5, -0.5, 1.0) + vec3<f32>(0.5, 0.5, 0.0);
+fn raa_screen_shadow_uv(clip: vec4<f32>) -> vec2<f32> {
+    let ndc = clip.xy / clip.w + raa_frame.camera_jitter.xy;
+    return ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
 }
 
 fn raa_screen_shadow_view_depth(uv: vec2<f32>, depth: f32) -> f32 {
@@ -117,32 +115,69 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let ray_start = receiver + normal * (2.0 * bias);
     let ray = emitter - ray_start;
     let ray_length = length(ray);
-    let reach = min(min(ray_length - 2.0 * bias, light.position_range.w), 8.0);
+    var reach = min(min(ray_length - 2.0 * bias, light.position_range.w), 8.0);
     if ray_length <= 4.0 * bias || reach <= bias { return 1.0; }
     let delta = ray / ray_length;
-    let origin_uv = raa_screen_shadow_project(ray_start).xy;
+    let near_depth = raa_frame.clip.x * 1.001;
+    if -ray_start.z <= near_depth { return 1.0; }
+    if delta.z > 0.0 {
+        reach = min(reach, (-ray_start.z - near_depth) / delta.z);
+    }
+    if reach <= bias { return 1.0; }
+    let ray_end = ray_start + delta * reach;
+    let clip_start = raa_frame.proj * vec4<f32>(ray_start, 1.0);
+    let clip_end = raa_frame.proj * vec4<f32>(ray_end, 1.0);
+    let uv_start = raa_screen_shadow_uv(clip_start);
+    let uv_end = raa_screen_shadow_uv(clip_end);
+    let uv_delta = uv_end - uv_start;
+    let pixel_span = length(uv_delta * size);
+    if pixel_span < 2.0 { return 1.0; }
+
+    // Stop at the first viewport border so an out-of-frame emitter cannot consume the march
+    // budget. The depth at a screen fraction is perspective-correct, including the segment ends.
+    let border = select(vec2<f32>(0.0), vec2<f32>(1.0), uv_delta > vec2<f32>(0.0));
+    let safe_delta = select(vec2<f32>(1.0), uv_delta, abs(uv_delta) > vec2<f32>(1e-6));
+    let exit = select(vec2<f32>(1.0), (border - uv_start) / safe_delta, abs(uv_delta) > vec2<f32>(1e-6));
+    let end = clamp(min(exit.x, exit.y), 0.0, 1.0);
+    let first = 1.5 / pixel_span;
+    if end <= first { return 1.0; }
+    let steps = u32(clamp(ceil((end - first) * pixel_span * 0.5), 1.0, 48.0));
+    let inv_w = vec2<f32>(1.0 / clip_start.w, 1.0 / clip_end.w);
+    let view_z_over_w = -vec2<f32>(ray_start.z, ray_end.z) * inv_w;
     var occlusion = 0.0;
-    for (var i = 0u; i < 20u; i += 1u) {
-        let t = (f32(i) + 1.0) / 20.0;
-        let s = mix(bias, reach, t * (0.25 + 0.75 * t));
-        let sample_pos = ray_start + delta * s;
-        let q = raa_screen_shadow_project(sample_pos);
-        let edge = min(min(q.x, q.y), min(1.0 - q.x, 1.0 - q.y));
-        if edge <= 0.0 || q.z <= 0.0 || q.z >= 1.0 { break; }
-        if length((q.xy - origin_uv) * size) < 1.5 { continue; }
-        let xy = vec2<i32>(q.xy * size);
-        // Shared lighting slot 8 keeps the sun mask in RGB and carries encoded opaque depth
-        // in the magnitude of A. Native contact and sky alpha are below 4.
+    for (var i = 0u; i < steps; i += 1u) {
+        let t0 = mix(first, end, f32(i) / f32(steps));
+        let t1 = mix(first, end, f32(i + 1u) / f32(steps));
+        let t = (t0 + t1) * 0.5;
+        let uv = uv_start + uv_delta * t;
+        let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+        if edge <= 0.0 { continue; }
+        let xy = vec2<i32>(uv * size);
+        // The magnitude of A in lighting slot 8 encodes opaque depth. The sun mask
+        // retains RGB and its A > 1.5 flag.
         let packed = abs(textureLoad(raa_contact_tex, xy, 0).a);
         if packed < 4.0 { continue; }
         let depth = 1.0 - exp2(4.0 - packed);
         let texel_uv = (vec2<f32>(xy) + vec2<f32>(0.5)) / size;
-        let gap = -sample_pos.z - raa_screen_shadow_view_depth(texel_uv, depth);
-        let thickness = clamp(0.055 + 4.0 * bias + 0.025 * s, 0.065, 0.28);
-        let hit = smoothstep(bias, 3.0 * bias, gap)
-            * (1.0 - smoothstep(thickness * 0.5, thickness, gap));
+        let surface_depth = raa_screen_shadow_view_depth(texel_uv, depth);
+        let ray_z0 = mix(view_z_over_w.x, view_z_over_w.y, t0) / mix(inv_w.x, inv_w.y, t0);
+        let ray_z1 = mix(view_z_over_w.x, view_z_over_w.y, t1) / mix(inv_w.x, inv_w.y, t1);
+        let gap_min = min(ray_z0, ray_z1) - surface_depth;
+        let gap_max = max(ray_z0, ray_z1) - surface_depth;
+        // Evaluate the ray interval against a finite depth slab at this pixel. A crossing
+        // between samples now contributes, while an interval wholly behind a foreground
+        // silhouette still misses. At a crossing, estimate where the bias slab is reached.
+        let thickness = clamp(0.055 + 4.0 * bias, 0.065, 0.20);
+        let hit = smoothstep(bias, 3.0 * bias, gap_max)
+            * (1.0 - smoothstep(thickness * 0.5, thickness, gap_min));
+        if hit <= 0.0 { continue; }
+        let across = gap_max - gap_min;
+        let within = select(0.5, clamp((3.0 * bias - (ray_z0 - surface_depth))
+            / select(1.0, ray_z1 - ray_z0, across > 1e-6), 0.0, 1.0), across > 1e-6);
+        let closest = mix(t0, t1, within);
+        let distance_on_ray = reach * closest * inv_w.y / mix(inv_w.x, inv_w.y, closest);
         let edge_fade = smoothstep(0.0, 0.04, edge);
-        let ray_fade = 1.0 - smoothstep(6.0, 8.0, s);
+        let ray_fade = 1.0 - smoothstep(6.0, 8.0, distance_on_ray);
         occlusion = max(occlusion, hit * edge_fade * ray_fade);
         if occlusion >= 0.995 { break; }
     }
