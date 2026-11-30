@@ -24,7 +24,7 @@ struct EmitterGpu {
     header: vec4<u32>,
     // slot base, max particles, 0, 0
     alloc: vec4<u32>,
-    reserved: vec4<u32>,
+    body: vec4<f32>,
     colors: array<vec4<f32>, 8>,
 }
 
@@ -33,6 +33,8 @@ struct StepGpu {
     sim_time: f32,
     step_index: u32,
     emitter_count: u32,
+    wake_center_radius: vec4<f32>,
+    wake_velocity: vec4<f32>,
 }
 
 @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
@@ -275,6 +277,13 @@ fn cs_sim(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var vel = p.vel_life.xyz;
     vel = vel + vec3<f32>(0.0, -gravity, 0.0) * dt + kind_force(p.kind, gravity, ph, &p) * dt;
+    let response = em.body.y;
+    let radius = sim_step.wake_center_radius.w;
+    if response > 0.0 && radius > 0.0 {
+        let local = (p.pos_age.xyz - sim_step.wake_center_radius.xyz) / radius;
+        let falloff = max(0.0, 1.0 - dot(local, local));
+        vel += sim_step.wake_velocity.xyz * (response * falloff * falloff * dt);
+    }
     vel = vel * exp(-drag * dt);
     var pos = p.pos_age.xyz + (vel + kind_drift(p.kind, p.pos_age.xyz, ph)) * dt;
 

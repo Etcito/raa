@@ -147,6 +147,29 @@ impl ParticleHandle {
             .burst(id, count)
     }
 
+    /// Publishes one spatially bounded world-space wake for the next simulation step.
+    /// Radius zero disables it. Updating these values does not dirty the emitter table.
+    pub fn set_wake(
+        &self,
+        center: [f32; 3],
+        radius: f32,
+        velocity: [f32; 3],
+    ) -> Result<(), RaaError> {
+        if !radius.is_finite()
+            || radius < 0.0
+            || !center.iter().chain(&velocity).all(|v| v.is_finite())
+        {
+            return Err(refusal(
+                "particles.invalid",
+                "Wake coordinates and velocity must be finite and radius must be nonnegative.",
+            ));
+        }
+        let mut table = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+        table.wake_center_radius = [center[0], center[1], center[2], radius];
+        table.wake_velocity = [velocity[0], velocity[1], velocity[2], 0.0];
+        Ok(())
+    }
+
     /// Particle slots in use: the sum over emitters of
     /// `min(max_particles, particles spawned so far)`, without a GPU readback. Returns 0
     /// on a re-entrant call.
@@ -170,6 +193,17 @@ mod tests {
         let mut d = EmitterDesc::for_kind(ParticleKind::Splash);
         d.spread_rad = -0.5;
         d
+    }
+
+    #[test]
+    fn invalid_wakes_preserve_the_previous_field() {
+        let h = handle();
+        h.set_wake([1., 2., 3.], 1.5, [4., 0., 0.]).unwrap();
+        assert!(h.set_wake([1., 2., 3.], -1., [0.; 3]).is_err());
+        assert!(h.set_wake([1., 2., 3.], 1., [f32::NAN; 3]).is_err());
+        let table = h.state.borrow();
+        assert_eq!(table.wake_center_radius, [1., 2., 3., 1.5]);
+        assert_eq!(table.wake_velocity, [4., 0., 0., 0.]);
     }
 
     #[test]

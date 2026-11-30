@@ -452,12 +452,11 @@ impl FeaturePass for SimPass {
         self.step_records.clear();
         for i in 0..steps {
             let sim_time = base + (i + 1) as f64 * f64::from(STEP_S);
-            self.step_records.push(StepGpu::new(
-                STEP_S,
-                sim_time as f32,
-                i as u32,
-                emitter_count,
-            ));
+            self.step_records.push(StepGpu {
+                wake_center_radius: table.wake_center_radius,
+                wake_velocity: table.wake_velocity,
+                ..StepGpu::new(STEP_S, sim_time as f32, i as u32, emitter_count)
+            });
         }
         write_step_table(&self.step_records, self.step_stride, &mut self.step_bytes);
         queue.write_buffer(&self.step_uniforms, 0, &self.step_bytes);

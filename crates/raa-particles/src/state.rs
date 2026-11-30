@@ -81,6 +81,8 @@ pub(crate) struct EmitterEntry {
 /// The emitter table: ids, slot ranges, the GPU table bytes, the spawn commands and the
 /// simulation clock.
 pub(crate) struct EmitterTable {
+    pub(crate) wake_center_radius: [f32; 4],
+    pub(crate) wake_velocity: [f32; 4],
     /// Index = emitter id; `None` is a free (reusable) id.
     entries: Vec<Option<EmitterEntry>>,
     /// GPU records, index = emitter id (a free id holds a zeroed record).
@@ -106,6 +108,8 @@ pub(crate) struct EmitterTable {
 impl Default for EmitterTable {
     fn default() -> Self {
         EmitterTable {
+            wake_center_radius: [0.; 4],
+            wake_velocity: [0.; 4],
             entries: Vec::new(),
             records: Vec::new(),
             ranges: Vec::new(),

@@ -61,6 +61,8 @@ export interface EmitterDesc {
   size?: number | [number, number];
   /** Downward acceleration in m/s²; a negative value floats the particles upwards. */
   gravity?: number;
+  /** Response (/s) to a local motion wake, zero by default. */
+  wakeResponse?: number;
   /** Velocity damping per second, >= 0. */
   drag?: number;
   /** Palette of 1 to 8 sRGB colours, each component in [0, 1]. */
@@ -117,6 +119,9 @@ export interface Engine {
    *   does not exist.
    */
   setEmitter(id: number, desc: EmitterDesc): void;
+
+  /** Publish the moving field centre, radius (m) and velocity (m/s). Radius zero disables it. */
+  setParticleWake(x: number, y: number, z: number, radius: number, vx: number, vy: number, vz: number): void;
 
   /**
    * Removes emitter `id` and its particles; the id becomes free for the next

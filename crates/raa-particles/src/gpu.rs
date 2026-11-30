@@ -1,4 +1,4 @@
-//! GPU records of the particle passes: the 256 B `EmitterGpu` record, the 16 B `StepGpu`
+//! GPU records of the particle passes: the 256 B `EmitterGpu` record, the 48 B `StepGpu`
 //! uniform and the little-endian table writers.
 //!
 //! Every writer clears and resizes a `Vec<u8>` scratch (so it keeps its capacity after
@@ -18,10 +18,10 @@
 //! | 64  | `volume_half.xyz`, `ground_y` (0 without a ground plane) |
 //! | 80  | `kind` (u32), `seed`, `has_ground` (0|1), `color_count` |
 //! | 96  | `slot_base`, `max_particles`, 0, 0 |
-//! | 112 | `opacity` (splash droplet body), 0, 0, 0 |
+//! | 112 | `opacity`, wake response, 0, 0 |
 //! | 128 | 8 x `vec4` linear colours (rgb, w = 1; unused entries zero) |
 //!
-//! # `StepGpu` (16 B)
+//! # `StepGpu` (48 B)
 //!
 //! | offset | field |
 //! |---|---|
@@ -49,7 +49,7 @@ pub(crate) const TOTAL_CAPACITY_MAX: u32 = 262_144;
 /// Size of one `EmitterGpu` record in bytes.
 pub(crate) const EMITTER_GPU_SIZE: usize = 256;
 /// Size of one `StepGpu` uniform in bytes.
-pub(crate) const STEP_GPU_SIZE: usize = 16;
+pub(crate) const STEP_GPU_SIZE: usize = 48;
 /// Size of one spawn command (first serial, count) in bytes.
 pub(crate) const SPAWN_COMMAND_SIZE: usize = 8;
 
@@ -94,7 +94,7 @@ pub(crate) struct EmitterGpu {
     pub header: [u32; 4],
     /// `slot_base`, `max_particles`, 0, 0.
     pub alloc: [u32; 4],
-    /// `opacity`, 0, 0, 0.
+    /// `opacity`, wake response, 0, 0.
     pub body: [f32; 4],
     /// 8 linear colours; unused entries are zero.
     pub colors: [[f32; 4]; 8],
@@ -137,7 +137,7 @@ impl EmitterGpu {
                 desc.colors.len().min(8) as u32,
             ],
             alloc: [slot_base, desc.max_particles, 0, 0],
-            body: [desc.opacity, 0.0, 0.0, 0.0],
+            body: [desc.opacity, desc.wake_response, 0.0, 0.0],
             colors,
         }
     }
@@ -163,6 +163,8 @@ impl EmitterGpu {
 /// One fixed simulation step uniform, bound with a dynamic offset.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub(crate) struct StepGpu {
+    pub wake_center_radius: [f32; 4],
+    pub wake_velocity: [f32; 4],
     /// Step duration in seconds.
     pub dt: f32,
     /// Simulation time at the end of the step, in seconds.
@@ -181,16 +183,19 @@ impl StepGpu {
             sim_time,
             step_index,
             emitter_count,
+            ..Self::default()
         }
     }
 
-    /// The 16 little-endian bytes of the uniform.
+    /// The 48 little-endian bytes of the uniform.
     pub(crate) fn to_le_bytes(self) -> [u8; STEP_GPU_SIZE] {
         let mut out = [0u8; STEP_GPU_SIZE];
         out[0..4].copy_from_slice(&self.dt.to_le_bytes());
         out[4..8].copy_from_slice(&self.sim_time.to_le_bytes());
         out[8..12].copy_from_slice(&self.step_index.to_le_bytes());
         out[12..16].copy_from_slice(&self.emitter_count.to_le_bytes());
+        write_f32x4(&mut out[16..32], self.wake_center_radius);
+        write_f32x4(&mut out[32..48], self.wake_velocity);
         out
     }
 }
@@ -215,7 +220,7 @@ pub(crate) fn write_emitter_table(records: &[EmitterGpu], out: &mut Vec<u8>) {
 }
 
 /// Writes the step uniforms of one frame into `out` at `stride` byte slots, zero-padding
-/// each slot after its 16 bytes. At most [`MAX_STEPS_PER_FRAME`] steps are written.
+/// each slot after its 48 bytes. At most [`MAX_STEPS_PER_FRAME`] steps are written.
 pub(crate) fn write_step_table(steps: &[StepGpu], stride: u64, out: &mut Vec<u8>) {
     let stride = stride.max(STEP_GPU_SIZE as u64) as usize;
     let n = steps.len().min(MAX_STEPS_PER_FRAME);
@@ -297,6 +302,7 @@ mod tests {
         d.direction = [0.0, 2.0, 0.0];
         d.emissive = 2.5;
         d.opacity = 0.75;
+        d.wake_response = 6.0;
         d.colors = vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];
         d.ground_y = Some(-1.5);
         d.seed = 7;
@@ -326,7 +332,7 @@ mod tests {
         assert_eq!(u32_at(&b, EMITTER_OFF_ALLOC + 4), d.max_particles);
         assert_eq!(u32_at(&b, EMITTER_OFF_ALLOC + 8), 0);
         assert_eq!(f32_at(&b, EMITTER_OFF_BODY), 0.75);
-        assert_eq!(f32_at(&b, EMITTER_OFF_BODY + 4), 0.0);
+        assert_eq!(f32_at(&b, EMITTER_OFF_BODY + 4), 6.0);
         assert_eq!(f32_at(&b, EMITTER_OFF_COLORS), 0.1);
         assert_eq!(f32_at(&b, EMITTER_OFF_COLORS + 4), 0.2);
         assert_eq!(f32_at(&b, EMITTER_OFF_COLORS + 12), 1.0);
@@ -336,20 +342,26 @@ mod tests {
     }
 
     #[test]
-    fn step_gpu_is_16_bytes_and_stride_rounds_up() {
-        let step = StepGpu::new(STEP_S, 1.5, 3, 2);
+    fn step_gpu_is_48_bytes_and_stride_rounds_up() {
+        let step = StepGpu {
+            wake_center_radius: [1., 2., 3., 4.],
+            wake_velocity: [5., 6., 7., 0.],
+            ..StepGpu::new(STEP_S, 1.5, 3, 2)
+        };
         let b = step.to_le_bytes();
-        assert_eq!(b.len(), 16);
-        assert_eq!(STEP_GPU_SIZE, 16);
+        assert_eq!(b.len(), 48);
+        assert_eq!(f32_at(&b, 28), 4.);
+        assert_eq!(f32_at(&b, 40), 7.);
+        assert_eq!(STEP_GPU_SIZE, 48);
         assert_eq!(f32_at(&b, 0), STEP_S);
         assert_eq!(f32_at(&b, 4), 1.5);
         assert_eq!(u32_at(&b, 8), 3);
         assert_eq!(u32_at(&b, 12), 2);
         assert_eq!(step_slot_stride(256), 256);
         assert_eq!(step_slot_stride(64), 64);
-        assert_eq!(step_slot_stride(16), 16);
-        assert_eq!(step_slot_stride(4), 16);
-        assert_eq!(step_slot_stride(0), 16);
+        assert_eq!(step_slot_stride(16), 48);
+        assert_eq!(step_slot_stride(4), 48);
+        assert_eq!(step_slot_stride(0), 48);
     }
 
     #[test]

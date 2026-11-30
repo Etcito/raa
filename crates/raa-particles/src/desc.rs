@@ -52,6 +52,8 @@ pub struct EmitterDesc {
     /// reflection, alpha 0.65) and 1 an opaque lit droplet of the palette colour (mud,
     /// paint); for smoke it is the peak alpha of a puff. Other kinds ignore it.
     pub opacity: f32,
+    /// Acceleration response (/s) to a local moving particle wake.
+    pub wake_response: f32,
     /// Half extents of the spawn volume in metres, non-negative.
     pub volume_half: [f32; 3],
     /// Bounce plane height in metres; `None` disables the ground bounce.
@@ -81,6 +83,7 @@ impl EmitterDesc {
                 colors: vec![[0.8, 0.9, 1.0]],
                 emissive: 0.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [0.0; 3],
                 ground_y: None,
                 max_particles: 2048,
@@ -100,6 +103,7 @@ impl EmitterDesc {
                 colors: vec![[0.95, 0.97, 1.0]],
                 emissive: 0.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [4.0, 2.0, 4.0],
                 ground_y: None,
                 max_particles: 8192,
@@ -126,6 +130,7 @@ impl EmitterDesc {
                 ],
                 emissive: 0.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [0.0; 3],
                 ground_y: None,
                 max_particles: 4096,
@@ -145,6 +150,7 @@ impl EmitterDesc {
                 colors: vec![[1.0, 0.85, 0.3], [1.0, 1.0, 1.0]],
                 emissive: 8.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [0.5, 0.5, 0.5],
                 ground_y: None,
                 max_particles: 1024,
@@ -164,6 +170,7 @@ impl EmitterDesc {
                 colors: vec![[0.62, 0.62, 0.64]],
                 emissive: 0.0,
                 opacity: 0.35,
+                wake_response: 0.0,
                 volume_half: [0.0; 3],
                 ground_y: None,
                 max_particles: 2048,
@@ -188,6 +195,7 @@ impl EmitterDesc {
                 ],
                 emissive: 6.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [0.0; 3],
                 ground_y: None,
                 max_particles: 4096,
@@ -207,6 +215,7 @@ impl EmitterDesc {
                 colors: vec![[1.0, 0.95, 0.75], [1.0, 0.55, 0.12], [0.8, 0.15, 0.03]],
                 emissive: 10.0,
                 opacity: 0.0,
+                wake_response: 0.0,
                 volume_half: [0.0; 3],
                 ground_y: None,
                 max_particles: 1024,
@@ -288,6 +297,10 @@ impl EmitterDesc {
                 "emissive must be >= 0 (got {})",
                 self.emissive
             )));
+        }
+        finite("wakeResponse", self.wake_response)?;
+        if self.wake_response < 0.0 {
+            return Err(invalid("wakeResponse must be >= 0".into()));
         }
         finite("opacity", self.opacity)?;
         if !(0.0..=1.0).contains(&self.opacity) {

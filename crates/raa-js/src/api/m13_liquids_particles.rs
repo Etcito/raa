@@ -198,6 +198,7 @@ fn emitter_desc(v: &JsValue) -> Result<EmitterDesc, RaaError> {
         d.colors = colors;
     }
     read_f32(v, "emissive", &mut d.emissive)?;
+    read_f32(v, "wakeResponse", &mut d.wake_response)?;
     read_f32(v, "opacity", &mut d.opacity)?;
     read_array(v, "volume", &mut d.volume_half)?;
     if let Some(g) = get(v, "groundY")? {
@@ -260,6 +261,25 @@ impl Engine {
             st.features
                 .require_mut::<ParticleHandle>("particles")?
                 .set(id, d)
+        })
+    }
+
+    /// Sets the world-space motion field for responsive live particles.
+    #[wasm_bindgen(js_name = setParticleWake)]
+    pub fn set_particle_wake(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+    ) -> Result<(), JsValue> {
+        self.with_state(|_, st| {
+            st.features
+                .require_mut::<ParticleHandle>("particles")?
+                .set_wake([x, y, z], radius, [vx, vy, vz])
         })
     }
 

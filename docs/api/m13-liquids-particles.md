@@ -12,7 +12,7 @@ stays valid. Failures throw a `RaaError` with a `code`.
 - `EmitterDesc`: the emitter description, below.
 - `LiquidImpact`: `{ x, z, time, strength }`.
 - `addEmitter(desc)`, `setEmitter(id, desc)`, `removeEmitter(id)`, `burst(id, count)`,
-  `setLiquidImpacts(instance, impacts)`: methods of `Engine`.
+  `setParticleWake(x, y, z, radius, vx, vy, vz)`, and `setLiquidImpacts(instance, impacts)` are methods of `Engine`.
 
 No new material method: `addSurfaceMaterial` now accepts the three liquid built-ins below and
 `materialFunctions()` lists them with `builtin: true`.
@@ -44,6 +44,7 @@ allowed.
 | `size` | particle size in metres: one number or `[min, max]`, `0 < min <= max` |
 | `gravity` | downward acceleration in m/s²; negative values float upwards |
 | `drag` | velocity damping per second, >= 0 |
+| `wakeResponse` | response to the moving local field in 1/s, default 0 for every kind |
 | `colors` | 1 to 8 sRGB colours, each component in [0, 1]; converted to linear on use |
 | `emissive` | emissive strength added to the palette colour, >= 0 |
 | `opacity` | body opacity in [0, 1]: splash 0 is a clear water droplet and 1 an opaque lit droplet of the palette colour (mud); smoke is the peak alpha of a puff; other kinds ignore it |
@@ -51,6 +52,8 @@ allowed.
 | `groundY` | ground plane height in metres; omitted disables the bounce (restitution 0.3) |
 | `maxParticles` | hard cap on live particles of this emitter, integer 1..65536 |
 | `seed` | seed of the deterministic spawn sequence, a non-negative integer |
+
+A game can supply one moving field per engine through `setParticleWake`. Its centre and radius use world metres and its velocity uses world metres per second. Inside the sphere, live particles gain acceleration proportional to `velocity * wakeResponse * (1 - distance²/radius²)²`. Set radius to zero to clear the field. A particle retains the velocity it acquired after leaving the field, subject to its usual drag.
 
 ### Per-kind defaults
 
