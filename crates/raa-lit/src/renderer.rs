@@ -932,6 +932,25 @@ impl LitRenderer {
         Ok(())
     }
 
+    /// Streams new positions and normals into the existing vertex buffer of mesh `id`
+    /// (fixed vertex count) and returns the new bounds, without recreating buffers,
+    /// sub-mesh ids, materials, instance groups or pipelines. The retained CPU source and
+    /// the bounds used by culling/`meshInfo` are refreshed in place, so the scene picks the
+    /// new bounds up at the next prepare. Refusals: `render.unknown_mesh`,
+    /// `render.invalid_mesh` (mismatched count, non-finite value, zero normal).
+    pub fn update_surface(
+        &mut self,
+        gpu: &GpuContext,
+        id: LitMeshId,
+        positions: &[f32],
+        normals: &[f32],
+    ) -> Result<Aabb, RaaError> {
+        self.shared
+            .borrow_mut()
+            .meshes
+            .update_surface(gpu.queue(), id, positions, normals)
+    }
+
     /// Frees mesh `id` and its sub-mesh ids (reused lowest first), with every detail chain
     /// that names one of them ([`LodRegistry::forget`]). Unknown ids are ignored.
     pub fn remove(&mut self, id: LitMeshId) {

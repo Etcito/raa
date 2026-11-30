@@ -154,6 +154,26 @@ export interface Engine {
   updateMesh(id: number, desc: MeshDesc): void;
 
   /**
+   * Streams new object-space positions and normals into mesh `id` without changing its
+   * vertex count, index topology, sub-meshes, materials or instance handles. `positions`
+   * and `normals` hold exactly `3 * meshInfo(id).vertices` floats. The GPU vertex buffer
+   * is rewritten in place (no new buffer, bind group or pipeline), the uv/tangent/colour
+   * attributes are kept, normals are normalised like {@link Engine.addMesh}, and the bounds
+   * of `meshInfo`/culling are recomputed from `positions`. The vertex buffer keeps its
+   * `meshStorage` key, so derived data keyed on it (mesh-tracer BVH, LOD chains, virtual
+   * geometry clusters) is not rebuilt; do not trace, LOD or virtualize a streamed mesh.
+   * Call once per frame before `render`. Skinned meshes are refused (streaming changes rest
+   * geometry).
+   * @throws RaaError `api.unknown_handle`, `render.invalid_mesh` (`mesh.surface_length`,
+   *   `mesh.not_finite`, `mesh.invalid_normal`), `api.invalid_argument` (skinned mesh).
+   */
+  setMeshSurface(
+    id: number,
+    positions: Float32Array,
+    normals: Float32Array,
+  ): void;
+
+  /**
    * Vertex and triangle counts, sub-meshes and bounds of mesh `id`.
    * @throws RaaError `api.unknown_handle`.
    */

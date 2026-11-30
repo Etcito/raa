@@ -209,6 +209,36 @@ impl MeshSources {
         self.entries.remove(&handle);
     }
 
+    /// Rewrites the positions and unit normals of the retained source of `handle` in place
+    /// (same vertex count), so a later cluster bake or mesh-trace snapshot reads the
+    /// streamed geometry. No allocation once the arrays exist.
+    pub(crate) fn update_surface(&mut self, handle: u32, positions: &[f32], normals: &[f32]) {
+        let Some(source) = self.entries.get_mut(&handle) else {
+            return;
+        };
+        let count = source
+            .mesh
+            .positions
+            .len()
+            .min(positions.len() / 3)
+            .min(normals.len() / 3);
+        for i in 0..count {
+            let p = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+            let n = [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]];
+            let len = (f64::from(n[0]).powi(2) + f64::from(n[1]).powi(2) + f64::from(n[2]).powi(2))
+                .sqrt();
+            source.mesh.positions[i] = p;
+            if len > 0.0 {
+                let inv = 1.0 / len;
+                source.mesh.normals[i] = [
+                    (f64::from(n[0]) * inv) as f32,
+                    (f64::from(n[1]) * inv) as f32,
+                    (f64::from(n[2]) * inv) as f32,
+                ];
+            }
+        }
+    }
+
     /// The retained source of `handle`; an absent entry means no retained geometry.
     pub(crate) fn get(&self, handle: u32) -> Option<&MeshSource> {
         self.entries.get(&handle)
@@ -855,6 +885,25 @@ impl EngineState {
     pub(crate) fn forget_mesh_source(&mut self, handle: u32) {
         if let Some(sources) = self.features.get_mut::<MeshSources>() {
             sources.forget(handle);
+        }
+        if let Some(store) = self.features.get::<Rc<RefCell<ClusterStore>>>() {
+            store.borrow_mut().clear(handle);
+        }
+    }
+
+    /// Refreshes the retained m29 bake source of `handle` after a streamed surface update
+    /// and drops any cluster store entry built from the previous positions. The streaming
+    /// contract does not rebuild virtual-geometry clusters (they are derived from positions
+    /// and topology), so a streamed mesh must not be virtualized; dropping the entry keeps
+    /// a stale cluster set from drawing.
+    pub(crate) fn update_mesh_surface_source(
+        &mut self,
+        handle: u32,
+        positions: &[f32],
+        normals: &[f32],
+    ) {
+        if let Some(sources) = self.features.get_mut::<MeshSources>() {
+            sources.update_surface(handle, positions, normals);
         }
         if let Some(store) = self.features.get::<Rc<RefCell<ClusterStore>>>() {
             store.borrow_mut().clear(handle);
@@ -1696,5 +1745,27 @@ mod tests {
         sources.forget(9);
         assert!(sources.get(9).is_none());
         assert!(sources.get(8).is_none());
+    }
+
+    #[test]
+    fn mesh_source_surface_update_rewrites_positions_and_normals_in_place() {
+        let mesh = attributed(3, &[0, 1, 2], &[], false);
+        let mut sources = MeshSources::default();
+        sources.retain(4, &mesh, true);
+        let before = sources.get(4).unwrap().submeshes.clone();
+        let positions = [4.0, 5.0, 6.0, -1.0, -2.0, -3.0, 0.0, 0.0, 0.0];
+        let normals = [0.0, 0.0, 2.5, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0];
+        sources.update_surface(4, &positions, &normals);
+        let source = sources.get(4).unwrap();
+        assert_eq!(
+            source.mesh.positions,
+            [[4.0, 5.0, 6.0], [-1.0, -2.0, -3.0], [0.0; 3]]
+        );
+        assert_eq!(
+            source.mesh.normals,
+            [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]]
+        );
+        assert_eq!(source.submeshes, before);
+        assert_eq!(source.mesh.indices, mesh.base.indices);
     }
 }

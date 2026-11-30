@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use raa_core::{GpuContext, MaterialId, MeshId, RaaError};
 use raa_geom::MeshData;
-use raa_math::Aabb;
+use raa_math::{Aabb, Vec3};
 use raa_mesh::{AttributedMesh, SubMesh};
 
 /// Vertex buffer slot of S10 stream 0 (position, normal), as in the v0 renderer.
@@ -195,10 +195,15 @@ pub(crate) struct GpuLitMesh {
     key: u64,
     info: LitMeshInfo,
     pending_edges: Option<PendingEdges>,
-    /// Immutable CPU source kept beside the GPU buffers for foliage baking (`m7-source`);
-    /// the lazy triangle wireframe is expanded from it too (no second copy).
+    /// Retained CPU source kept beside the GPU buffers for foliage baking (`m7-source`);
+    /// the lazy triangle wireframe is expanded from it too (no second copy). Every upload
+    /// and update replaces it; [`MeshStore::update_surface`] refreshes its positions and
+    /// normals in place for a fixed vertex count.
     pub(crate) source: AttributedMesh,
     pub(crate) edges: Option<wgpu::Buffer>,
+    /// Reused packing scratch of a streaming surface update (S1 stream 0 bytes). Keeping
+    /// it here means a per-frame update does not allocate once the mesh has been streamed.
+    surface_bytes: Vec<u8>,
 }
 
 /// Wireframe data is expanded only when the editor pass first needs it.
@@ -307,6 +312,53 @@ impl MeshStore {
         Ok(())
     }
 
+    /// Streams new object-space positions and normals into the existing S1 stream-0 buffer
+    /// of `id` (24 B/vertex, interleaved) and returns their new position bounds. The vertex
+    /// count must match the uploaded mesh: the index buffer, S10 stream 1 (uv, tangent,
+    /// colour), sub-mesh records, materials, sub-mesh ids and the `key` stay untouched, so
+    /// instances and pipelines keep drawing the same geometry. The retained CPU `source`
+    /// and the bounds seen by culling/`meshInfo` are refreshed in place.
+    ///
+    /// This is the fixed-topology fast path: no buffer, bind group or pipeline is created
+    /// and the per-update allocation is only the retained `surface_bytes` scratch (grown
+    /// once). Refusals leave the mesh unchanged: `render.unknown_mesh` for an unknown id,
+    /// `render.invalid_mesh` (message `mesh.*`) for a mismatched vertex count, a non-finite
+    /// position/normal or a zero-length normal.
+    pub(crate) fn update_surface(
+        &mut self,
+        queue: &wgpu::Queue,
+        id: LitMeshId,
+        positions: &[f32],
+        normals: &[f32],
+    ) -> Result<Aabb, RaaError> {
+        let Some(gpu_mesh) = self.meshes.get_mut(id.0 as usize).and_then(Option::as_mut) else {
+            return Err(unknown_lit(id));
+        };
+        let vertex_count = gpu_mesh.info.vertices;
+        let bounds = write_surface(
+            vertex_count,
+            positions,
+            normals,
+            &mut gpu_mesh.surface_bytes,
+        )?;
+        queue.write_buffer(&gpu_mesh.stream0, 0, &gpu_mesh.surface_bytes);
+        for i in 0..vertex_count as usize {
+            let p = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+            let n = [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]];
+            let len = (f64::from(n[0]).powi(2) + f64::from(n[1]).powi(2) + f64::from(n[2]).powi(2))
+                .sqrt();
+            let inv = 1.0 / len;
+            gpu_mesh.source.base.positions[i] = p;
+            gpu_mesh.source.base.normals[i] = [
+                (f64::from(n[0]) * inv) as f32,
+                (f64::from(n[1]) * inv) as f32,
+                (f64::from(n[2]) * inv) as f32,
+            ];
+        }
+        gpu_mesh.info.bounds = bounds;
+        Ok(bounds)
+    }
+
     /// Drops the buffers of `id` and frees it with all its sub-mesh ids. Unknown ids are
     /// ignored.
     pub(crate) fn remove(&mut self, id: LitMeshId) {
@@ -337,7 +389,8 @@ impl MeshStore {
     }
 
     /// The retained CPU source of sub-mesh `mesh` with its `(first_index, index_count)`.
-    /// `None` once the mesh is removed; the source is replaced by every upload and update.
+    /// `None` once the mesh is removed; uploads and updates replace the source and
+    /// [`MeshStore::update_surface`] rewrites its positions/normals in place.
     pub(crate) fn source(&self, mesh: MeshId) -> Option<(&AttributedMesh, u32, u32)> {
         let record = self.table.record(mesh)?;
         let gpu = self.lit_mesh(record.lit)?;
@@ -401,6 +454,72 @@ impl MeshStore {
     }
 }
 
+/// Validates a fixed-topology surface update and writes the S1 stream-0 bytes (position
+/// then unit normal, 24 B per vertex) into `out`, returning the position bounds. CPU-only
+/// so it is unit-tested without a GPU; [`MeshStore::update_surface`] commits `out` to the
+/// existing GPU buffer only after this succeeds.
+fn write_surface(
+    vertex_count: u32,
+    positions: &[f32],
+    normals: &[f32],
+    out: &mut Vec<u8>,
+) -> Result<Aabb, RaaError> {
+    let count = vertex_count as usize;
+    let expected = count * 3;
+    if positions.len() != expected || normals.len() != expected {
+        return Err(invalid_surface(format!(
+            "mesh.surface_length: positions has {} floats and normals {}; mesh {} has {} vertices and keeps its topology, so both need {}",
+            positions.len(),
+            normals.len(),
+            vertex_count,
+            count,
+            expected
+        )));
+    }
+    out.clear();
+    out.reserve(count * 24);
+    let mut bounds = Aabb::EMPTY;
+    for i in 0..count {
+        let p = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+        if !p.iter().all(|v| v.is_finite()) {
+            return Err(invalid_surface(format!(
+                "mesh.not_finite: positions[{i}] is not finite"
+            )));
+        }
+        let n = [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]];
+        if !n.iter().all(|v| v.is_finite()) {
+            return Err(invalid_surface(format!(
+                "mesh.not_finite: normals[{i}] is not finite"
+            )));
+        }
+        // f64 like raa_mesh::normalize: subnormal normals must not overflow 1/len.
+        let len =
+            (f64::from(n[0]).powi(2) + f64::from(n[1]).powi(2) + f64::from(n[2]).powi(2)).sqrt();
+        if !(len > 0.0) {
+            return Err(invalid_surface(format!(
+                "mesh.invalid_normal: normals[{i}] has zero length"
+            )));
+        }
+        let n = [
+            (f64::from(n[0]) / len) as f32,
+            (f64::from(n[1]) / len) as f32,
+            (f64::from(n[2]) / len) as f32,
+        ];
+        bounds.include(Vec3::from_array(p));
+        for v in p {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in n {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    Ok(bounds)
+}
+
+fn invalid_surface(message: String) -> RaaError {
+    invalid_mesh(message)
+}
+
 /// Validates `m`, fills its tangents and creates its three buffers. Returns them with the
 /// effective sub-mesh list.
 fn build(gpu: &GpuContext, m: &AttributedMesh) -> Result<(GpuLitMesh, Vec<SubMesh>), RaaError> {
@@ -459,6 +578,7 @@ fn build(gpu: &GpuContext, m: &AttributedMesh) -> Result<(GpuLitMesh, Vec<SubMes
         pending_edges: Some(PendingEdges::Triangles),
         source: m.clone(),
         edges: None,
+        surface_bytes: Vec::new(),
     };
     Ok((gpu_mesh, subs))
 }
@@ -623,6 +743,46 @@ mod tests {
         let err = check(&AttributedMesh::default()).expect_err("empty mesh");
         assert_eq!(err.code(), "render.invalid_mesh");
         assert!(err.message().starts_with("mesh.empty"), "{err}");
+    }
+
+    #[test]
+    fn surface_pack_keeps_positions_normalises_normals_and_reports_bounds() {
+        let positions = [2.0, -1.0, 0.5, -3.0, 4.0, 2.0];
+        let normals = [0.0, 0.0, 2.0, 0.0, -5.0, 0.0];
+        let mut bytes = Vec::new();
+        let bounds = write_surface(2, &positions, &normals, &mut bytes).expect("valid surface");
+        assert_eq!(bounds.min, Vec3::new(-3.0, -1.0, 0.5));
+        assert_eq!(bounds.max, Vec3::new(2.0, 4.0, 2.0));
+        assert_eq!(bytes.len(), 2 * 24);
+        let f = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!([f(0), f(4), f(8)], [2.0, -1.0, 0.5]);
+        assert_eq!([f(12), f(16), f(20)], [0.0, 0.0, 1.0]);
+        assert_eq!([f(36), f(40), f(44)], [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn surface_pack_refuses_length_changes_non_finite_and_zero_normals() {
+        let mut bytes = Vec::new();
+        let len = write_surface(1, &[0.0; 3], &[0.0; 6], &mut bytes).expect_err("length");
+        assert_eq!(len.code(), "render.invalid_mesh");
+        assert!(len.message().starts_with("mesh.surface_length"), "{len}");
+
+        let nan = write_surface(1, &[f32::NAN, 0.0, 0.0], &[0.0, 1.0, 0.0], &mut bytes)
+            .expect_err("non-finite position");
+        assert!(nan.message().starts_with("mesh.not_finite"), "{nan}");
+
+        let zero = write_surface(1, &[0.0; 3], &[0.0; 3], &mut bytes).expect_err("zero normal");
+        assert!(zero.message().starts_with("mesh.invalid_normal"), "{zero}");
+    }
+
+    #[test]
+    fn surface_pack_reuses_the_scratch_without_growing_it() {
+        let mut bytes = Vec::new();
+        write_surface(1, &[0.0; 3], &[0.0, 1.0, 0.0], &mut bytes).expect("first");
+        let capacity = bytes.capacity();
+        write_surface(1, &[1.0, 2.0, 3.0], &[0.0, 1.0, 0.0], &mut bytes).expect("second");
+        assert_eq!(bytes.len(), 24);
+        assert_eq!(bytes.capacity(), capacity, "the scratch is reused");
     }
 }
 

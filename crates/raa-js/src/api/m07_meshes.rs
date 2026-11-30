@@ -258,6 +258,40 @@ impl Engine {
         })
     }
 
+    /// Streams new object-space positions and normals into an existing mesh `id` without
+    /// changing its vertex count, index topology, sub-meshes, materials or instance
+    /// handles. The S1 stream-0 GPU buffer is rewritten in place (no new buffer, bind
+    /// group or pipeline), the S10 attributes (uv, tangent, colour) are kept, and the
+    /// bounds returned by `meshInfo` and used by culling are recomputed from `positions`.
+    /// Normals are normalised like `addMesh`; every value must be finite and every normal
+    /// non-zero. Call once per frame before `render`. Skinned meshes are refused: streaming
+    /// changes rest geometry and does not rebuild skin palettes/rest records.
+    /// Throws `api.unknown_handle`, `render.invalid_mesh` (`mesh.surface_length`,
+    /// `mesh.not_finite`, `mesh.invalid_normal`) and `api.invalid_argument` for a skinned
+    /// mesh.
+    #[wasm_bindgen(js_name = setMeshSurface)]
+    pub fn set_mesh_surface(
+        &mut self,
+        id: u32,
+        positions: Float32Array,
+        normals: Float32Array,
+    ) -> Result<(), JsValue> {
+        self.with_state(|gpu, st| {
+            let entry = st.mesh(id)?;
+            if st.skin(entry.lit).is_some() {
+                return Err(api_error(
+                    INVALID_ARGUMENT,
+                    "setMeshSurface: skinned meshes are not supported (streaming changes rest geometry)",
+                ));
+            }
+            let positions = positions.to_vec();
+            let normals = normals.to_vec();
+            st.lit.update_surface(gpu, entry.lit, &positions, &normals)?;
+            st.update_mesh_surface_source(id, &positions, &normals);
+            Ok(())
+        })
+    }
+
     /// `{vertices, triangles, subMeshes: [{first, count, material: handle | null}],
     /// bounds: {min: Vec3, max: Vec3}}` of mesh `id`.
     #[wasm_bindgen(js_name = meshInfo)]

@@ -87,6 +87,14 @@ Validates `desc` (rules of `MeshDesc`), uploads it and returns a new mesh handle
 
 Replaces the geometry, attributes and sub-meshes of mesh `id` (any mesh handle, including primitive and asset meshes). Every instance of that mesh is rebuilt at the next frame from the new sub-meshes, keeping its node, visibility and instance handle. A refused `desc` leaves the mesh unchanged. Codes: `api.unknown_handle` (mesh) and those of `addMesh`.
 
+### `setMeshSurface`
+
+`engine.setMeshSurface(id: number, positions: Float32Array, normals: Float32Array): void`
+
+Streams new object-space positions and normals into an existing mesh `id` (any mesh handle), for a fixed-topology dynamic mesh such as a cloth. `positions` and `normals` hold exactly `3 * meshInfo(id).vertices` floats; a different vertex count is refused because the topology is kept. The S1 stream-0 GPU buffer is rewritten in place (no buffer, bind group, pipeline or sub-mesh allocation), the S10 attributes (uv, tangent, colour), indices, sub-meshes, materials and instance handles stay as uploaded, and the bounds returned by `meshInfo` and used by culling are recomputed from the new positions. Normals are normalised like `addMesh` and must be finite and non-zero; every value is finite. Call it once per frame before `render`; the queue write is ordered with the frame.
+
+The retained CPU source is refreshed in place for later CPU snapshots. Derived data that depends on positions is not rebuilt: the GPU vertex buffer keeps its `LitMeshStorage.key`, so systems that snapshot geometry by key (the mesh tracer's BVH, LOD chains) keep the previous geometry, virtual-geometry/cluster bakes are dropped, and generated wireframe edges keep the previous upload. Do not trace, LOD or virtualize a streamed mesh. Skinned meshes are refused: streaming changes rest geometry without rebuilding skin rest records or palettes. Codes: `api.unknown_handle`, `render.invalid_mesh` (`mesh.surface_length`, `mesh.not_finite`, `mesh.invalid_normal`), `api.invalid_argument` (skinned mesh).
+
 ### `meshInfo`
 
 `engine.meshInfo(id: number): MeshInfo`
