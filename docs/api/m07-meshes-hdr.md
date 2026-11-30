@@ -95,6 +95,17 @@ Streams new object-space positions and normals into an existing mesh `id` (any m
 
 The retained CPU source is refreshed in place for later CPU snapshots. Derived data that depends on positions is not rebuilt: the GPU vertex buffer keeps its `LitMeshStorage.key`, so systems that snapshot geometry by key (the mesh tracer's BVH, LOD chains) keep the previous geometry, virtual-geometry/cluster bakes are dropped, and generated wireframe edges keep the previous upload. Do not trace, LOD or virtualize a streamed mesh. Skinned meshes are refused: streaming changes rest geometry without rebuilding skin rest records or palettes. Codes: `api.unknown_handle`, `render.invalid_mesh` (`mesh.surface_length`, `mesh.not_finite`, `mesh.invalid_normal`), `api.invalid_argument` (skinned mesh).
 
+### `startMeshDebris` and `stepMeshDebris`
+
+`engine.startMeshDebris(mesh: number, owners: Uint32Array, centers: Float32Array, impact: Float32Array): void`
+
+`engine.stepMeshDebris(mesh: number, dtSeconds: number): void`
+
+Upload a joined set of closed convex cells via `addMesh` and draw it as an ordinary lit instance. Keep the instance axis aligned with unit scale and a fixed origin. `owners` assigns each vertex a zero-based cell index. `centers` packs a local xyz rest center and positive collision radius in metres for each of 1–1024 cells. `impact` is ten floats, in order: local xyz impact, unit xyz direction, impulse in m/s, impact radius in metres, local floor height and floor friction in [0, 1].
+
+Start once after upload. Step each active mesh before `render` with a timestep in [0, 0.1] seconds. Compute integrates immutable previous poses, handles approximate chip-to-chip separation and finds floor contact from each rotated cell's actual vertices. A second pass updates positions and normals in the lit mesh vertex stream. The normal lit draw supplies depth and shadows. Conservative local bounds cover the simulated travel. Use the regular lit path, since material and index topology are preserved and alternate LODs, cluster draws and ray-tracing meshes have their own derived geometry. Removing or replacing the mesh releases its simulation buffers. An active debris stream refuses `setMeshSurface`.
+
+
 ### `meshInfo`
 
 `engine.meshInfo(id: number): MeshInfo`

@@ -951,6 +951,11 @@ impl LitRenderer {
             .update_surface(gpu.queue(), id, positions, normals)
     }
 
+    /// Sets conservative local bounds for a mesh whose vertex stream is updated on the GPU.
+    pub fn set_gpu_mesh_bounds(&mut self, id: LitMeshId, bounds: Aabb) -> Result<(), RaaError> {
+        self.shared.borrow_mut().meshes.set_bounds(id, bounds)
+    }
+
     /// Frees mesh `id` and its sub-mesh ids (reused lowest first), with every detail chain
     /// that names one of them ([`LodRegistry::forget`]). Unknown ids are ignored.
     pub fn remove(&mut self, id: LitMeshId) {

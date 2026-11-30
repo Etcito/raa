@@ -10,10 +10,8 @@ fn detail(p:vec3f)->vec3f {
     return textureSampleLevel(subcell,filt,p,0).xyz;
 }
 
-@vertex fn vs_main(@builtin(vertex_index) index:u32) -> @builtin(position) vec4f {
-    let p=vec2f(f32((index<<1u)&2u),f32(index&2u));
-    return vec4f(p*2-1,0,1);
-}
+fn domain_size(i:u32)->vec3f { return select(vec3f(1.65,2.85,1.4),vec3f(8,0.55,8),i==0u); }
+fn domain_low(i:u32,size:vec3f)->vec3f { return fluid.sources[i].xyz-size*vec3f(0.5,0,0.5); }
 fn world(uv: vec2f,z:f32)->vec3f {
     let v=raa_frame.inv_proj*vec4f(uv*vec2f(2,-2)+vec2f(-1,1),z,1);
     return (raa_frame.inv_view*vec4f(v.xyz/v.w,1)).xyz;
@@ -75,8 +73,8 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     var t=max_ray;
     for(var i=0u;i<5u;i++){
         if(fluid.sources[i].w<=0){continue;}
-        let size=select(vec3f(1.65,2.85,1.4),vec3f(8,0.55,8),i==0u);
-        let low=fluid.sources[i].xyz-size*vec3f(0.5,0,0.5);
+        let size=domain_size(i);
+        let low=domain_low(i,size);
         let high=low+size;
         if(any(parallel & ((origin<low)|(origin>high)))){continue;}
         let a=(low-origin)*reciprocal; let b=(high-origin)*reciprocal;

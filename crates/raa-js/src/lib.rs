@@ -66,6 +66,8 @@ pub(crate) mod api {
 
     include!(concat!(env!("OUT_DIR"), "/api_registry.rs"));
     pub(crate) use m21_views::ViewsState;
+    pub(crate) use m07_mesh_cloth::MeshCloth;
+    pub(crate) use m07_mesh_debris::MeshDebris;
 }
 
 /// Module init: routes every wasm panic message to `console.error`, followed by the wasm call

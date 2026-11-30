@@ -79,8 +79,9 @@ fn volume_shader() -> String {
         .next()
         .expect("frame prelude");
     format!(
-        "{frame}\n@group(0) @binding(0) var<uniform> raa_frame: FrameGpu;\n{}",
-        include_str!("wgsl/fluid_draw.wgsl")
+        "{frame}\n@group(0) @binding(0) var<uniform> raa_frame: FrameGpu;\n{}\n{}",
+        include_str!("wgsl/fluid_draw.wgsl"),
+        include_str!("wgsl/fluid_bounds.wgsl")
     )
 }
 
@@ -195,7 +196,7 @@ impl Fluid {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: fragment,
+            visibility: if binding == 0 { wgpu::ShaderStages::VERTEX_FRAGMENT } else { fragment },
             ty,
             count: None,
         };
@@ -399,7 +400,7 @@ impl Fluid {
         pass.set_pipeline(&self.draw);
         pass.set_bind_group(0, &lit.frame_bind_group(), &[]);
         pass.set_bind_group(1, &groups[self.index], &[]);
-        pass.draw(0..3, 0..1);
+        pass.draw(0..6, 0..1);
     }
 }
 

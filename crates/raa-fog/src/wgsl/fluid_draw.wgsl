@@ -10,10 +10,8 @@ fn detail(p:vec3f)->vec3f {
     return textureSampleLevel(subcell,filt,p,0).xyz;
 }
 
-@vertex fn vs_main(@builtin(vertex_index) index:u32) -> @builtin(position) vec4f {
-    let p=vec2f(f32((index<<1u)&2u),f32(index&2u));
-    return vec4f(p*2-1,0,1);
-}
+fn domain_size(i:u32)->vec3f { return select(vec3f(2.4,3.8,1.95),vec3f(8,0.67,8),i==0u); }
+fn domain_low(i:u32,size:vec3f)->vec3f { return fluid.sources[i].xyz-size*vec3f(0.5,0,0.5)-vec3f(0,select(0.18,0.0,i==0u),0); }
 fn world(uv: vec2f,z:f32)->vec3f {
     let v=raa_frame.inv_proj*vec4f(uv*vec2f(2,-2)+vec2f(-1,1),z,1);
     return (raa_frame.inv_view*vec4f(v.xyz/v.w,1)).xyz;
@@ -56,15 +54,21 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     let soot=mass.x;
     if(max(flame,soot)<0.001){return vec4f(0);}
     let filament=detail(pos*vec3f(1.3,0.56,1.35)+fine*0.09-vec3f(0,time*0.092,0));
-    let agitation=(coarse.b-0.5)*0.34+(fine.r-0.5)*0.26+(filament.z-0.5)*0.13;
-    let sheet=smoothstep(0.09,0.23,flame+agitation);
-    let reaction=sqrt(flame)*sheet*smoothstep(0.04,0.19,heat);
+    // Resolved fuel between the rich core and cooler air forms the luminous
+    // flame brush. Fold its thin surface with two correlated turbulence scales.
+    let fold=(coarse.b-0.5)*0.23+(fine.r-0.5)*0.19+(filament.z-0.5)*0.12;
+    let front=flame+fold;
+    let lit=smoothstep(0.055,0.135,heat);
+    let mantle=smoothstep(0.035,0.105,front)*(1-smoothstep(0.15,0.32,front))*lit;
+    let core=smoothstep(0.21,0.43,front)*smoothstep(0.19,0.53,heat);
+    let reaction=(1.38*mantle+core)*sqrt(clamp(flame*2.0,0,1));
     let fire_sigma=fluid.optics.w*reaction;
     let smoke_sigma=soot*fluid.optics.y*smoothstep(0.18,0.82,coarse.g*0.6+fine.b*0.4);
-    let temperature=clamp((heat+agitation)*1.3,0,1);
-    let ember=mix(vec3f(0.66,0.009,0.001),vec3f(2.35,0.12,0.004),smoothstep(0.06,0.44,temperature));
-    let orange=mix(ember,vec3f(3.6,1.07,0.047),smoothstep(0.36,0.73,temperature));
-    let glow=mix(orange,vec3f(5.4,3.5,1.05),smoothstep(0.70,1.0,temperature))*fluid.optics.x;
+    let orange=mix(vec3f(3.4,0.035,0.003),vec3f(5.6,0.55,0.012),
+                   smoothstep(0.10,0.35,front));
+    let core_glow=mix(vec3f(5.6,1.0,0.03),vec3f(6.3,4.1,1.25),
+                      smoothstep(0.51,0.92,heat+fold));
+    let glow=mix(orange,core_glow,core)*fluid.optics.x;
     var sunlight=1.0;
     if(smoke_sigma>0.018 && fluid.optics.z>0.0){
         let ray=vec3f(-1.8,3.4,1.9);
@@ -75,8 +79,15 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
         }
         sunlight=exp(-optical_depth*fluid.optics.z);
     }
-    let soot_color=mix(vec3f(0.021,0.025,0.036),vec3f(0.19,0.18,0.17),sunlight)+
-                   vec3f(0.95,0.19,0.025)*heat*heat*fluid.optics.x;
+    // The cooler soot above the reaction zone receives light from below.
+    // Use neighbouring resolved flame and heat, so an unlit plume stays cool.
+    let under=(max(q-vec3f(0,8,0),vec3f(0.5))+offset)/atlas_size;
+    let below=textureSampleLevel(atlas,filt,under+vec3f(0.5,0,0),0).z;
+    let ember_coord=(max(q-vec3f(0,19,0),vec3f(0.5))+offset+vec3f(64,0,0))/atlas_size;
+    let deep_flame=textureSampleLevel(atlas,filt,ember_coord,0).z;
+    let scatter=clamp(1.04*sqrt(max(below,0))+0.55*sqrt(max(deep_flame,0))+0.52*heat,0,1);
+    let soot_color=mix(vec3f(0.018,0.022,0.031),vec3f(0.22,0.226,0.235),sunlight)*(1.0-0.64*scatter)+
+                   vec3f(1.24,0.095,0.019)*scatter*fluid.optics.x;
     return vec4f(fire_sigma*glow+smoke_sigma*soot_color,fire_sigma+smoke_sigma);
 
 }
@@ -101,8 +112,8 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     var t=max_ray;
     for(var i=0u;i<5u;i++){
         if(fluid.sources[i].w<=0){continue;}
-        let size=select(vec3f(2.4,3.8,1.95),vec3f(8,0.67,8),i==0u);
-        let low=fluid.sources[i].xyz-size*vec3f(0.5,0,0.5)-vec3f(0,select(0.18,0.0,i==0u),0);
+        let size=domain_size(i);
+        let low=domain_low(i,size);
         let high=low+size;
         if(any(parallel & ((origin<low)|(origin>high)))){continue;}
         let a=(low-origin)*reciprocal; let b=(high-origin)*reciprocal;

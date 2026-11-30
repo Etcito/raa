@@ -372,6 +372,14 @@ impl MeshStore {
         self.table.submesh_ids(id)
     }
 
+    pub(crate) fn set_bounds(&mut self, id: LitMeshId, bounds: Aabb) -> Result<(), RaaError> {
+        let Some(mesh) = self.meshes.get_mut(id.0 as usize).and_then(Option::as_mut) else {
+            return Err(unknown_lit(id));
+        };
+        mesh.info.bounds = bounds;
+        Ok(())
+    }
+
     pub(crate) fn info(&self, id: LitMeshId) -> Option<LitMeshInfo> {
         self.lit_mesh(id).map(|m| m.info.clone())
     }
@@ -548,7 +556,7 @@ fn build(gpu: &GpuContext, m: &AttributedMesh) -> Result<(GpuLitMesh, Vec<SubMes
     let stream0 = buffer_with(
         gpu,
         "raa.lit.stream0",
-        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         &bytes,
     );
     bytes.clear();

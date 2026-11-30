@@ -16,6 +16,8 @@ use wasm_bindgen::{JsCast, prelude::*};
 use crate::convert::{INVALID_ARGUMENT, UNKNOWN_HANDLE, api_error, js};
 use crate::engine::{Engine, InstallCtx};
 use crate::state::{EngineState, MeshEntry, MeshOrigin};
+use super::m07_mesh_cloth::MeshCloth;
+use super::m07_mesh_debris::MeshDebris;
 
 pub(crate) fn install(ctx: &mut InstallCtx<'_>) -> Result<(), RaaError> {
     let _ = ctx;
@@ -248,6 +250,8 @@ impl Engine {
             let edges = mesh_edges(&desc, &mesh)?;
             let trace_vertex_colors = js::optional_bool(&desc, "traceVertexColors")?.unwrap_or(true);
             st.lit.update(gpu, entry.lit, &mesh)?;
+            MeshCloth::forget(st, id);
+            MeshDebris::forget(st, id);
             st.retain_mesh_source(id, &mesh, trace_vertex_colors);
             if let Some(edges) = edges {
                 st.lit.handle().set_mesh_edges(entry.lit, &mesh, &edges);
@@ -278,6 +282,9 @@ impl Engine {
     ) -> Result<(), JsValue> {
         self.with_state(|gpu, st| {
             let entry = st.mesh(id)?;
+            if MeshDebris::contains(st, id) || MeshCloth::contains(st, id) {
+                return Err(invalid("setMeshSurface cannot overwrite an active GPU mesh".into()));
+            }
             if st.skin(entry.lit).is_some() {
                 return Err(api_error(
                     INVALID_ARGUMENT,

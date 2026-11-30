@@ -1221,6 +1221,11 @@ impl EngineState {
     /// Frees the mesh of JS handle `h` (any origin) and drops it from the dirty list.
     pub(crate) fn remove_mesh(&mut self, h: u32) -> Result<(), RaaError> {
         let mesh = self.meshes.remove(h)?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::api::MeshCloth::forget(self, h);
+            crate::api::MeshDebris::forget(self, h);
+        }
         self.forget_mesh_source(h);
         self.clear_skin(mesh.lit);
         if let Some(skin) = self.features.get::<SkinFeature>() {

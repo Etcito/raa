@@ -174,6 +174,46 @@ export interface Engine {
   ): void;
 
   /**
+   * Registers a merged convex-cell mesh created via `addMesh` for GPU rigid debris.
+   * `owners` contains one zero-based chip index per vertex. `centers` packs
+   * local xyz and a positive collision radius in metres for each of 1–1024 chips.
+   * `impact` packs local xyz, unit direction xyz, impulse in m/s, impact radius
+   * in metres, floor Y in local metres and floor friction in [0, 1].
+   * Use a stationary, unit-scale, axis-aligned instance on the regular lit path.
+   * Removing or replacing the mesh releases its simulation buffers.
+   */
+  startMeshDebris(
+    mesh: number,
+    owners: Uint32Array,
+    centers: Float32Array,
+    impact: Float32Array,
+  ): void;
+
+  /** Advances GPU debris by 0–0.1 seconds before `render`; the lit vertex stream is overwritten on-device. */
+  stepMeshDebris(mesh: number, dtSeconds: number): void;
+
+  /** Starts WebGPU cloth on a fixed rectangular mesh with a reserved fringe stream.
+   * Settings contain columns, rows, width, height, wind, stretch, bend, tear radius,
+   * tear threshold and fiber length. This mesh must stay on the forward path.
+   */
+  startMeshCloth(id: number, settings: Float32Array): void;
+
+  /** Advances the resident solver. Rays are flat records [id, ox, oy, oz, dx, dy, dz, reach]. */
+  stepMeshCloth(id: number, elapsedSeconds: number, shots: Float32Array): void;
+
+  /** Completed ray records, in submission order, [id, hit, x, y, z, nx, ny, nz, cut seams,
+   * removed cells, sleep flag, fiber count]. No mesh data is copied back.
+   */
+  meshClothEvents(id: number): Float32Array;
+
+  /** Submission counters plus the last completed ray event's topology counts. */
+  meshClothStats(id: number): {
+    backend: 'webgpu'; frames: number; fixedSteps: number; time: number; surfaceDispatches: number;
+    shots: number; cutSeams: number; seamCount: number; removedCells: number; activeCells: number;
+    activeFiberSlots: number; vertices: number;
+  };
+
+  /**
    * Vertex and triangle counts, sub-meshes and bounds of mesh `id`.
    * @throws RaaError `api.unknown_handle`.
    */

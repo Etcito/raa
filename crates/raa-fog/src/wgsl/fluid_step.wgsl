@@ -39,7 +39,10 @@ fn injected(pos:vec3f, slot:u32,time:f32)->f32{
        let radius=mix(a.w,max(parent.w,a.w*0.6),t)*select(1.0,0.69,i>=6u);
        let rel=(pos-centre)/clamp(radius,0.025,0.36);
        let d=dot(rel,rel);
-       let pulse=0.69+0.31*sin(time*(4.1+0.23*f32(i))+f32(i)*2.4+t*7);
+       // Separate packets of rich gas lift off adjacent parts of the body on
+       // different phases; the advected concentration determines where they burn.
+       let cycle=sin(time*(4.8+0.33*f32(i))+f32(i)*2.4+t*4.5);
+       let pulse=0.36+0.64*smoothstep(-0.66,0.76,cycle);
        // Uneven fuel on the curved limb surface leaves air between neighbouring tongues.
        let shell=exp(-abs(sqrt(d)-0.69)*1.7);
        let grain=0.76+0.24*sin(dot(pos,vec3f(21,16,-19))+time*2.6);
@@ -120,10 +123,13 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
     // Fractional reactant burns over its advected lifetime. Hot fresh reactions
     // heat the gas; depleted reactants create the upper soot plume.
     let previous_fuel=scalar.z;
-    let fuel=max(max(0.0,previous_fuel-dt/control.reaction.y),min(1.0,source));
+    let fuel=max(max(0.0,previous_fuel-dt*(0.49+0.43*smoothstep(0.09,0.64,previous_fuel))/control.reaction.y),min(1.0,source));
     let heat=max(field.w*exp(-dt*control.transport.y),fuel*control.reaction.w*(0.65+0.35*smoothstep(0.15,0.78,fuel)));
     let soot_make=smoothstep(0.065,0.19,fuel)*(1-smoothstep(0.24,0.55,fuel));
-    let soot=min(1.9,scalar.x*exp(-dt*control.transport.z)+dt*control.reaction.z*(soot_make*0.32+source*0.026));
+    // Conversion to soot starts at the reaction sheet; material leaving an
+    // active limb then has smoke to advect before the fuel is fully depleted.
+    let hot_soot=smoothstep(0.18,0.56,fuel)*smoothstep(0.12,0.52,heat);
+    let soot=min(1.9,scalar.x*exp(-dt*control.transport.z)+dt*control.reaction.z*(soot_make*0.58+hot_soot*0.30));
     let lo=vec3i(offset);let hi=lo+vec3i(extent)-1;
     let l=clamp(here-vec3i(1,0,0),lo,hi);let r=clamp(here+vec3i(1,0,0),lo,hi);
     let b=clamp(here-vec3i(0,1,0),lo,hi);let u=clamp(here+vec3i(0,1,0),lo,hi);
@@ -137,9 +143,19 @@ fn step(@builtin(global_invocation_id) id: vec3u) {
                    textureLoad(previous,f+bank,0).w-textureLoad(previous,n+bank,0).w);
     let confinement=cross(grad/max(length(grad),0.001),omega);
     let turbulent=(stirred(spatial*6.1,time*1.6)+stirred(spatial*12.8,time*2.1)*0.26)*control.forces.y;
-    let buoyancy=vec3f(0,((heat+fuel*0.26)*control.transport.w-soot*3),0);
+    let buoyancy=vec3f(0,((heat+fuel*0.26+min(0.34,soot*0.33))*control.transport.w),0);
     let shred=cross(vec3f(dx.w,dy.w,dz.w),stirred(spatial*5.7,time*1.8));
-    let force=buoyancy + turbulent*clamp(heat+soot*0.55,0,1.2)+
+    // A hot rising column entrains ambient air. The large eddies persist
+    // into the cooler soot cap and carry it laterally as buoyancy declines.
+    let cap=smoothstep(0.27,0.72,local.y)*clamp(soot*1.6+heat*0.28,0,1);
+    // Cooler air shears across the buoyant core. The two sides of the
+    // plume acquire different velocities as warm soot rolls into ambient gas.
+    let height=local.y;
+    let shear=vec3f(2.45*sin(4.6*height+0.67*time+spatial.z),0,
+                    1.35*cos(4.1*height-0.51*time+spatial.x));
+    let roll=stirred(spatial*2.15,time*0.68)*vec3f(1.8,0.66,1.25)+shear;
+    let force=buoyancy + control.forces.y*1.65*cap*roll +
+              turbulent*clamp(heat+soot*0.72,0,1.2)+
               (confinement+shred*6)*control.forces.x;
     let velocity=clamp((field.xyz+dt*force)/(1+dt*control.transport.x),vec3f(-70),vec3f(100));
     let edge=smoothstep(0.0,0.10,min(min(local.x,1-local.x),min(local.z,1-local.z)))*
