@@ -91,8 +91,67 @@ fn raa_local_map_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     return 0.25 * lit;
 }
 
+const RAA_SCREEN_SPACE_SHADOW_TAG: f32 = -0.25;
+
+fn raa_screen_shadow_project(p: vec3<f32>) -> vec3<f32> {
+    let c = raa_frame.proj * vec4<f32>(p, 1.0);
+    if c.w <= 1e-5 { return vec3<f32>(-1.0); }
+    let ndc = c.xyz / c.w + vec3<f32>(raa_frame.camera_jitter.xy, 0.0);
+    return ndc * vec3<f32>(0.5, -0.5, 1.0) + vec3<f32>(0.5, 0.5, 0.0);
+}
+
+fn raa_screen_shadow_view_depth(uv: vec2<f32>, depth: f32) -> f32 {
+    let v = raa_frame.inv_proj * vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
+    return -v.z / v.w;
+}
+
+fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(raa_contact_tex));
+    if min(size.x, size.y) <= 1.0 { return 1.0; }
+    let receiver = (raa_frame.view * vec4<f32>(p, 1.0)).xyz;
+    let normal = (raa_frame.view * vec4<f32>(n, 0.0)).xyz;
+    let emitter = (raa_frame.view * vec4<f32>(light.position_range.xyz, 1.0)).xyz;
+    let pixel_size = 2.0 * abs((raa_frame.proj * vec4<f32>(receiver, 1.0)).w)
+        / max(abs(raa_frame.proj[1].y) * size.y, 1.0);
+    let bias = clamp(pixel_size, 0.002, 0.035);
+    let ray_start = receiver + normal * (2.0 * bias);
+    let ray = emitter - ray_start;
+    let ray_length = length(ray);
+    let reach = min(min(ray_length - 2.0 * bias, light.position_range.w), 8.0);
+    if ray_length <= 4.0 * bias || reach <= bias { return 1.0; }
+    let delta = ray / ray_length;
+    let origin_uv = raa_screen_shadow_project(ray_start).xy;
+    var occlusion = 0.0;
+    for (var i = 0u; i < 20u; i += 1u) {
+        let t = (f32(i) + 1.0) / 20.0;
+        let s = mix(bias, reach, t * (0.25 + 0.75 * t));
+        let sample_pos = ray_start + delta * s;
+        let q = raa_screen_shadow_project(sample_pos);
+        let edge = min(min(q.x, q.y), min(1.0 - q.x, 1.0 - q.y));
+        if edge <= 0.0 || q.z <= 0.0 || q.z >= 1.0 { break; }
+        if length((q.xy - origin_uv) * size) < 1.5 { continue; }
+        let xy = vec2<i32>(q.xy * size);
+        // Shared lighting slot 8 keeps the sun mask in RGB and carries encoded opaque depth
+        // in the magnitude of A. Native contact and sky alpha are below 4.
+        let packed = abs(textureLoad(raa_contact_tex, xy, 0).a);
+        if packed < 4.0 { continue; }
+        let depth = 1.0 - exp2(4.0 - packed);
+        let texel_uv = (vec2<f32>(xy) + vec2<f32>(0.5)) / size;
+        let gap = -sample_pos.z - raa_screen_shadow_view_depth(texel_uv, depth);
+        let thickness = clamp(0.055 + 4.0 * bias + 0.025 * s, 0.065, 0.28);
+        let hit = smoothstep(bias, 3.0 * bias, gap)
+            * (1.0 - smoothstep(thickness * 0.5, thickness, gap));
+        let edge_fade = smoothstep(0.0, 0.04, edge);
+        let ray_fade = 1.0 - smoothstep(6.0, 8.0, s);
+        occlusion = max(occlusion, hit * edge_fade * ray_fade);
+        if occlusion >= 0.995 { break; }
+    }
+    return 1.0 - occlusion;
+}
+
 fn raa_local_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     if light.kind > 1u { return 1.0; }
+    if light.height == RAA_SCREEN_SPACE_SHADOW_TAG { return raa_screen_shadow(light, p, n); }
     if light.height < -0.5 { return raa_local_map_shadow(light, p, n); }
     if light.height < 0.5 { return 1.0; }
     let slot = u32(light.height + 0.5) - 1u;
@@ -336,8 +395,10 @@ fn raa_local_contribution(index: u32, budget: f32, s: MaterialOutput, c: ShadeCt
     if !capture {
         visibility = raa_local_shadow(light, c.position, s.normal);
         if visibility <= 0.0 { return vec3<f32>(0.0); }
-        visibility *= clamp(raa_slot_local_visibility(index, c.position, s.normal,
-            direction, distance), 0.0, 1.0);
+        if light.height != RAA_SCREEN_SPACE_SHADOW_TAG {
+            visibility *= clamp(raa_slot_local_visibility(index, c.position, s.normal,
+                direction, distance), 0.0, 1.0);
+        }
     }
     let radiance = light.color_inv_range_sq.rgb * (falloff * visibility);
     if !any(radiance > vec3<f32>(0.0)) { return vec3<f32>(0.0); }

@@ -219,6 +219,7 @@ struct Views<V> {
     area_shadow_mask: V,
     /// Binding 22: the cached local-light cube shadow distances (R32Float array, 0 = not baked).
     local_shadow: V,
+    contact_with_screen_depth: Option<V>,
 }
 
 /// Which group-1 binding set a bind group is built over: the pre-P4 base set (S38), the
@@ -946,6 +947,7 @@ fn create_dummies(gpu: &GpuContext) -> Views<wgpu::TextureView> {
         gi_volume: view_of(&gi_volume, D::D3),
         area_shadow_mask: view_of(&area_mask, D::D2Array),
         local_shadow: view_of(&local_shadow, D::D2Array),
+        contact_with_screen_depth: None,
     }
 }
 
@@ -1605,6 +1607,16 @@ impl LightingResources {
         (self.state.sh_info[3] >= 0.5).then_some(&self.state.sh)
     }
 
+    /// Installs the packed contact and opaque depth view for raster lighting.
+    pub fn set_contact_with_screen_depth(&mut self, view: Option<wgpu::TextureView>) {
+        self.state.views.contact_with_screen_depth = view;
+    }
+
+    /// Whether this view needs to record the packed screen depth.
+    pub fn has_contact_with_screen_depth(&self) -> bool {
+        self.state.views.contact_with_screen_depth.is_some()
+    }
+
     /// The packed light records selected for this view.
     pub fn local_lights_bytes(&self) -> &[u8] {
         &self.state.local_lights
@@ -1778,6 +1790,11 @@ fn build_bind_group(
     set: GroupSet,
 ) -> wgpu::BindGroup {
     use wgpu::BindingResource as R;
+    let contact = if set == GroupSet::Base {
+        &views.contact
+    } else {
+        views.contact_with_screen_depth.as_ref().unwrap_or(&views.contact)
+    };
     let mut resources: Vec<(u32, R<'_>)> = vec![
         (0, R::TextureView(&views.shadow_map)),
         (1, R::Sampler(shadow_cmp)),
@@ -1787,7 +1804,7 @@ fn build_bind_group(
         (5, R::TextureView(&views.brdf_lut)),
         (6, R::Sampler(linear_clamp)),
         (7, R::TextureView(&views.ao)),
-        (8, R::TextureView(&views.contact)),
+        (8, R::TextureView(contact)),
         (9, R::TextureView(&views.opaque_color)),
         (10, R::TextureView(&views.opaque_depth)),
         (11, env.as_entire_binding()),
@@ -1842,6 +1859,7 @@ mod tests {
             gi_volume: 9,
             area_shadow_mask: 10,
             local_shadow: 11,
+            contact_with_screen_depth: None,
         }
     }
 
@@ -2233,6 +2251,25 @@ mod tests {
         assert_eq!(state.views.env_specular, 1);
         assert_eq!(state.sh_info, [0.0; 4]);
         assert_eq!(state.take_pending(), expected);
+    }
+
+    #[test]
+    fn optional_screen_shadow_depth_leaves_the_graph_contact_slot_and_ao_intact() {
+        let mut state = State::new(dummies());
+        state.set_contact(31);
+        state.set_ao(32);
+        state.take_pending();
+        for packed in [Some(33), Some(34), None] {
+            state.views.contact_with_screen_depth = packed;
+            assert_eq!(state.slot_view(8), Some(&31));
+            assert_eq!(state.slot_view(7), Some(&32));
+            assert!(state.take_pending().bind_group);
+            assert!(!state.take_pending().bind_group);
+        }
+        state.clear_contact();
+        assert_eq!(state.slot_view(8), Some(&state.dummies.contact));
+        assert_eq!(state.views.contact_with_screen_depth, None);
+        assert_eq!(state.slot_view(7), Some(&32));
     }
 
     #[test]

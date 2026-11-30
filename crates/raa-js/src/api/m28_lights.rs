@@ -231,7 +231,10 @@ pub(crate) fn parse(source: &impl Properties) -> Result<LocalLightPatch, RaaErro
         shadow_mode: present(source.read("shadowMode")?, |raw| match raw {
             Raw::String(name) if name == "traced" => Ok(LocalShadowMode::Traced),
             Raw::String(name) if name == "map" => Ok(LocalShadowMode::Map),
-            _ => Err(invalid("'shadowMode' must be 'traced' or 'map'")),
+            Raw::String(name) if name == "screen-space" => Ok(LocalShadowMode::ScreenSpace),
+            _ => Err(invalid(
+                "'shadowMode' must be 'traced', 'map', or 'screen-space'",
+            )),
         })?,
         shadow_min_screen: scalar(source.read("shadowMinScreenSize")?, "shadowMinScreenSize")?,
     })

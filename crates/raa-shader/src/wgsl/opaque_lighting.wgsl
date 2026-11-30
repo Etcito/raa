@@ -105,7 +105,9 @@ fn raa_dt_local_contribution(index: u32, budget: f32, p: vec3<f32>, n: vec3<f32>
         // The cube shadow around -N: the lantern's own light inside its near radius stays lit.
         visibility = raa_local_shadow(light, p, n);
         if visibility <= 0.0 { return vec3<f32>(0.0); }
-        visibility *= clamp(raa_slot_local_visibility(index, p, n, direction, distance), 0.0, 1.0);
+        if light.height != RAA_SCREEN_SPACE_SHADOW_TAG {
+            visibility *= clamp(raa_slot_local_visibility(index, p, n, direction, distance), 0.0, 1.0);
+        }
     }
     return light.color_inv_range_sq.rgb * (falloff * visibility * n_dot_l / RAA_DT_PI);
 }

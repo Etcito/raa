@@ -81,14 +81,17 @@ pub enum LocalShadowMode {
     /// Its own rasterized shadow map (a cube for a point light, one frustum for a spot), drawn
     /// every frame from every shadow caster, dynamic ones included (`shadow.csm` extra layers).
     Map,
+    /// Per-camera ray against the current opaque depth, with no atlas allocation.
+    ScreenSpace,
 }
 
 impl LocalShadowMode {
-    /// The JS spelling: `traced` or `map`.
+    /// The JS spelling of the shadow mode.
     pub fn as_str(self) -> &'static str {
         match self {
             LocalShadowMode::Traced => "traced",
             LocalShadowMode::Map => "map",
+            LocalShadowMode::ScreenSpace => "screen-space",
         }
     }
 }
@@ -177,6 +180,7 @@ impl LocalLight {
     /// point or spot light in the width lane (those kinds have no rectangle; 0 = forward everywhere, light_cutoff.rs)
     /// and, for a point or spot light, `shadow_slot + 1` in the height lane (0 = unshadowed): the
     /// slot of its cached cube faces in the local shadow array (group 1 binding 22).
+    /// Screen-space point/spot lights instead write the reserved negative fractional tag.
     pub(crate) fn write_gpu_tiered(
         self,
         forward_radius: f32,
@@ -211,9 +215,20 @@ impl LocalLight {
         out[52..56].copy_from_slice(&self.kind.rank().to_le_bytes());
         if self.kind.rank() < 2 {
             out[56..60].copy_from_slice(&forward_radius.to_le_bytes());
-            let shadow = shadow_slot.map_or(0.0, |slot| (slot + 1) as f32);
+            let shadow = if self.uses_screen_space_shadow() {
+                raa_shader::SCREEN_SPACE_SHADOW_TAG
+            } else {
+                shadow_slot.map_or(0.0, |slot| (slot + 1) as f32)
+            };
             out[60..64].copy_from_slice(&shadow.to_le_bytes());
         }
+    }
+
+    pub(crate) fn uses_screen_space_shadow(self) -> bool {
+        self.shadows
+            && matches!(self.kind, LocalLightKind::Point | LocalLightKind::Spot)
+            && self.shadow_mode == LocalShadowMode::ScreenSpace
+            && !self.is_off()
     }
 
     /// Effective full inner cone angle: the authored value, or 80 percent of `angle_deg`.

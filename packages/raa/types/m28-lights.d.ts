@@ -50,7 +50,8 @@ export interface LocalLightDesc {
    * light's own shadow map every frame from every caster, dynamic nodes included: one frustum
    * for a spot, six cube faces for a point light, in extra layers of the sun shadow array (at
    * most 12 layers; a map light that does not fit, or is below `shadowMinScreenSize`, uses its
-   * traced cube).
+   * traced cube). 'screen-space' marches from the surface toward the emitter through the
+   * current view's opaque depth (up to 8 m) and uses no shadow atlas allocation.
    */
   shadowMode?: LocalShadowMode;
   /**
@@ -63,7 +64,7 @@ export interface LocalLightDesc {
 }
 
 /** Shadow source of a shadow-casting point or spot light; see {@link LocalLightDesc.shadowMode}. */
-export type LocalShadowMode = 'traced' | 'map';
+export type LocalShadowMode = 'traced' | 'map' | 'screen-space';
 
 /** Settings accepted by {@link Engine.setLocalShadows}; omitted keys keep their value. */
 export interface LocalShadowsDesc {

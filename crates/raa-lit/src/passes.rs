@@ -549,6 +549,100 @@ fn attachment(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Packs opaque depth without using another per-stage sampled texture slot.
+struct ScreenShadowDepth {
+    pipeline: wgpu::ComputePipeline,
+    output: Option<wgpu::TextureView>,
+    inputs: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+}
+
+impl ScreenShadowDepth {
+    fn new(gpu: &GpuContext) -> Self {
+        let module = gpu
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("raa.lit.screen_shadow_depth"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("wgsl/screen_shadow_depth.wgsl").into(),
+                ),
+            });
+        let pipeline = gpu
+            .device()
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("raa.lit.screen_shadow_depth"),
+                layout: None,
+                module: &module,
+                entry_point: Some("pack_depth"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        Self {
+            pipeline,
+            output: None,
+            inputs: None,
+        }
+    }
+
+    fn prepare(&mut self, gpu: &GpuContext, depth: &wgpu::TextureView, contact: wgpu::TextureView) {
+        if self
+            .inputs
+            .as_ref()
+            .is_some_and(|(d, c, _)| d == depth && c == &contact)
+        {
+            return;
+        }
+        let size = depth.texture().size();
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|view| view.texture().size() != size)
+        {
+            self.output = Some(
+                gpu.device()
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("raa.lit.screen_shadow_depth"),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        usage: wgpu::TextureUsages::STORAGE_BINDING
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+            );
+        }
+        let view = self.output.as_ref().expect("screen shadow output");
+        let entries = [depth, &contact, view].map(wgpu::BindingResource::TextureView);
+        let entries: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource,
+            })
+            .collect();
+        let group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raa.lit.screen_shadow_depth"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        self.inputs = Some((depth.clone(), contact, group));
+    }
+
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
+        let (_, _, group) = self.inputs.as_ref().expect("screen shadow input bindings");
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("raa.lit.screen_shadow_depth"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+    }
+}
+
 /// The `forward` feature pass; see the module docs.
 struct ForwardPass {
     lit: LitHandle,
@@ -562,6 +656,7 @@ struct ForwardPass {
     targets: Option<ForwardTargets>,
     reflection: Option<PlanarTargets>,
     combined_lighting: Option<wgpu::TextureView>,
+    screen_shadow: Option<ScreenShadowDepth>,
     /// The specs of ForwardLayers::Layers (4 targets), ::Signals (6) and ::Interlaced (5).
     layer_specs: Specs,
     signal_specs: Specs,
@@ -588,6 +683,7 @@ impl ForwardPass {
             targets: None,
             reflection: None,
             combined_lighting: None,
+            screen_shadow: None,
             layer_specs: Specs::new(vec![color_target(HDR_FORMAT); 4]),
             signal_specs: Specs::new(vec![color_target(HDR_FORMAT); 6]),
             interlaced_specs: Specs::new(vec![color_target(HDR_FORMAT); 5]),
@@ -742,6 +838,37 @@ impl ForwardPass {
             pass.set_bind_group(1, ctx.lighting.bind_group(), &[]);
         }
         Ok(())
+    }
+
+    fn prepare_screen_shadow_depth(&mut self, ctx: &mut PrepareCtx<'_>) {
+        let active = ctx
+            .lighting
+            .local_lights_bytes()
+            .chunks_exact(raa_shader::LIGHT_GPU_SIZE)
+            .any(|record| record[60..64] == raa_shader::SCREEN_SPACE_SHADOW_TAG.to_le_bytes());
+        let sources = active
+            .then(|| {
+                Some((
+                    ctx.resources.get(PREPASS_NAME, "depth")?,
+                    ctx.lighting.slot_view(8)?,
+                ))
+            })
+            .flatten();
+        let Some((depth, contact)) = sources else {
+            if ctx.lighting.has_contact_with_screen_depth() {
+                ctx.lighting.set_contact_with_screen_depth(None);
+                ctx.lighting.upload(ctx.gpu);
+            }
+            return;
+        };
+        let shadow = self
+            .screen_shadow
+            .get_or_insert_with(|| ScreenShadowDepth::new(ctx.gpu));
+        shadow.prepare(ctx.gpu, &depth.view, contact);
+        ctx.lighting
+            .set_contact_with_screen_depth(shadow.output.clone());
+        // Forward contributors such as VG cache the current lighting group during prepare.
+        ctx.lighting.upload(ctx.gpu);
     }
 
     fn record_reflection(
@@ -911,6 +1038,7 @@ impl FeaturePass for ForwardPass {
 
     /// Prepares the enabled contributors in order.
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
+        self.prepare_screen_shadow_depth(ctx);
         let mut slots = self
             .contributors
             .try_borrow_mut()
@@ -922,6 +1050,13 @@ impl FeaturePass for ForwardPass {
     }
 
     fn record(&mut self, ctx: &mut RecordCtx<'_>) -> Result<(), RaaError> {
+        if let Some(shadow) = self
+            .screen_shadow
+            .as_ref()
+            .filter(|_| ctx.lighting.has_contact_with_screen_depth())
+        {
+            shadow.record(ctx.encoder, ctx.targets.size());
+        }
         let lit = self.lit.clone();
         let reflection = lit.planar_view();
         if let Some(view) = reflection.as_deref() {
@@ -1080,6 +1215,12 @@ mod tests {
         for mode in [0, 1, 2, 3, 4, 5] {
             assert_eq!(select_pipeline(Some(mode)), DrawPipeline::Foliage);
         }
+    }
+
+    #[test]
+    fn screen_shadow_depth_pack_validates() {
+        raa_shader::Composer::validate(include_str!("wgsl/screen_shadow_depth.wgsl"))
+            .expect("current depth and sun-mask packing WGSL");
     }
 
     #[test]

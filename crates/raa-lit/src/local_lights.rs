@@ -19,7 +19,7 @@ pub const DEFAULT_FORWARD_BUDGET: u32 = 8;
 
 /// Cached effective lights: registry generation, descriptors, forward radii, shadow slots.
 type Effective = (u64, Vec<LocalLight>, Vec<f32>, Vec<Option<u32>>);
-use crate::local_light::{LightHandle, LocalLight, MAX_LIGHT_HANDLE};
+use crate::local_light::{LightHandle, LocalLight, LocalLightKind, MAX_LIGHT_HANDLE};
 
 use raa_pipeline::{LocalShadowSlot, MAX_LOCAL_SHADOWS};
 use raa_shader::LIGHT_GPU_SIZE;
@@ -55,6 +55,7 @@ pub struct LocalLights {
     cutoff: LightCutoff,
     generation: u64,
     forward_budget: u32,
+    force_screen_space_shadows: bool,
     effective: RefCell<Effective>,
     /// Owner of each local shadow slot. A shadow-casting light keeps its slot (and so its cached
     /// cube faces) for as long as it stays shadowed, on and in the registry.
@@ -78,6 +79,7 @@ impl LocalLights {
             cutoff: LightCutoff::default(),
             generation: 1,
             forward_budget: DEFAULT_FORWARD_BUDGET,
+            force_screen_space_shadows: false,
             effective: RefCell::new((0, Vec::new(), Vec::new(), Vec::new())),
             shadow_owners: RefCell::new([None; MAX_LOCAL_SHADOWS]),
         }
@@ -184,9 +186,9 @@ impl LocalLights {
             world_direction,
         });
         if world_desc(entry) != old {
-                    self.dirty = true;
-                    self.generation += 1;
-                }
+            self.dirty = true;
+            self.generation += 1;
+        }
         Ok(())
     }
 
@@ -289,7 +291,8 @@ impl LocalLights {
         out.fill(0);
         let eff = self.effective();
         let records = out.as_chunks_mut::<LIGHT_GPU_SIZE>().0.iter_mut();
-        for (((light, forward), slot), record) in eff.1.iter().zip(&eff.2).zip(&eff.3).zip(records) {
+        for (((light, forward), slot), record) in eff.1.iter().zip(&eff.2).zip(&eff.3).zip(records)
+        {
             light.write_gpu_tiered(*forward, *slot, record);
         }
     }
@@ -355,6 +358,19 @@ impl LocalLights {
         self.forward_budget = budget.min(255);
     }
 
+    /// Overrides the effective shadow mode of shadow-casting point and spot lights.
+    pub fn set_force_screen_space_shadows(&mut self, force: bool) {
+        if self.force_screen_space_shadows != force {
+            self.force_screen_space_shadows = force;
+            self.touch();
+        }
+    }
+
+    /// Whether the forward graph overrides authored point and spot shadow modes.
+    pub fn force_screen_space_shadows(&self) -> bool {
+        self.force_screen_space_shadows
+    }
+
     /// Replaces the influence cutoff (scene exposure or threshold changed); the next frame
     /// re-uploads the records only when the setting differs.
     pub fn set_cutoff(&mut self, cutoff: LightCutoff) {
@@ -384,9 +400,22 @@ impl LocalLights {
                     .flatten()
                     .map(world_desc)
                     .collect();
-                let (lights, forward) = budgeted(&worlds, self.cutoff);
-                let handles = self.entries[..self.len].iter().flatten().map(|entry| entry.handle);
-                let slots = assign_shadow_slots(&mut self.shadow_owners.borrow_mut(), handles, &lights);
+                let (mut lights, forward) = budgeted(&worlds, self.cutoff);
+                if self.force_screen_space_shadows {
+                    for light in &mut lights {
+                        if light.shadows
+                            && matches!(light.kind, LocalLightKind::Point | LocalLightKind::Spot)
+                        {
+                            light.shadow_mode = crate::local_light::LocalShadowMode::ScreenSpace;
+                        }
+                    }
+                }
+                let handles = self.entries[..self.len]
+                    .iter()
+                    .flatten()
+                    .map(|entry| entry.handle);
+                let slots =
+                    assign_shadow_slots(&mut self.shadow_owners.borrow_mut(), handles, &lights);
                 *cache = (self.generation, lights, forward, slots);
             }
         }
@@ -418,7 +447,11 @@ fn assign_shadow_slots(
     let wanted: Vec<Option<LightHandle>> = handles
         .zip(lights)
         .map(|(handle, light)| {
-            (light.shadows && matches!(light.kind, Point | Spot) && !light.is_off()).then_some(handle)
+            (light.shadows
+                && matches!(light.kind, Point | Spot)
+                && !light.is_off()
+                && !light.uses_screen_space_shadow())
+            .then_some(handle)
         })
         .collect();
     for owner in owners.iter_mut() {
@@ -852,6 +885,43 @@ mod tests {
         let expected = (0.3 / lights.cutoff().forward_radiance).sqrt();
         assert!((lane(0) - expected).abs() < 1e-3 && lane(0) > 1.0 && lane(0) < 25.0, "{}", lane(0));
         assert_eq!((lane(1), lane(2)), (0.0, 0.0), "strong and shadowed lights stay forward");
+    }
+
+    #[test]
+    fn screen_space_only_skips_point_and_spot_atlas_slots() {
+        use crate::LocalLightKind::{Area, Point, Spot};
+        use crate::LocalShadowMode::{Map, ScreenSpace, Traced};
+        let mut lights = LocalLights::new();
+        let add = |lights: &mut LocalLights, kind, shadows, shadow_mode| {
+            lights
+                .add(LocalLight {
+                    kind,
+                    shadows,
+                    shadow_mode,
+                    ..LocalLight::default()
+                })
+                .unwrap()
+        };
+        let mapped = add(&mut lights, Point, true, Map);
+        add(&mut lights, Spot, true, Traced);
+        add(&mut lights, Spot, true, ScreenSpace);
+        add(&mut lights, Point, false, Traced);
+        add(&mut lights, Area, true, Traced);
+        let tag = raa_shader::SCREEN_SPACE_SHADOW_TAG;
+        let heights = |lights: &LocalLights| {
+            let mut out = [0; MAX_LOCAL_LIGHTS * LIGHT_GPU_SIZE];
+            lights.write_gpu(&mut out);
+            std::array::from_fn::<_, 5, _>(|i| gpu_float(&out[i * LIGHT_GPU_SIZE..], 60))
+        };
+        assert_eq!(lights.shadow_slots().len(), 2);
+        assert_eq!(heights(&lights), [1.0, 2.0, tag, 0.0, 1.0]);
+        lights.set_force_screen_space_shadows(true);
+        assert!(lights.shadow_slots().is_empty());
+        assert_eq!(heights(&lights), [tag, tag, tag, 0.0, 1.0]);
+        assert_eq!(lights.get(mapped).unwrap().shadow_mode, Map);
+        lights.set_force_screen_space_shadows(false);
+        assert_eq!(lights.shadow_slots().len(), 2);
+        assert_eq!(heights(&lights), [1.0, 2.0, tag, 0.0, 1.0]);
     }
 
     #[test]

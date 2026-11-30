@@ -306,6 +306,14 @@ impl NodeFamily for RuntimeLighting {
                     "layers-interlaced",
                 ],
             ));
+            forward.params.push(setting(
+                ISOLATION,
+                "localShadows",
+                "Local shadows",
+                ParamKind::Enum,
+                ParamValue::Enum("authored".into()),
+                &["authored", "screen-space"],
+            ));
         }
         if let Some(ao) = types.iter_mut().find(|node| node.id == "pass.ao.gtao") {
             ao.params.push(setting(

@@ -54,6 +54,7 @@ const LOOKS: [(&str, Look); 3] = [
     ("golden", Look::Golden),
 ];
 const SHADING: [(&str, bool); 2] = [("ltc", false), ("formFactor", true)];
+const LOCAL_SHADOWS: [(&str, bool); 2] = [("authored", false), ("screen-space", true)];
 const LIGHTING: [(&str, LightingOutput); 7] = [
     ("combined", LightingOutput::Combined),
     ("direct", LightingOutput::Direct),
@@ -127,7 +128,7 @@ pub fn setting_keys(feature: &FeatureId) -> &'static [&'static str] {
         ],
         FeatureId::AreaShading => &["mode"],
         &SPHERICAL => &SPHERICAL_KEYS[..SPHERICAL_KEYS.len() - 1],
-        &ISOLATION => &["lightingOutput"],
+        &ISOLATION => &["lightingOutput", "localShadows"],
         FeatureId::Gtao => &["radius", "intensity", "power", "indirectDiffuse"],
         FeatureId::Contact => &["distance", "thickness", "intensity"],
         FeatureId::Ssr => &["intensity", "maxRoughness", "thickness"],
@@ -337,7 +338,7 @@ enum Desc {
     AreaShading(bool),
     Gtao(AoDesc, bool),
     Spherical(SphericalGiSettings),
-    Isolation(LightingOutput),
+    Isolation(LightingOutput, bool),
     Contact(ContactDesc),
     Ssr(SsrDesc),
     Fog(FogDesc),
@@ -364,7 +365,7 @@ fn default_desc(feature: &FeatureId) -> Option<Desc> {
         FeatureId::AreaShading => Desc::AreaShading(false),
         FeatureId::Gtao => Desc::Gtao(AoDesc::default(), false),
         &SPHERICAL => Desc::Spherical(SphericalGiSettings::default()),
-        &ISOLATION => Desc::Isolation(LightingOutput::Combined),
+        &ISOLATION => Desc::Isolation(LightingOutput::Combined, false),
         FeatureId::Contact => Desc::Contact(ContactDesc::default()),
         FeatureId::Ssr => Desc::Ssr(SsrDesc::default()),
         FeatureId::Fog => Desc::Fog(FogDesc::default()),
@@ -390,7 +391,10 @@ fn desc_of(applied: &AppliedDescs, feature: &FeatureId) -> Option<Desc> {
         FeatureId::AreaShading => Desc::AreaShading(applied.area_shading?),
         FeatureId::Gtao => Desc::Gtao(applied.gtao?, applied.gtao_indirect),
         &SPHERICAL => Desc::Spherical(applied.spherical?),
-        &ISOLATION => Desc::Isolation(applied.isolation?),
+        &ISOLATION => {
+            let (output, screen_space) = applied.isolation?;
+            Desc::Isolation(output, screen_space)
+        }
         FeatureId::Contact => Desc::Contact(applied.contact?),
         FeatureId::Ssr => Desc::Ssr(applied.ssr?),
         FeatureId::Fog => Desc::Fog(applied.fog?),
@@ -417,11 +421,19 @@ fn desc_get(desc: &Desc, key: &str) -> Option<ParamValue> {
         Desc::Gtao(_, indirect) if key == "indirectDiffuse" => Some(ParamValue::Bool(*indirect)),
         Desc::Gtao(d, _) => get_gtao(d, key),
         Desc::Spherical(d) => spherical_get(*d, key),
-        Desc::Isolation(mode) if key == "lightingOutput" => LIGHTING
+        Desc::Isolation(mode, _) if key == "lightingOutput" => LIGHTING
             .iter()
             .find(|(_, value)| value == mode)
             .map(|(name, _)| ParamValue::Enum((*name).into())),
-        Desc::Isolation(_) => None,
+        Desc::Isolation(_, screen_space) if key == "localShadows" => Some(ParamValue::Enum(
+            if *screen_space {
+                "screen-space"
+            } else {
+                "authored"
+            }
+            .into(),
+        )),
+        Desc::Isolation(..) => None,
         Desc::Contact(d) => get_contact(d, key),
         Desc::Ssr(d) => get_ssr(d, key),
         Desc::Fog(d) => get_fog(d, key),
@@ -451,11 +463,15 @@ fn desc_set(desc: &mut Desc, key: &str, value: &ParamValue) -> Result<(), String
         }
         Desc::Gtao(d, _) => set_gtao(d, key, value),
         Desc::Spherical(d) => spherical_set(d, key, value),
-        Desc::Isolation(mode) if key == "lightingOutput" => {
+        Desc::Isolation(mode, _) if key == "lightingOutput" => {
             *mode = choice(key, value, |text| lookup(&LIGHTING, text))?;
             Ok(())
         }
-        Desc::Isolation(_) => Err(unknown(key)),
+        Desc::Isolation(_, screen_space) if key == "localShadows" => {
+            *screen_space = choice(key, value, |text| lookup(&LOCAL_SHADOWS, text))?;
+            Ok(())
+        }
+        Desc::Isolation(..) => Err(unknown(key)),
         Desc::Contact(d) => set_contact(d, key, value),
         Desc::Ssr(d) => set_ssr(d, key, value),
         Desc::Fog(d) => set_fog(d, key, value),
@@ -484,7 +500,7 @@ fn desc_check(desc: &Desc) -> Result<(), RaaError> {
         Desc::AreaShading(_) => Ok(()),
         Desc::Gtao(d, _) => d.validate(),
         Desc::Spherical(d) => d.validate().map(|_| ()),
-        Desc::Isolation(_) => Ok(()),
+        Desc::Isolation(..) => Ok(()),
         Desc::Contact(d) => d.validate(),
         Desc::Ssr(d) => d.validate(),
         Desc::Fog(d) => d.validate(),
@@ -539,7 +555,7 @@ fn desc_apply(h: &mut FeatureHandles<'_>, desc: &Desc) -> Result<(), RaaError> {
             }
             Ok(())
         }
-        Desc::Isolation(mode) => {
+        Desc::Isolation(mode, screen_space) => {
             if let Some(lit) = h.lit.as_deref_mut() {
                 // Layers: extra forward targets (raa-lit ForwardLayers), single sample only.
                 let layers = match mode {
@@ -556,6 +572,8 @@ fn desc_apply(h: &mut FeatureHandles<'_>, desc: &Desc) -> Result<(), RaaError> {
                     ));
                 }
                 lit.set_forward_layers(layers);
+                lit.local_lights_mut()
+                    .set_force_screen_space_shadows(*screen_space);
                 // Shadow (both flags): forward outputs the sun visibility.
                 let shadow = *mode == LightingOutput::Shadow;
                 lit.set_frame_feature(
@@ -654,7 +672,7 @@ pub struct AppliedDescs {
     pub gtao: Option<AoDesc>,
     gtao_indirect: bool,
     spherical: Option<SphericalGiSettings>,
-    isolation: Option<LightingOutput>,
+    isolation: Option<(LightingOutput, bool)>,
     pub contact: Option<ContactDesc>,
     pub ssr: Option<SsrDesc>,
     pub fog: Option<FogDesc>,
@@ -690,7 +708,7 @@ impl AppliedDescs {
                 .is_some_and(|lit| lit.frame_feature(RAA_INDIRECT_DIFFUSE_AO_FEATURE)),
             spherical: h.handles.spherical.as_ref().map(|gi| gi.borrow().settings),
             isolation: h.lit.as_deref().map(|lit| {
-                if lit.forward_layers() == raa_lit::ForwardLayers::Layers {
+                let output = if lit.forward_layers() == raa_lit::ForwardLayers::Layers {
                     LightingOutput::Layers
                 } else if lit.forward_layers() == raa_lit::ForwardLayers::Signals {
                     LightingOutput::LayersSignals
@@ -706,7 +724,8 @@ impl AppliedDescs {
                     LightingOutput::Indirect
                 } else {
                     LightingOutput::Combined
-                }
+                };
+                (output, lit.local_lights().force_screen_space_shadows())
             }),
             contact: h.handles.contact.as_ref().map(ContactHandle::get),
             ssr: h.handles.ssr.as_ref().map(SsrHandle::get),
@@ -1128,6 +1147,23 @@ mod tests {
 
     fn pair(key: &str, value: ParamValue) -> (String, ParamValue) {
         (key.to_owned(), value)
+    }
+
+    #[test]
+    fn forward_shadow_override_keeps_other_forward_settings() {
+        let combined = pair("lightingOutput", ParamValue::Enum("combined".into()));
+        let authored = pair("localShadows", ParamValue::Enum("authored".into()));
+        let selected = pair("localShadows", ParamValue::Enum("screen-space".into()));
+        let layers = pair("lightingOutput", ParamValue::Enum("layers-signals".into()));
+        assert_eq!(default_values(&ISOLATION), [combined, authored.clone()]);
+        assert_eq!(
+            merge_values(&ISOLATION, &[layers.clone()], &[selected.clone()]).unwrap(),
+            [layers.clone(), selected.clone()]
+        );
+        assert_eq!(
+            merge_values(&ISOLATION, &[layers.clone(), selected], &[authored.clone()]).unwrap(),
+            [layers, authored]
+        );
     }
 
     #[test]

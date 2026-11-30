@@ -62,3 +62,6 @@ mod tests {
         .expect("validate standalone prelude");
     }
 }
+
+/// Point/spot height-lane tag for direct current-view shadow tracing.
+pub const SCREEN_SPACE_SHADOW_TAG: f32 = -0.25;
