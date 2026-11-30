@@ -103,6 +103,16 @@ fn raa_screen_shadow_view_depth(uv: vec2<f32>, depth: f32) -> f32 {
     return -v.z / v.w;
 }
 
+fn raa_screen_shadow_depth(uv: vec2<f32>, size: vec2<f32>) -> f32 {
+    let xy = vec2<i32>(uv * size);
+    // The magnitude of A in lighting slot 8 encodes opaque depth. The sun mask
+    // retains RGB and its A > 1.5 flag.
+    let packed = abs(textureLoad(raa_contact_tex, xy, 0).a);
+    if packed < 4.0 { return 0.0; }
+    let depth = 1.0 - exp2(4.0 - packed);
+    return raa_screen_shadow_view_depth((vec2<f32>(xy) + vec2<f32>(0.5)) / size, depth);
+}
+
 fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(raa_contact_tex));
     if min(size.x, size.y) <= 1.0 { return 1.0; }
@@ -149,6 +159,9 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     var candidate = 0.0;
     var candidate_depth = 0.0;
     var previous_depth = -receiver.z;
+    var previous_gap = 0.0;
+    var previous_t = 0.0;
+    var previous_valid = false;
     for (var i = 0u; i < steps; i += 1u) {
         let t0 = mix(first, end, f32(i) / f32(steps));
         let t1 = mix(first, end, f32(i + 1u) / f32(steps));
@@ -156,19 +169,14 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         let uv = uv_start + uv_delta * t;
         let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
         if edge <= 0.0 { continue; }
-        let xy = vec2<i32>(uv * size);
-        // The magnitude of A in lighting slot 8 encodes opaque depth. The sun mask
-        // retains RGB and its A > 1.5 flag.
-        let packed = abs(textureLoad(raa_contact_tex, xy, 0).a);
-        if packed < 4.0 {
+        let surface_depth = raa_screen_shadow_depth(uv, size);
+        if surface_depth <= 0.0 {
             in_front = true;
             candidate = 0.0;
             previous_depth = raa_frame.clip.y;
+            previous_valid = false;
             continue;
         }
-        let depth = 1.0 - exp2(4.0 - packed);
-        let texel_uv = (vec2<f32>(xy) + vec2<f32>(0.5)) / size;
-        let surface_depth = raa_screen_shadow_view_depth(texel_uv, depth);
         let ray_z0 = mix(view_z_over_w.x, view_z_over_w.y, t0) / mix(inv_w.x, inv_w.y, t0);
         let ray_z1 = mix(view_z_over_w.x, view_z_over_w.y, t1) / mix(inv_w.x, inv_w.y, t1);
         let gap_min = min(ray_z0, ray_z1) - surface_depth;
@@ -179,6 +187,42 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         let thickness = clamp(0.055 + 4.0 * bias, 0.065, 0.20);
         let center_depth = mix(view_z_over_w.x, view_z_over_w.y, t) / mix(inv_w.x, inv_w.y, t);
         let gap = center_depth - surface_depth;
+
+        // A surface may slope across the screen interval faster than the ray itself. A
+        // bracket of gaps measured at two different pixels captures that crossing. Re-read
+        // actual depth during bisection: interpolating across a silhouette would invent a
+        // surface between two disconnected depth samples.
+        if previous_valid && previous_gap <= 0.0 && gap > 0.0 {
+            var lower = previous_t;
+            var upper = t;
+            var crossing = t;
+            var best_error = 1e6;
+            for (var refinement = 0u; refinement < 6u; refinement += 1u) {
+                let middle = (lower + upper) * 0.5;
+                let sample_depth = raa_screen_shadow_depth(uv_start + uv_delta * middle, size);
+                let ray_depth = mix(view_z_over_w.x, view_z_over_w.y, middle)
+                    / mix(inv_w.x, inv_w.y, middle);
+                let mid_gap = ray_depth - sample_depth;
+                if sample_depth > 0.0 && abs(mid_gap) < best_error {
+                    best_error = abs(mid_gap);
+                    crossing = middle;
+                }
+                if sample_depth <= 0.0 || mid_gap < 0.0 {
+                    lower = middle;
+                } else {
+                    upper = middle;
+                }
+            }
+            let tolerance = clamp(2.0 * bias, 0.012, 0.025);
+            let confidence = 1.0 - smoothstep(tolerance, 1.5 * tolerance, best_error);
+            let hit_uv = uv_start + uv_delta * crossing;
+            let hit_edge = min(min(hit_uv.x, hit_uv.y), min(1.0 - hit_uv.x, 1.0 - hit_uv.y));
+            let hit_distance = reach * crossing * inv_w.y / mix(inv_w.x, inv_w.y, crossing);
+            if hit_distance > 0.03 && crossing * pixel_span > 2.0 {
+                occlusion = max(occlusion, confidence * smoothstep(0.0, 0.04, hit_edge)
+                    * (1.0 - smoothstep(6.0, 8.0, hit_distance)));
+            }
+        }
 
         // A projected ray can enter a solid through its silhouette without ever touching the
         // visible face's thin slab. Confirm that transition with a second sample of the same
@@ -204,6 +248,9 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
             candidate_depth = surface_depth;
         }
         previous_depth = surface_depth;
+        previous_gap = gap;
+        previous_t = t;
+        previous_valid = true;
         if occlusion >= 0.995 { break; }
         let hit = smoothstep(bias, 3.0 * bias, gap_max)
             * (1.0 - smoothstep(thickness * 0.5, thickness, gap_min));
