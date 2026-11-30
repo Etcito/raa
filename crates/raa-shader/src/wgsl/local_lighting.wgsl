@@ -145,6 +145,10 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let inv_w = vec2<f32>(1.0 / clip_start.w, 1.0 / clip_end.w);
     let view_z_over_w = -vec2<f32>(ray_start.z, ray_end.z) * inv_w;
     var occlusion = 0.0;
+    var in_front = true;
+    var candidate = 0.0;
+    var candidate_depth = 0.0;
+    var previous_depth = -receiver.z;
     for (var i = 0u; i < steps; i += 1u) {
         let t0 = mix(first, end, f32(i) / f32(steps));
         let t1 = mix(first, end, f32(i + 1u) / f32(steps));
@@ -156,7 +160,12 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         // The magnitude of A in lighting slot 8 encodes opaque depth. The sun mask
         // retains RGB and its A > 1.5 flag.
         let packed = abs(textureLoad(raa_contact_tex, xy, 0).a);
-        if packed < 4.0 { continue; }
+        if packed < 4.0 {
+            in_front = true;
+            candidate = 0.0;
+            previous_depth = raa_frame.clip.y;
+            continue;
+        }
         let depth = 1.0 - exp2(4.0 - packed);
         let texel_uv = (vec2<f32>(xy) + vec2<f32>(0.5)) / size;
         let surface_depth = raa_screen_shadow_view_depth(texel_uv, depth);
@@ -168,6 +177,34 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         // between samples now contributes, while an interval wholly behind a foreground
         // silhouette still misses. At a crossing, estimate where the bias slab is reached.
         let thickness = clamp(0.055 + 4.0 * bias, 0.065, 0.20);
+        let center_depth = mix(view_z_over_w.x, view_z_over_w.y, t) / mix(inv_w.x, inv_w.y, t);
+        let gap = center_depth - surface_depth;
+
+        // A projected ray can enter a solid through its silhouette without ever touching the
+        // visible face's thin slab. Confirm that transition with a second sample of the same
+        // surface. Limit depth behind the silhouette so distant, unrelated foreground does
+        // not shadow the receiver merely because the projected ray passes under it.
+        let silhouette_depth = clamp(0.45 + 6.0 * bias, 0.47, 0.65);
+        let face_tolerance = clamp(6.0 * bias, 0.045, 0.16);
+        if candidate > 0.0 && gap > bias
+            && abs(surface_depth - candidate_depth) <= face_tolerance {
+            occlusion = max(occlusion, candidate);
+        }
+        candidate = 0.0;
+        if gap <= bias {
+            in_front = true;
+        } else if in_front && gap >= 2.0 * bias {
+            in_front = false;
+            let silhouette = smoothstep(face_tolerance, face_tolerance * 2.0, previous_depth - surface_depth);
+            let continuity = 1.0 - smoothstep(silhouette_depth * 0.75, silhouette_depth, gap);
+            let edge_fade = smoothstep(0.0, 0.04, edge);
+            let distance_on_ray = reach * t * inv_w.y / mix(inv_w.x, inv_w.y, t);
+            candidate = silhouette * continuity * edge_fade
+                * (1.0 - smoothstep(6.0, 8.0, distance_on_ray));
+            candidate_depth = surface_depth;
+        }
+        previous_depth = surface_depth;
+        if occlusion >= 0.995 { break; }
         let hit = smoothstep(bias, 3.0 * bias, gap_max)
             * (1.0 - smoothstep(thickness * 0.5, thickness, gap_min));
         if hit <= 0.0 { continue; }
