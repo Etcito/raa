@@ -187,8 +187,13 @@ export interface Engine {
    * @throws RaaError `fog.unknown_preset` (name is not a {@link FogPreset}), `fog.invalid` (field
    *   out of range or non-finite; names the field), `api.invalid_argument` (argument is not an object).
    */
-  /** Ground smoke then four optional flames, each [worldX, floorY, worldZ, strength]. Empty resets. */
+  /** Ground smoke then four optional flames, each [worldX, floorY, worldZ, strength]. Optionally append 8 relative-world xyz/radius anchors for each of 4 flame slots (148 floats total). Empty resets. */
   setFluidSources(values: Float32Array): void;
+  setLegacyFluidSources(values: Float32Array): void;
+  /** Five vec4 groups: reaction, transport, forces, optics, ground. Empty resets. */
+  setFluidSettings(values: Float32Array): void;
+  /** [world x,y,z,radius, velocity x,y,z,strength]. Empty disables. */
+  setFluidWake(values: Float32Array): void;
   setFog(settings: FogSettings): void;
 
   /**

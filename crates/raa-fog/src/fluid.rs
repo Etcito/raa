@@ -3,17 +3,25 @@ use raa_core::{GpuContext, wgpu};
 use raa_lit::LitHandle;
 use raa_pipeline::{HDR_FORMAT, RecordCtx};
 
-pub(crate) const LANES: usize = 20;
+pub(crate) const LANES: usize = 148;
+const UNIFORM_FLOATS: usize = 196;
+pub(crate) const DEFAULT_SETTINGS: [f32; 20] = [
+    1.0, 1.08, 2.8, 1.2, 0.95, 1.65, 0.7, 115.0, 13.0, 23.0, 0.42, 2.0, 1.0, 3.0, 2.0, 8.0, 2.1,
+    0.26, 1.0, 3.6,
+];
 const CELLS: wgpu::Extent3d = wgpu::Extent3d {
-    width: 64,
-    height: 64,
-    depth_or_array_layers: 97,
+    width: 128,
+    height: 96,
+    depth_or_array_layers: 193,
 };
 
 pub(crate) struct Fluid {
     field: [wgpu::TextureView; 2],
     step: wgpu::ComputePipeline,
     step_groups: [wgpu::BindGroup; 2],
+    relax: wgpu::ComputePipeline,
+    project: wgpu::ComputePipeline,
+    previous_centres: [[f32; 3]; 4],
     draw: wgpu::RenderPipeline,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     controls: wgpu::Buffer,
@@ -94,7 +102,7 @@ impl Fluid {
         });
         let controls = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fluid.sources"),
-            size: 96,
+            size: (UNIFORM_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -111,18 +119,67 @@ impl Fluid {
             label: Some("fluid.advection"),
             source: wgpu::ShaderSource::Wgsl(include_str!("wgsl/fluid_step.wgsl").into()),
         });
-        let step = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("fluid.advection"),
-            layout: None,
-            module: &module,
-            entry_point: Some("step"),
-            compilation_options: Default::default(),
-            cache: None,
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pyro.fields"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    2,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    3,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                    },
+                ),
+            ],
         });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pyro.fields"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |name: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let step = pipeline("step");
+        let relax = pipeline("relax");
+        let project = pipeline("project");
         let step_groups = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fluid.step"),
-                layout: &step.get_bind_group_layout(0),
+                layout: &layout,
                 entries: &[
                     binding(0, controls.as_entire_binding()),
                     binding(1, wgpu::BindingResource::TextureView(&field[i])),
@@ -218,6 +275,9 @@ impl Fluid {
             field,
             step,
             step_groups,
+            relax,
+            project,
+            previous_centres: [[0.0; 3]; 4],
             draw,
             draw_groups: None,
             controls,
@@ -236,6 +296,8 @@ impl Fluid {
         ctx: &mut RecordCtx<'_>,
         lit: &LitHandle,
         sources: &[f32; LANES],
+        settings: &[f32; 20],
+        wake: &[f32; 8],
         dt: f32,
     ) {
         let groups = self.draw_groups.get_or_insert_with(|| {
@@ -255,15 +317,37 @@ impl Fluid {
                     })
             })
         });
-        let mut bytes = [0u8; 96];
-        let mask = sources
+        let roots = &sources[..20];
+        let mask = roots
             .chunks_exact(4)
             .enumerate()
             .fold(0u32, |mask, (i, s)| mask | (u32::from(s[3] > 0.0) << i));
-        let reset = (mask & !self.previous_mask) as f32;
+        let mut reset = mask & !self.previous_mask;
+        let mut words = [0.0f32; UNIFORM_FLOATS];
+        words[..20].copy_from_slice(roots);
+        words[20] = dt;
+        words[21] = ctx.time_s;
+        words[24..152].copy_from_slice(&sources[20..]);
+        for (i, src) in roots[4..].chunks_exact(4).enumerate() {
+            let centre = &mut self.previous_centres[i];
+            let mut dist_sq = 0.0;
+            for axis in 0..3 {
+                let shift = src[axis] - centre[axis];
+                words[152 + i * 4 + axis] = shift;
+                dist_sq += shift * shift;
+                centre[axis] = src[axis];
+            }
+            if dist_sq > 2.25 {
+                reset |= 1 << (i + 1);
+            }
+        }
+        words[22] = reset as f32;
+        words[168..188].copy_from_slice(settings);
+        words[188..196].copy_from_slice(wake);
         self.previous_mask = mask;
-        for (i, v) in sources.iter().chain([&dt, &ctx.time_s, &reset]).enumerate() {
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        let mut bytes = [0u8; UNIFORM_FLOATS * 4];
+        for (out, v) in bytes.chunks_exact_mut(4).zip(words) {
+            out.copy_from_slice(&v.to_le_bytes());
         }
         ctx.gpu.queue().write_buffer(&self.controls, 0, &bytes);
         let mut pass = ctx
@@ -274,11 +358,26 @@ impl Fluid {
             });
         pass.set_pipeline(&self.step);
         pass.set_bind_group(0, &self.step_groups[self.index], &[]);
-        let slots = sources
-            .chunks_exact(4)
-            .rposition(|s| s[3] > 0.0)
-            .unwrap_or(0) as u32;
-        pass.dispatch_workgroups(16, 16, (1 + slots * 24).div_ceil(4));
+        let slots = roots.chunks_exact(4).rposition(|s| s[3] > 0.0).unwrap_or(0) as u32;
+        let depth = (1 + slots * 48).div_ceil(4);
+        pass.dispatch_workgroups(16, if slots == 0 { 16 } else { 24 }, depth);
+        let iterations = settings[11] as u32;
+        if slots > 0 && iterations > 0 {
+            for iteration in 1..=iterations {
+                pass.set_pipeline(if iteration == iterations {
+                    &self.project
+                } else {
+                    &self.relax
+                });
+                let from = if iteration % 2 == 1 {
+                    1 - self.index
+                } else {
+                    self.index
+                };
+                pass.set_bind_group(0, &self.step_groups[from], &[]);
+                pass.dispatch_workgroups(16, 24, depth);
+            }
+        }
         drop(pass);
         self.index = 1 - self.index;
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

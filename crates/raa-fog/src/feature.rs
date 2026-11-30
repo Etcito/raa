@@ -64,6 +64,10 @@ fn state_busy() -> RaaError {
 /// State shared by the pass and every clone of a `FogHandle`.
 struct FogState {
     sources: [f32; crate::fluid::LANES],
+    legacy: [f32; 20],
+    legacy_reset: bool,
+    settings: [f32; 20],
+    wake: [f32; 8],
     reset: bool,
     desc: FogDesc,
 }
@@ -190,6 +194,7 @@ struct HdrGroup {
 /// The `fog` render pass.
 struct FogPass {
     fluid: Option<crate::fluid::Fluid>,
+    legacy_fluid: Option<crate::legacy_fluid::Fluid>,
     dt: f32,
     state: SharedFog,
     lit: LitHandle,
@@ -249,6 +254,9 @@ impl FeaturePass for FogPass {
     /// `resize` rebuilds them.
     fn release(&mut self, _gpu: &GpuContext) {
         self.groups.clear();
+        if let Some(fluid) = &mut self.legacy_fluid {
+            fluid.resize();
+        }
         if let Some(fluid) = &mut self.fluid {
             fluid.resize();
         }
@@ -258,6 +266,9 @@ impl FeaturePass for FogPass {
     /// Rebuilds the private bind group of both HDR chain textures over the new depth.
     fn resize(&mut self, gpu: &GpuContext, targets: &Targets) {
         self.bound_group = None;
+        if let Some(fluid) = &mut self.legacy_fluid {
+            fluid.resize();
+        }
         if let Some(fluid) = &mut self.fluid {
             fluid.resize();
         }
@@ -328,14 +339,30 @@ impl FeaturePass for FogPass {
         pass.draw(0..3, 0..1);
         drop(pass);
         let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+        if state.legacy_reset {
+            self.legacy_fluid = None;
+            state.legacy_reset = false;
+        }
+        if state.legacy.chunks_exact(4).any(|s| s[3] > 0.0) {
+            self.legacy_fluid
+                .get_or_insert_with(|| crate::legacy_fluid::Fluid::new(ctx.gpu, &self.lit))
+                .record(ctx, &self.lit, &state.legacy, self.dt);
+        }
         if state.reset {
             self.fluid = None;
             state.reset = false;
         }
-        if state.sources.chunks_exact(4).any(|s| s[3] > 0.0) {
+        if state.sources[..20].chunks_exact(4).any(|s| s[3] > 0.0) {
             self.fluid
                 .get_or_insert_with(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit))
-                .record(ctx, &self.lit, &state.sources, self.dt);
+                .record(
+                    ctx,
+                    &self.lit,
+                    &state.sources,
+                    &state.settings,
+                    &state.wake,
+                    self.dt,
+                );
         }
         // Both draws write the fog destination. Explicit graph wiring keeps src and dst
         // fixed until after_record, while the default chain advances here.
@@ -391,10 +418,15 @@ impl FogFeature {
         let state = Rc::new(RefCell::new(FogState {
             desc: FogDesc::default(),
             sources: [0.0; crate::fluid::LANES],
+            legacy: [0.0; 20],
+            legacy_reset: false,
+            settings: crate::fluid::DEFAULT_SETTINGS,
+            wake: [0.0; 8],
             reset: false,
         }));
         p.add(Box::new(FogPass {
             fluid: None,
+            legacy_fluid: None,
             dt: 0.0,
             state: state.clone(),
             lit: handle,
@@ -416,22 +448,87 @@ pub struct FogHandle {
 }
 
 impl FogHandle {
-    /// World-space centres and injection strengths for a ground vent and up to four flames.
-    pub fn set_fluid_sources(&self, values: &[f32]) -> Result<(), RaaError> {
-        if values.len() > crate::fluid::LANES
+    /// Drives the original gas solver independently of the cinematic domains.
+    pub fn set_legacy_fluid_sources(&self, values: &[f32]) -> Result<(), RaaError> {
+        if values.len() > 20
             || !values.len().is_multiple_of(4)
             || values.iter().any(|v| !v.is_finite())
             || values.chunks_exact(4).any(|s| !(0.0..=4.0).contains(&s[3]))
         {
             return Err(refusal(
                 "post.invalid",
-                "fluid sources must be up to five finite xyzw tuples with strengths in [0,4]",
+                "expected up to five xyz/strength tuples for the classic gas solver",
+            ));
+        }
+        let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+        state.legacy.fill(0.0);
+        state.legacy[..values.len()].copy_from_slice(values);
+        state.legacy_reset |= values.chunks_exact(4).all(|s| s[3] == 0.0);
+        Ok(())
+    }
+
+    /// Parameters are grouped into reaction, transport, forces, optical and ground controls.
+    pub fn set_fluid_settings(&self, values: &[f32]) -> Result<(), RaaError> {
+        let mut settings = crate::fluid::DEFAULT_SETTINGS;
+        if !values.is_empty() {
+            if values.len() != 20
+                || values
+                    .iter()
+                    .any(|v| !v.is_finite() || *v < 0.0 || *v > 1000.0)
+                || values[1] < 0.01
+                || ![0.0, 2.0, 4.0, 6.0].contains(&values[11])
+            {
+                return Err(refusal(
+                    "post.invalid",
+                    "fluid graph expects 20 nonnegative finite settings <=1000, lifetime >=0.01 and 0/2/4/6 pressure iterations",
+                ));
+            }
+            settings.copy_from_slice(values);
+        }
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| state_busy())?
+            .settings = settings;
+        Ok(())
+    }
+    /// World centre/radius and linear velocity/strength of the moving ground obstacle.
+    pub fn set_fluid_wake(&self, values: &[f32]) -> Result<(), RaaError> {
+        let mut wake = [0.0; 8];
+        if !values.is_empty() {
+            if values.len() != 8
+                || values.iter().any(|v| !v.is_finite())
+                || values[3] < 0.0
+                || values[7] < 0.0
+            {
+                return Err(refusal(
+                    "post.invalid",
+                    "expected a finite wake centre/radius and velocity/strength",
+                ));
+            }
+            wake.copy_from_slice(values);
+        }
+        self.state.try_borrow_mut().map_err(|_| state_busy())?.wake = wake;
+        Ok(())
+    }
+
+    /// World-space centres and injection strengths for a ground vent and up to four flames.
+    pub fn set_fluid_sources(&self, values: &[f32]) -> Result<(), RaaError> {
+        if (values.len() > 20 && values.len() != crate::fluid::LANES)
+            || !values.len().is_multiple_of(4)
+            || values.iter().any(|v| !v.is_finite())
+            || values.chunks_exact(4).any(|s| !(0.0..=4.0).contains(&s[3]))
+        {
+            return Err(refusal(
+                "post.invalid",
+                "expected up to five world xyz/strength sources, optionally followed by 8 relative xyz/radius anchors per flame",
             ));
         }
         let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
         state.sources.fill(0.0);
         state.sources[..values.len()].copy_from_slice(values);
-        state.reset |= values.chunks_exact(4).all(|s| s[3] == 0.0);
+        state.reset |= values[..values.len().min(20)]
+            .chunks_exact(4)
+            .all(|s| s[3] == 0.0);
         Ok(())
     }
 
@@ -462,6 +559,10 @@ mod tests {
             state: Rc::new(RefCell::new(FogState {
                 desc: FogDesc::default(),
                 sources: [0.0; crate::fluid::LANES],
+                legacy: [0.0; 20],
+                legacy_reset: false,
+                settings: crate::fluid::DEFAULT_SETTINGS,
+                wake: [0.0; 8],
                 reset: false,
             })),
         };

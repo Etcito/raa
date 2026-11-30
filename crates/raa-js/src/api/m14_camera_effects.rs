@@ -388,6 +388,21 @@ impl Engine {
         self.with_state(|_, st| apply_fog(st, &settings))
     }
 
+    /// Runs the original ground and flame grids, independent of setFluidSources.
+    #[wasm_bindgen(js_name = setLegacyFluidSources)]
+    pub fn set_legacy_fluid_sources(&mut self,values:&[f32])->Result<(),JsValue>{
+        self.with_state(|_,st|st.features.require_mut::<FogHandle>("fog")?.set_legacy_fluid_sources(values))
+    }
+    /// Sets the reaction, transport, force, optical and ground groups of the fluid simulation.
+    #[wasm_bindgen(js_name = setFluidSettings)]
+    pub fn set_fluid_settings(&mut self,values:&[f32])->Result<(),JsValue>{
+        self.with_state(|_,st|st.features.require_mut::<FogHandle>("fog")?.set_fluid_settings(values))
+    }
+    /// Configures a moving wake obstacle as [x,y,z,radius,vx,vy,vz,strength].
+    #[wasm_bindgen(js_name = setFluidWake)]
+    pub fn set_fluid_wake(&mut self,values:&[f32])->Result<(),JsValue>{
+        self.with_state(|_,st|st.features.require_mut::<FogHandle>("fog")?.set_fluid_wake(values))
+    }
     /// Configures one ground vent followed by up to four local fire domains (world xyz + strength).
     #[wasm_bindgen(js_name = setFluidSources)]
     pub fn set_fluid_sources(&mut self, values: &[f32]) -> Result<(), JsValue> {

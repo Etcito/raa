@@ -14,6 +14,7 @@
 mod desc;
 mod feature;
 mod fluid;
+mod legacy_fluid;
 mod shaders;
 
 pub mod integral;

@@ -1,5 +1,5 @@
 // Group 0 uses the RAA frame binding. Group 1 is local to this pass.
-struct FluidControls { sources: array<vec4f,5>, clock: vec4f }
+struct FluidControls { sources: array<vec4f,5>, clock: vec4f, anchors:array<vec4f,32>, shifts:array<vec4f,4>, reaction:vec4f,transport:vec4f,forces:vec4f,optics:vec4f,ground:vec4f,wake:array<vec4f,2> }
 @group(1) @binding(0) var<uniform> fluid: FluidControls;
 @group(1) @binding(1) var atlas: texture_3d<f32>;
 @group(1) @binding(2) var filt: sampler;
@@ -22,37 +22,63 @@ fn world(uv: vec2f,z:f32)->vec3f {
 // RGB is emission per metre; alpha is extinction per metre. Coefficients of
 // overlapping media add at a sample before the Beer-Lambert integral.
 fn medium(slot:u32, cell:vec3f)->vec4f {
-    var extinction=0.0;var emission=vec3f(0);
+    let time=fluid.clock.y;
     if(slot==0u){
-        let clock=fluid.clock.y;
-        let coarse=detail(cell*vec3f(0.64,0.09,0.62)-vec3f(clock*0.018,0,clock*0.005));
-        let wisps=detail(cell*vec3f(1.48,0.20,1.55)+coarse*0.07-vec3f(clock*0.029,0,0));
-        let smokeUV=cell.xz+(coarse.rg-0.5)*0.11+(wisps.rb-0.5)*0.035;
-        let d=textureSampleLevel(atlas,filt,vec3f(clamp(smokeUV,vec2f(0.008),vec2f(0.992)),0.5/97),0).w;
-        let ceiling=clamp(0.07+d*0.43+(coarse.r-0.5)*0.9,0.05,0.95);
-        extinction=d*3.6*smoothstep(0.31,0.65,coarse.g*0.6+wisps.r*0.4)*(1-smoothstep(0.01,ceiling,cell.y));
-        emission=vec3f(0.31,0.35,0.38)*(0.28+coarse.b*0.95+wisps.g*0.22+cell.y*0.3);
-    }else{
-        let clock=fluid.clock.y;
-        let coarse=detail(cell*vec3f(0.51,0.21,0.48)-vec3f(0,clock*0.035,0));
-        let fine=detail(cell*vec3f(1.26,0.42,1.19)+coarse*0.12-vec3f(0,clock*0.072,0));
-        let tongue=cell+(coarse-0.5)*vec3f(0.35,0.09,0.31)+(fine-0.5)*vec3f(0.09,0.023,0.08);
-        let coord=(clamp(tongue*vec3f(32,48,24),vec3f(0.5),vec3f(31.5,47.5,23.5))
-                 +vec3f(0,0,f32(1u+(slot-1u)*24u)))/vec3f(64,64,97);
-        let temp=textureSampleLevel(atlas,filt,coord,0).w;
-        let density=textureSampleLevel(atlas,filt,coord+vec3f(0.5,0,0),0).x;
-        let wrinkles=(fine.r-0.50)*0.78+(coarse.g-0.52)*0.94;
-        let front=temp*1.35 + wrinkles - cell.y*0.46;
-        let burning=smoothstep(0.22,0.37,front);
-        let core=smoothstep(0.34,0.81,front);
-        let soot=density*(1-burning)*0.8;
-        let glowing=density*burning*(2.4+fine.g*2);
-        extinction=glowing+soot;
-        let fire=vec3f(4.1,0.19,0.006)+vec3f(2.6,2.25,0.09)*core+
-                 vec3f(0.8,0.85,0.42)*smoothstep(0.70,1.29,front);
-        emission=(soot*vec3f(0.08,0.074,0.072)+glowing*fire)/max(extinction,0.001);
+        let planar=textureSampleLevel(atlas,filt,vec3f((clamp(cell.xz*64,vec2f(0.5),vec2f(63.5)))/vec2f(128,96),0.5/193),0);
+        let drift=planar.xy*0.003;
+        let coarse=detail(cell*vec3f(0.52,0.16,0.55)-vec3f(time*0.018+drift.x,0,time*0.007+drift.y));
+        let curls=detail(cell*vec3f(1.38,0.21,1.23)+coarse*0.12-vec3f(time*0.03,0,time*0.01));
+        let sample_uv=clamp((cell.xz+(coarse.xy-0.5)*0.095+(curls.rb-0.5)*0.035)*64,vec2f(0.5),vec2f(63.5));
+        let coord=vec3f(sample_uv/vec2f(128,96),0.5/193);
+        let d=textureSampleLevel(atlas,filt,coord,0).w;
+        let bulge=clamp(0.12+0.44*d+(coarse.b-0.5)*0.64+(curls.r-0.5)*0.22,0.015,0.93);
+        let sheet=(1-smoothstep(bulge*0.22,bulge,cell.y))*smoothstep(0.0,0.08,cell.y+0.05);
+        let sigma=d*fluid.ground.w*sheet*smoothstep(0.17,0.75,0.55*coarse.r+0.45*curls.g);
+        if(sigma<0.0001){return vec4f(0);}
+        let ahead=textureSampleLevel(atlas,filt,vec3f(clamp(sample_uv+vec2f(-2.0,1.3),vec2f(0.5),vec2f(63.5))/vec2f(128,96),0.5/193),0).w;
+        let sun=exp(-ahead*max(0.0,bulge-cell.y)*fluid.optics.z);
+        let shade=mix(vec3f(0.105,0.135,0.16),vec3f(0.61,0.65,0.68),sun);
+        return vec4f(sigma*shade*(0.72+0.4*coarse.b),sigma);
     }
-    return vec4f(extinction*emission,extinction);
+    let extent=vec3f(64,96,48);
+    let atlas_size=vec3f(128,96,193);
+    let offset=vec3f(0,0,f32(1u+(slot-1u)*48u));
+    let pos=cell*vec3f(2.4,3.8,1.95)+fluid.sources[slot].xyz;
+    let coarse=detail(pos*vec3f(0.255,0.145,0.241)-vec3f(0,time*0.032,0));
+    let fine=detail(pos*vec3f(0.81,0.41,0.79)+coarse*0.064-vec3f(0,time*0.071,0));
+    // Sub-voxel displacement follows the resolved field. No emission exists
+    // outside advected reactants; smooth margins keep the bounds invisible.
+    let q=clamp(cell*extent+(coarse-0.5)*7.8+(fine-0.5)*2.85,vec3f(0.5),extent-0.5);
+    let coord=(q+offset)/atlas_size;
+    let heat=textureSampleLevel(atlas,filt,coord,0).w;
+    let mass=textureSampleLevel(atlas,filt,coord+vec3f(0.5,0,0),0);
+    let flame=mass.z;
+    let soot=mass.x;
+    if(max(flame,soot)<0.001){return vec4f(0);}
+    let filament=detail(pos*vec3f(1.3,0.56,1.35)+fine*0.09-vec3f(0,time*0.092,0));
+    let agitation=(coarse.b-0.5)*0.34+(fine.r-0.5)*0.26+(filament.z-0.5)*0.13;
+    let sheet=smoothstep(0.09,0.23,flame+agitation);
+    let reaction=sqrt(flame)*sheet*smoothstep(0.04,0.19,heat);
+    let fire_sigma=fluid.optics.w*reaction;
+    let smoke_sigma=soot*fluid.optics.y*smoothstep(0.18,0.82,coarse.g*0.6+fine.b*0.4);
+    let temperature=clamp((heat+agitation)*1.3,0,1);
+    let ember=mix(vec3f(0.66,0.009,0.001),vec3f(2.35,0.12,0.004),smoothstep(0.06,0.44,temperature));
+    let orange=mix(ember,vec3f(3.6,1.07,0.047),smoothstep(0.36,0.73,temperature));
+    let glow=mix(orange,vec3f(5.4,3.5,1.05),smoothstep(0.70,1.0,temperature))*fluid.optics.x;
+    var sunlight=1.0;
+    if(smoke_sigma>0.018 && fluid.optics.z>0.0){
+        let ray=vec3f(-1.8,3.4,1.9);
+        var optical_depth=0.0;
+        for(var j=1u;j<=3u;j++){
+            let light_q=clamp(q+ray*f32(j*j),vec3f(0.5),extent-0.5);
+            optical_depth+=textureSampleLevel(atlas,filt,(light_q+offset)/atlas_size+vec3f(0.5,0,0),0).x*0.19;
+        }
+        sunlight=exp(-optical_depth*fluid.optics.z);
+    }
+    let soot_color=mix(vec3f(0.021,0.025,0.036),vec3f(0.19,0.18,0.17),sunlight)+
+                   vec3f(0.95,0.19,0.025)*heat*heat*fluid.optics.x;
+    return vec4f(fire_sigma*glow+smoke_sigma*soot_color,fire_sigma+smoke_sigma);
+
 }
 
 @fragment fn fs_main(@builtin(position) pixel:vec4f)->@location(0) vec4f {
@@ -75,8 +101,8 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
     var t=max_ray;
     for(var i=0u;i<5u;i++){
         if(fluid.sources[i].w<=0){continue;}
-        let size=select(vec3f(1.65,2.85,1.4),vec3f(8,0.55,8),i==0u);
-        let low=fluid.sources[i].xyz-size*vec3f(0.5,0,0.5);
+        let size=select(vec3f(2.4,3.8,1.95),vec3f(8,0.67,8),i==0u);
+        let low=fluid.sources[i].xyz-size*vec3f(0.5,0,0.5)-vec3f(0,select(0.18,0.0,i==0u),0);
         let high=low+size;
         if(any(parallel & ((origin<low)|(origin>high)))){continue;}
         let a=(low-origin)*reciprocal; let b=(high-origin)*reciprocal;
@@ -90,6 +116,9 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
         }
     }
     var light=vec3f(0);var trans=1.0;
+    // Stratify neighbouring rays. A fixed screen-space phase suppresses coherent
+    // slicing without temporal shimmer when simulation time advances.
+    let sample_phase=0.14+0.72*fract(52.9829189*fract(dot(floor(pixel.xy),vec2f(0.06711056,0.00583715))));
     // At most ten endpoints. Skip empty spans; inside each span the source set
     // is constant. Most rays have just one field, requiring one sample per step.
     for(var segment=0u;segment<10u && t<max_ray && trans>=0.012;segment++){
@@ -107,11 +136,11 @@ fn medium(slot:u32, cell:vec3f)->vec4f {
         }
         if(active_mask!=0u){
             let span=next_t-t;
-            let stride=select(0.052,0.15,active_mask==1u);
-            let count=u32(clamp(ceil(span/stride),1.0,55.0));
+            let stride=select(0.027,0.082,active_mask==1u);
+            let count=u32(clamp(ceil(span/stride),1.0,104.0));
             let ds=span/f32(count);
             for(var k=0u;k<count;k++){
-                let pos=origin+dir*(t+(f32(k)+0.5)*ds);
+                let pos=origin+dir*(t+(f32(k)+sample_phase)*ds);
                 var summed=vec4f(0);
                 var bits=active_mask;
                 while(bits!=0u){
