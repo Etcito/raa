@@ -187,6 +187,8 @@ export interface Engine {
    * @throws RaaError `fog.unknown_preset` (name is not a {@link FogPreset}), `fog.invalid` (field
    *   out of range or non-finite; names the field), `api.invalid_argument` (argument is not an object).
    */
+  /** Ground smoke then four optional flames, each [worldX, floorY, worldZ, strength]. Empty resets. */
+  setFluidSources(values: Float32Array): void;
   setFog(settings: FogSettings): void;
 
   /**

@@ -13,6 +13,7 @@
 
 mod desc;
 mod feature;
+mod fluid;
 mod shaders;
 
 pub mod integral;

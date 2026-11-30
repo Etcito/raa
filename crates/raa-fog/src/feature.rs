@@ -63,6 +63,8 @@ fn state_busy() -> RaaError {
 
 /// State shared by the pass and every clone of a `FogHandle`.
 struct FogState {
+    sources: [f32; crate::fluid::LANES],
+    reset: bool,
     desc: FogDesc,
 }
 
@@ -187,6 +189,8 @@ struct HdrGroup {
 
 /// The `fog` render pass.
 struct FogPass {
+    fluid: Option<crate::fluid::Fluid>,
+    dt: f32,
     state: SharedFog,
     lit: LitHandle,
     private_layout: wgpu::BindGroupLayout,
@@ -245,12 +249,18 @@ impl FeaturePass for FogPass {
     /// `resize` rebuilds them.
     fn release(&mut self, _gpu: &GpuContext) {
         self.groups.clear();
+        if let Some(fluid) = &mut self.fluid {
+            fluid.resize();
+        }
         self.bound_group = None;
     }
 
     /// Rebuilds the private bind group of both HDR chain textures over the new depth.
     fn resize(&mut self, gpu: &GpuContext, targets: &Targets) {
         self.bound_group = None;
+        if let Some(fluid) = &mut self.fluid {
+            fluid.resize();
+        }
         let device = gpu.device();
         let hdr = targets.hdr();
         self.groups = vec![
@@ -268,6 +278,7 @@ impl FeaturePass for FogPass {
 
     /// Writes the description into the env fog fields when it changed (or after enabling).
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
+        self.dt = ctx.dt_s.clamp(0.0, 0.05);
         let desc = self.state.try_borrow().map_err(|_| state_busy())?.desc;
         let lighting = &mut *ctx.lighting;
         sync_env(desc, &mut self.written, || lighting.env_mut());
@@ -317,6 +328,16 @@ impl FeaturePass for FogPass {
         pass.draw(0..3, 0..1);
         drop(pass);
         hdr.swap();
+        let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+        if state.reset {
+            self.fluid = None;
+            state.reset = false;
+        }
+        if state.sources.chunks_exact(4).any(|s| s[3] > 0.0) {
+            self.fluid
+                .get_or_insert_with(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit))
+                .record(ctx, &self.lit, &state.sources, self.dt);
+        }
         let (width, height) = ctx.targets.size();
         ctx.resources.publish(
             NAME,
@@ -367,8 +388,12 @@ impl FogFeature {
         });
         let state = Rc::new(RefCell::new(FogState {
             desc: FogDesc::default(),
+            sources: [0.0; crate::fluid::LANES],
+            reset: false,
         }));
         p.add(Box::new(FogPass {
+            fluid: None,
+            dt: 0.0,
             state: state.clone(),
             lit: handle,
             private_layout,
@@ -389,6 +414,25 @@ pub struct FogHandle {
 }
 
 impl FogHandle {
+    /// World-space centres and injection strengths for a ground vent and up to four flames.
+    pub fn set_fluid_sources(&self, values: &[f32]) -> Result<(), RaaError> {
+        if values.len() > crate::fluid::LANES
+            || !values.len().is_multiple_of(4)
+            || values.iter().any(|v| !v.is_finite())
+            || values.chunks_exact(4).any(|s| !(0.0..=4.0).contains(&s[3]))
+        {
+            return Err(refusal(
+                "post.invalid",
+                "fluid sources must be up to five finite xyzw tuples with strengths in [0,4]",
+            ));
+        }
+        let mut state = self.state.try_borrow_mut().map_err(|_| state_busy())?;
+        state.sources.fill(0.0);
+        state.sources[..values.len()].copy_from_slice(values);
+        state.reset |= values.chunks_exact(4).all(|s| s[3] == 0.0);
+        Ok(())
+    }
+
     /// Replaces the description after `FogDesc::validate` (`post.invalid`; the stored
     /// description is unchanged on refusal). `pipeline.busy` on a re-entrant call.
     pub fn set(&self, d: FogDesc) -> Result<(), RaaError> {
@@ -415,6 +459,8 @@ mod tests {
         let handle = FogHandle {
             state: Rc::new(RefCell::new(FogState {
                 desc: FogDesc::default(),
+                sources: [0.0; crate::fluid::LANES],
+                reset: false,
             })),
         };
         let haze = FogDesc::preset("haze").unwrap();

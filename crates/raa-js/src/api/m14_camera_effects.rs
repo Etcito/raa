@@ -388,6 +388,14 @@ impl Engine {
         self.with_state(|_, st| apply_fog(st, &settings))
     }
 
+    /// Configures one ground vent followed by up to four local fire domains (world xyz + strength).
+    #[wasm_bindgen(js_name = setFluidSources)]
+    pub fn set_fluid_sources(&mut self, values: &[f32]) -> Result<(), JsValue> {
+        self.with_state(|_, st| {
+            st.features.require_mut::<FogHandle>("fog")?.set_fluid_sources(values)
+        })
+    }
+
     /// Sets the colour grading: `preset` ('neutral' | 'candy' | 'ice' | 'jungle' | 'neon')
     /// first, then `{temperature?, tint?, exposure?, contrast?, saturation?, vibrance?,
     /// lift?, gamma?, gain?, shadowsTint?, highlightsTint?, splitBalance?, vignette?}` over
