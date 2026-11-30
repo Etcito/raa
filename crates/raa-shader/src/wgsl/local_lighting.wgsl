@@ -110,6 +110,11 @@ fn raa_screen_shadow_surface(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     return v.xyz / v.w;
 }
 
+fn raa_screen_shadow_off_receiver_plane(sample: vec3<f32>, receiver: vec3<f32>, normal: vec3<f32>) -> bool {
+    let tolerance = clamp(0.020 - sample.z * 0.006, 0.035, 0.075);
+    return abs(dot(sample - receiver, normal)) > tolerance;
+}
+
 fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(raa_contact_tex));
     if min(size.x, size.y) <= 1.0 { return 1.0; }
@@ -160,13 +165,12 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
     var previous_t = 0.0;
     var previous_valid = false;
     for (var i = 0u; i < steps; i += 1u) {
-        let t0 = mix(first, end, f32(i) / f32(steps));
-        let t1 = mix(first, end, f32(i + 1u) / f32(steps));
-        let t = (t0 + t1) * 0.5;
+        let t = mix(first, end, (f32(i) + 0.5) / f32(steps));
         let uv = uv_start + uv_delta * t;
         let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
         if edge <= 0.0 { continue; }
-        let surface_depth = -raa_screen_shadow_surface(uv, size).z;
+        let surface = raa_screen_shadow_surface(uv, size);
+        let surface_depth = -surface.z;
         if surface_depth <= 0.0 {
             in_front = true;
             candidate = 0.0;
@@ -174,14 +178,6 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
             previous_valid = false;
             continue;
         }
-        let ray_z0 = mix(view_z_over_w.x, view_z_over_w.y, t0) / mix(inv_w.x, inv_w.y, t0);
-        let ray_z1 = mix(view_z_over_w.x, view_z_over_w.y, t1) / mix(inv_w.x, inv_w.y, t1);
-        let gap_min = min(ray_z0, ray_z1) - surface_depth;
-        let gap_max = max(ray_z0, ray_z1) - surface_depth;
-        // Evaluate the ray interval against a finite depth slab at this pixel. A crossing
-        // between samples now contributes, while an interval wholly behind a foreground
-        // silhouette still misses. At a crossing, estimate where the bias slab is reached.
-        let thickness = clamp(0.055 + 4.0 * bias, 0.065, 0.20);
         let center_depth = mix(view_z_over_w.x, view_z_over_w.y, t) / mix(inv_w.x, inv_w.y, t);
         let gap = center_depth - surface_depth;
 
@@ -220,9 +216,8 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
             let hit_distance = reach * crossing * inv_w.y / mix(inv_w.x, inv_w.y, crossing);
             // Depth quantization and texel rounding can change the sign on the receiver's
             // own face at grazing angles. A genuine separate blocker departs from its plane.
-            let plane_distance = abs(dot(crossing_surface - receiver, normal));
-            let plane_tolerance = clamp(0.020 - crossing_surface.z * 0.006, 0.035, 0.075);
-            if hit_distance > 0.03 && crossing * pixel_span > 2.0 && plane_distance > plane_tolerance {
+            if hit_distance > 0.03 && crossing * pixel_span > 2.0
+                && raa_screen_shadow_off_receiver_plane(crossing_surface, receiver, normal) {
                 occlusion = max(occlusion, confidence * smoothstep(0.0, 0.04, hit_edge)
                     * (1.0 - smoothstep(6.0, 8.0, hit_distance)));
             }
@@ -234,12 +229,13 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         // not shadow the receiver merely because the projected ray passes under it.
         let silhouette_depth = clamp(0.45 + 6.0 * bias, 0.47, 0.65);
         let face_tolerance = clamp(6.0 * bias, 0.045, 0.16);
-        if candidate > 0.0 && gap > bias
+        let off_receiver = raa_screen_shadow_off_receiver_plane(surface, receiver, normal);
+        if candidate > 0.0 && gap > bias && off_receiver
             && abs(surface_depth - candidate_depth) <= face_tolerance {
             occlusion = max(occlusion, candidate);
         }
         candidate = 0.0;
-        if gap <= bias {
+        if gap <= bias || !off_receiver {
             in_front = true;
         } else if in_front && gap >= 2.0 * bias {
             in_front = false;
@@ -255,18 +251,6 @@ fn raa_screen_shadow(light: LightGpu, p: vec3<f32>, n: vec3<f32>) -> f32 {
         previous_gap = gap;
         previous_t = t;
         previous_valid = true;
-        if occlusion >= 0.995 { break; }
-        let hit = smoothstep(bias, 3.0 * bias, gap_max)
-            * (1.0 - smoothstep(thickness * 0.5, thickness, gap_min));
-        if hit <= 0.0 { continue; }
-        let across = gap_max - gap_min;
-        let within = select(0.5, clamp((3.0 * bias - (ray_z0 - surface_depth))
-            / select(1.0, ray_z1 - ray_z0, across > 1e-6), 0.0, 1.0), across > 1e-6);
-        let closest = mix(t0, t1, within);
-        let distance_on_ray = reach * closest * inv_w.y / mix(inv_w.x, inv_w.y, closest);
-        let edge_fade = smoothstep(0.0, 0.04, edge);
-        let ray_fade = 1.0 - smoothstep(6.0, 8.0, distance_on_ray);
-        occlusion = max(occlusion, hit * edge_fade * ray_fade);
         if occlusion >= 0.995 { break; }
     }
     return 1.0 - occlusion;
