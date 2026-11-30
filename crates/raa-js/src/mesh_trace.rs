@@ -118,6 +118,9 @@ pub(crate) fn prepare(
         }
     }
     if !active && !spherical && !ddgi && !nrc {
+        if view == 0 {
+            handle.borrow_mut().clear_capacity_warning();
+        }
         return Ok(());
     }
     let lit = st.lit.handle();

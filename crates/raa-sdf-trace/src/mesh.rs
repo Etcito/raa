@@ -532,6 +532,7 @@ impl MeshTraceScene {
                 });
                 return Ok(());
             }
+            self.capacity_warning = None;
             return Err(error);
         }
         self.capacity_warning = None;
@@ -560,6 +561,10 @@ impl MeshTraceScene {
             }
         }
         Ok(())
+    }
+
+    pub fn clear_capacity_warning(&mut self) {
+        self.capacity_warning = None;
     }
 
     pub fn capacity_warning(&self) -> Option<&str> {
