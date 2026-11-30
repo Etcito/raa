@@ -41,7 +41,7 @@ use raa_pipeline::{
     RecordCtx, Targets,
 };
 use raa_shader::{
-    LIGHT_GPU_SIZE, MAX_LOCAL_LIGHTS, PassKind, VARIANT_FLAG_DEPTH_ONLY,
+    ImpostorStage, LIGHT_GPU_SIZE, MAX_LOCAL_LIGHTS, PassKind, VARIANT_FLAG_DEPTH_ONLY,
     VARIANT_FLAG_FORWARD_LAYER_INTERLACED, VARIANT_FLAG_FORWARD_LAYER_SIGNALS,
     VARIANT_FLAG_FORWARD_LAYERS, VARIANT_FLAG_NO_AREA_LIGHTS, VariantKey,
 };
@@ -365,6 +365,28 @@ fn draw_lit<'a>(
     Ok(())
 }
 
+/// The one instanced draw of all impostor placements. Their atlas takes group 2 and the
+/// pipeline the opaque lighting layout; the caller's lighting group 1 is restored.
+#[allow(clippy::too_many_arguments)]
+fn draw_impostors(
+    gpu: &GpuContext,
+    pass: &mut wgpu::RenderPass<'_>,
+    lit: &LitHandle,
+    lighting: &LightingResources,
+    stage: ImpostorStage,
+    msaa: u32,
+    flags: u32,
+    spec: &PipelineSpec,
+) -> Result<(), RaaError> {
+    if lit.impostor_instances(stage) == 0 {
+        return Ok(());
+    }
+    pass.set_bind_group(1, lighting.opaque_bind_group(), &[]);
+    lit.record_impostors(gpu, pass, stage, msaa, flags, spec)?;
+    pass.set_bind_group(1, lighting.bind_group(), &[]);
+    Ok(())
+}
+
 /// [`VARIANT_FLAG_NO_AREA_LIGHTS`] when no light record of this frame is an area light (kind 3
 /// at byte 52 of `LightGpu`), else 0. Records past the active count are also scanned, so a
 /// stale area record only keeps the full variant. Switching between the two variants compiles
@@ -498,6 +520,16 @@ impl FeaturePass for Prepass {
             DrawSource::Camera(extra_flags),
             Draws::All,
             false,
+        )?;
+        draw_impostors(
+            ctx.gpu,
+            &mut pass,
+            &self.lit,
+            ctx.lighting,
+            ImpostorStage::Prepass,
+            1,
+            0,
+            &self.specs.culled,
         )
     }
 }
@@ -799,6 +831,16 @@ impl ForwardPass {
                 Draws::All,
                 true,
             )?;
+            draw_impostors(
+                ctx.gpu,
+                &mut pass,
+                &self.lit,
+                ctx.lighting,
+                ImpostorStage::Forward,
+                self.msaa,
+                area_free_flag(ctx.lighting) | mode.variant_flags(),
+                &specs.culled,
+            )?;
         }
         let em = &self.layers[ForwardLayers::EM];
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -903,6 +945,16 @@ impl ForwardPass {
             DrawSource::Reflection(view),
             Draws::All,
             false,
+        )?;
+        draw_impostors(
+            ctx.gpu,
+            &mut pass,
+            &self.lit,
+            ctx.lighting,
+            ImpostorStage::Forward,
+            1,
+            0,
+            &self.specs.culled,
         )
     }
 
@@ -982,6 +1034,16 @@ impl ForwardPass {
             DrawSource::Camera(flags),
             Draws::Foliage,
             true,
+        )?;
+        draw_impostors(
+            ctx.gpu,
+            &mut pass,
+            &self.lit,
+            ctx.lighting,
+            ImpostorStage::Forward,
+            self.msaa,
+            flags,
+            &self.specs.culled,
         )?;
         if let (Some(view), Some(targets)) = (reflection, self.reflection.as_ref()) {
             targets.composite(ctx.gpu, &mut pass, &self.lit, view);

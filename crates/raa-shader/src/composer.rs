@@ -5,12 +5,13 @@ use std::borrow::Cow;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 use crate::error::ShaderError;
-use crate::ids::{PassKind, SlotId, VariantKey};
+use crate::ids::{MaterialFnId, PassKind, SlotId, VariantKey};
 use crate::registry::MaterialFnRegistry;
 use crate::{
     CLOUD_SHADOW_WGSL, DEPTH_WGSL, LIB_WGSL, LOCAL_LIGHTING_WGSL, PASS_FORWARD_WGSL,
     PASS_FURSHELL_WGSL, PASS_PREPASS_WGSL, PASS_SHADOW_WGSL, PASS_TRANSPARENT_WGSL,
     PASS_VG_GBUFFER_WGSL, PASS_VG_SHADE_WGSL, PRELUDE_WGSL, VARIANT_FLAG_DEPTH_ONLY,
+    VARIANT_FLAG_FORWARD_LAYER_INTERLACED, VARIANT_FLAG_FORWARD_LAYER_SIGNALS,
     VARIANT_FLAG_FORWARD_LAYERS, VG_SURFACE_WGSL,
 };
 
@@ -29,6 +30,30 @@ const FOLIAGE_TRANSLUCENT_CLASSES: u32 = 3;
 /// FNV-1a 64-bit offset basis and prime.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Octahedral impostor runtime parts, assembled by [`Composer::compose_impostor`] only.
+const IMPOSTOR_WGSL: &str = include_str!("wgsl/pass_impostor.wgsl");
+
+/// The pipeline stage of [`Composer::compose_impostor`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ImpostorStage {
+    /// Depth, normal, material and motion targets; atlas in group 2.
+    Prepass,
+    /// The shared opaque lighting into the HDR target; atlas in group 2.
+    Forward,
+    /// Depth only through an alpha-tested fragment; caster in group 2, atlas in group 3.
+    Shadow,
+}
+
+impl ImpostorStage {
+    /// The bind group of the impostor atlas in this stage's modules.
+    pub const fn atlas_group(self) -> u32 {
+        match self {
+            ImpostorStage::Prepass | ImpostorStage::Forward => 2,
+            ImpostorStage::Shadow => 3,
+        }
+    }
+}
 
 /// Implementation of one slot function (S11). `wgsl` defines exactly
 /// [`SlotId::fn_name`] plus private helpers prefixed `raa_<provider>_`.
@@ -152,6 +177,65 @@ impl Composer {
             key,
             Some(include_str!("wgsl/pass_billboard_bake.wgsl")),
         )
+    }
+
+    /// Composes the octahedral impostor bake: the vertex stage of the billboard bake with
+    /// albedo/coverage, object normal/roughness, depth/metallic/AO and linear emissive
+    /// targets. The pipeline depth tests an orthographic view and clears colour to zero.
+    pub fn compose_impostor_bake(
+        &self,
+        reg: &MaterialFnRegistry,
+        key: &VariantKey,
+    ) -> Result<String, ShaderError> {
+        let bake = include_str!("wgsl/pass_billboard_bake.wgsl");
+        let vertex = &bake[..bake
+            .find("struct RaaBakeTargets")
+            .expect("the billboard bake declares RaaBakeTargets")];
+        let body = format!("{vertex}{}", include_str!("wgsl/pass_impostor_bake.wgsl"));
+        self.compose_pass(reg, key, Some(&body))
+    }
+
+    /// Composes the octahedral impostor runtime of `stage`. It does not depend on any
+    /// source material: the standard-model surface comes from the baked atlas, and Forward
+    /// shades it with the same `raa_opaque_lighting` and slot providers as opaque meshes.
+    pub fn compose_impostor(
+        &self,
+        reg: &MaterialFnRegistry,
+        stage: ImpostorStage,
+        msaa: u32,
+        flags: u32,
+    ) -> Result<String, ShaderError> {
+        let part = |name| marked_part(IMPOSTOR_WGSL, "// raa impostor part: ", name);
+        let common = part("common").replace("RAA_IMP_GROUP", &stage.atlas_group().to_string());
+        let (pass, body) = match stage {
+            ImpostorStage::Prepass => (
+                PassKind::Prepass,
+                format!("{common}{}{}", part("camera"), part("prepass")),
+            ),
+            ImpostorStage::Forward => {
+                let entry = if flags & VARIANT_FLAG_FORWARD_LAYERS == 0 {
+                    part("forward").to_string()
+                } else {
+                    impostor_layers(part("layers"), flags)
+                };
+                (
+                    PassKind::Forward,
+                    format!(
+                        "{}\n{common}{}{entry}",
+                        include_str!("wgsl/opaque_lighting.wgsl"),
+                        part("camera"),
+                    ),
+                )
+            }
+            ImpostorStage::Shadow => (PassKind::Shadow, format!("{common}{}", part("shadow"))),
+        };
+        let key = VariantKey {
+            material_fn: MaterialFnId::STANDARD,
+            pass,
+            msaa,
+            flags,
+        };
+        self.compose_pass(reg, &key, Some(&body))
     }
 
     /// Composes the unlit foliage reference shader: `vs_main` and `fs_main` evaluate the
@@ -561,15 +645,42 @@ fn unparenthesised_mixes(source: &str) -> Vec<String> {
     found
 }
 
+/// The "layers" entry part with the extra targets of the forward layers mode in `flags`.
+fn impostor_layers(part: &str, flags: u32) -> String {
+    let (targets, writes) = if flags & VARIANT_FLAG_FORWARD_LAYER_INTERLACED != 0 {
+        (
+            "@location(4) e: vec4<f32>,",
+            "out.e = vec4<f32>(0.0, 0.0, 0.0, signal);",
+        )
+    } else if flags & VARIANT_FLAG_FORWARD_LAYER_SIGNALS != 0 {
+        (
+            "@location(4) e: vec4<f32>,\n    @location(5) residual: vec4<f32>,",
+            "out.e = vec4<f32>(0.0);\n    out.residual = vec4<f32>(0.0);",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "const RAA_IMP_INTERLACED: u32 = {VARIANT_FLAG_FORWARD_LAYER_INTERLACED}u;\n{}",
+        part.replace("RAA_IMP_EXTRA_TARGETS", targets)
+            .replace("RAA_IMP_EXTRA_WRITES", writes)
+    )
+}
+
 /// The text of the `// raa foliage part: <name>` section of foliage_material.wgsl, up to
 /// the next part marker; empty when the part does not exist.
 fn foliage_part(name: &str) -> &'static str {
-    let marker = format!("// raa foliage part: {name}\n");
-    let start = FOLIAGE_MATERIAL_WGSL
+    marked_part(FOLIAGE_MATERIAL_WGSL, "// raa foliage part: ", name)
+}
+
+/// The text after the line `<prefix><name>` up to the next `prefix`.
+fn marked_part(source: &'static str, prefix: &str, name: &str) -> &'static str {
+    let marker = format!("{prefix}{name}\n");
+    let start = source
         .find(&marker)
-        .map_or(FOLIAGE_MATERIAL_WGSL.len(), |i| i + marker.len());
-    let rest = &FOLIAGE_MATERIAL_WGSL[start..];
-    &rest[..rest.find("// raa foliage part: ").unwrap_or(rest.len())]
+        .map_or(source.len(), |i| i + marker.len());
+    let rest = &source[start..];
+    &rest[..rest.find(prefix).unwrap_or(rest.len())]
 }
 
 /// Entry points of `pass`.

@@ -424,7 +424,9 @@ pub(crate) fn fail_billboard_record(
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{detach_bake_groups, frame, install, prepare_billboard_groups};
+pub(crate) use web::{
+    claimed_instances, detach_bake_groups, frame, install, prepare_billboard_groups, viewport_size,
+};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -461,8 +463,27 @@ mod web {
         Ok(())
     }
 
+    /// The instances whose visibility billboard groups own.
+    pub(crate) fn claimed_instances(st: &EngineState) -> BTreeSet<u32> {
+        st.features
+            .get::<BillboardGroupRegistry>()
+            .map_or_else(BTreeSet::new, |registry| {
+                registry
+                    .groups
+                    .values()
+                    .flat_map(|r| {
+                        r.config
+                            .full
+                            .iter()
+                            .copied()
+                            .chain(std::iter::once(r.config.proxy))
+                    })
+                    .collect()
+            })
+    }
+
     /// The backing-pixel size of `view`: its viewport rectangle of the canvas size.
-    fn viewport_size(st: &EngineState, view: usize) -> (u32, u32) {
+    pub(crate) fn viewport_size(st: &EngineState, view: usize) -> (u32, u32) {
         let canvas = st
             .features
             .get::<BillboardFrameSize>()
@@ -808,6 +829,18 @@ mod web {
 
     fn apply(st: &mut EngineState, id: &str, desc: &JsValue) -> Result<(), RaaError> {
         let config = parse_desc(desc)?;
+        let impostors = crate::api::m39_octahedral_impostors::claimed_instances(st);
+        if let Some(config) = &config
+            && config
+                .full
+                .iter()
+                .chain(std::iter::once(&config.proxy))
+                .any(|handle| impostors.contains(handle))
+        {
+            return Err(invalid(
+                "an instance belongs to an octahedral impostor group",
+            ));
+        }
         let roots = live_roots(st);
         let instances = live_instances(st);
         let prior = st

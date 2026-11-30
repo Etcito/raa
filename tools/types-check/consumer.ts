@@ -1,6 +1,11 @@
 // Consumer fixture of the shipped @etcito/raa declarations (npm run typecheck:types).
 // Every v0 loadRaa option of packages/raa/index.js must be callable here without a cast.
-import { loadRaa } from '@etcito/raa';
+import { loadRaa,
+  OctahedralImpostorDesc,
+  OctahedralImpostorGroupDesc,
+  OctahedralImpostorGroupState,
+  OctahedralImpostorStats,
+} from '@etcito/raa';
 import type {
   Engine,
   FoliageAssetInfo,
@@ -108,4 +113,41 @@ export function foliageRefused(engine: Engine): void {
   engine.removeFoliage('4');
   // @ts-expect-error a descriptor lacks the required material lease
   void engine.prepareFoliage({ ...foliageDesc, material: undefined });
+}
+
+export async function octahedralImpostorConsumers(engine: Engine): Promise<void> {
+  const desc: OctahedralImpostorDesc = {
+    key: 'tree@1',
+    root: 1,
+    instances: [1, 2],
+    grid: 8,
+    resolution: 128,
+    budgetMiB: 8,
+    persist: true,
+  };
+  const atlas: number = await engine.prepareOctahedralImpostor(desc);
+  const data: Uint8Array = engine.exportOctahedralImpostor(atlas);
+  await engine.prepareOctahedralImpostor({ ...desc, material: 3, data });
+  const group: OctahedralImpostorGroupDesc = {
+    root: 4,
+    full: [5],
+    atlas,
+    switchPixels: 96,
+    hysteresisPixels: 16,
+  };
+  engine.setOctahedralImpostorGroup('tree-1', group);
+  engine.setOctahedralImpostorGroup('tree-1', { ...group, level: 1, castShadow: false });
+  engine.setOctahedralImpostorGroup('tree-1', null);
+  const state: OctahedralImpostorGroupState | null = engine.octahedralImpostorGroupState('tree-1');
+  engine.setOctahedralImpostorAtlasBudget(128);
+  const stats: OctahedralImpostorStats = engine.octahedralImpostorStats();
+  const triangles: 2 = stats.trianglesPerInstance;
+  engine.releaseOctahedralImpostor(atlas);
+  // @ts-expect-error resolution is one of four sizes
+  void engine.prepareOctahedralImpostor({ ...desc, resolution: 100 });
+  // @ts-expect-error the engine owns the quad: there is no proxy handle
+  engine.setOctahedralImpostorGroup('tree-1', { ...group, proxy: 2 });
+  // @ts-expect-error level is 'auto', 0 or 1
+  engine.setOctahedralImpostorGroup('tree-1', { ...group, level: 2 });
+  void [state, triangles];
 }

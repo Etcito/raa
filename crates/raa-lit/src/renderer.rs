@@ -549,6 +549,42 @@ struct BakeSource {
     extra: InstanceExtra,
 }
 
+/// The complete source draws of a bake in the source-root frame.
+pub(crate) struct BakeSet {
+    sources: Vec<BakeSource>,
+    pub(crate) bounds: Aabb,
+}
+
+/// The private GPU submission state of a [`BakeSet`]: records, bindings and one pipeline
+/// per source draw.
+pub(crate) struct BakeDraws {
+    pub(crate) buffers: SourceDrawBuffers,
+    lighting: wgpu::BindGroup,
+    draws: Vec<(MeshId, wgpu::RenderPipeline)>,
+}
+
+impl BakeDraws {
+    /// Draws every source, in LOD0 order, into a bake pass.
+    pub(crate) fn record(
+        &self,
+        handle: &LitHandle,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> Result<(), RaaError> {
+        pass.set_bind_group(0, &self.buffers.bind, &[]);
+        pass.set_bind_group(1, &self.lighting, &[]);
+        for (i, (mesh, pipeline)) in self.draws.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            let count = handle.bake_bind_mesh(pass, *mesh, &self.buffers.ids)?;
+            pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
+        }
+        Ok(())
+    }
+}
+
+/// The bake shader composer of one material variant.
+pub(crate) type BakeCompose =
+    fn(&Composer, &MaterialFnRegistry, &VariantKey) -> Result<String, raa_shader::ShaderError>;
+
 /// Depth state and format of the bake's own depth attachment.
 const BAKE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -598,15 +634,16 @@ fn bake_buffer(
     buffer
 }
 
-/// The bake's draw pipeline for one (material function, double-sided) pair: the unlit
-/// bake shader of `compose_billboard_bake`, the standard lit group layouts and vertex
-/// buffers, three rgba8unorm colour targets and depth Less.
+/// The bake's draw pipeline for one (material function, double-sided) pair: an unlit
+/// bake shader, the standard lit group layouts and vertex buffers, one colour target per
+/// `formats` entry and depth Less.
 fn bake_pipeline(
     gpu: &GpuContext,
     module: &wgpu::ShaderModule,
     frame_layout: &wgpu::BindGroupLayout,
     lighting_layout: &wgpu::BindGroupLayout,
     double_sided: bool,
+    formats: &[wgpu::TextureFormat],
 ) -> wgpu::RenderPipeline {
     let device = gpu.device();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -615,13 +652,16 @@ fn bake_pipeline(
         immediate_size: 0,
     });
     let buffers = crate::handle::bake_vertex_buffer_layouts();
-    let targets = [ATLAS_FORMAT; 3].map(|format| {
-        Some(wgpu::ColorTargetState {
-            format,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|&format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
         })
-    });
+        .collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("raa.lit.billboard_bake.pipeline"),
         layout: Some(&layout),
@@ -1146,126 +1186,21 @@ impl LitRenderer {
             }
         }
 
-        scene.update_world();
-        let mut list = RenderList::with_capacity(scene.instance_count());
-        let mut item_tags = Vec::with_capacity(scene.instance_count());
-        let mut item_slots = Vec::with_capacity(scene.instance_count());
-        scene.build_all_render_list_slots(&mut list, &mut item_tags, &mut item_slots);
-        let handle = self.handle();
-
-        let mut sources: Vec<BakeSource> = Vec::new();
-        let mut bounds = Aabb::EMPTY;
-        let mut material_count = 1u32;
-        let mut seen = vec![false; requested.len()];
-        for (i, item) in list.items.iter().enumerate() {
-            let tag = item_tags[i];
-            let Some(group) = requested.iter().position(|&t| t == tag) else {
-                continue;
-            };
-            seen[group] = true;
-            let model = root_inverse * item.world;
-            let mut record = [0u8; INSTANCE_GPU_SIZE];
-            write_instance_record(&mut record, &model, item.material.0, tag, 0);
-            let extra = self.extras.get(&tag).copied().unwrap_or_default();
-            let item_bounds = handle
-                .mesh_bounds(item.mesh)
-                .map(|b| b.transform(&model))
-                .unwrap_or_else(|| {
-                    let p = model.transform_point(Vec3::ZERO);
-                    Aabb { min: p, max: p }
-                });
-            bounds = bounds.union(&item_bounds);
-            material_count = material_count.max(item.material.0.saturating_add(1));
-            sources.push(BakeSource {
-                mesh: item.mesh,
-                material: item.material.0,
-                record,
-                extra,
-            });
-        }
-        for (i, &tag) in requested.iter().enumerate() {
-            if !seen[i] {
-                return Err(bake_error(format!(
-                    "billboard tag {tag} has no submitted draw"
-                )));
-            }
-        }
-        if sources.is_empty() {
-            return Err(bake_error("the billboard bake has no source draws".into()));
-        }
-        let framing = billboard_framing(&bounds)
+        let set = self
+            .bake_sources(scene, &requested, root_inverse)
+            .map_err(|message| bake_error(format!("billboard {message}")))?;
+        let framing = billboard_framing(&set.bounds)
             .ok_or_else(|| bake_error("the billboard source bounds are empty".into()))?;
-
-        // Material records and their draw class, in the bake's own buffer.
-        let mut material_bytes =
-            Vec::with_capacity(material_count as usize * SURFACE_MATERIAL_GPU_SIZE);
-        let mut material_classes = Vec::with_capacity(material_count as usize);
-        {
-            let materials = self.materials();
-            for id in 0..material_count {
-                let record = materials.get(MaterialId(id)).cloned().unwrap_or_default();
-                material_classes.push((
-                    MaterialClass::of(&record).material_fn,
-                    record.flags & FLAG_DOUBLE_SIDED != 0,
-                ));
-                record.write_gpu(&mut material_bytes);
-            }
-        }
-
-        let frame_layout = handle.frame_layout();
-        let lighting_layout = handle.lighting_layout();
-        let mut pipelines: HashMap<(u32, bool), wgpu::RenderPipeline> = HashMap::new();
-        for &(fn_id, double_sided) in &material_classes {
-            if pipelines.contains_key(&(fn_id.0, double_sided)) {
-                continue;
-            }
-            let key = VariantKey {
-                material_fn: fn_id,
-                pass: PassKind::Prepass,
-                msaa: 1,
-                flags: if double_sided { FLAG_DOUBLE_SIDED } else { 0 },
-            };
-            let wgsl = {
-                let composer = self.composer();
-                let fns = self.fns();
-                composer.compose_billboard_bake(&fns, &key)
-            }
-            .map_err(bake_shader_error)?;
-            Composer::validate(&wgsl).map_err(bake_shader_error)?;
-            let module = gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("raa.lit.billboard_bake"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-                });
-            let pipeline =
-                bake_pipeline(gpu, &module, &frame_layout, &lighting_layout, double_sided);
-            pipelines.insert((fn_id.0, double_sided), pipeline);
-        }
-
+        let handle = self.handle();
         let mut targets = BillboardTargets::new(gpu, input.resolution)?;
-        let mut instance_bytes = Vec::with_capacity(sources.len() * INSTANCE_GPU_SIZE);
-        let mut extra_bytes = Vec::with_capacity(sources.len() * INSTANCE_EXTRA_GPU_SIZE);
-        let mut id_bytes = Vec::with_capacity(sources.len() * 4);
-        for (i, src) in sources.iter().enumerate() {
-            instance_bytes.extend_from_slice(&src.record);
-            let mut extra = Vec::with_capacity(INSTANCE_EXTRA_GPU_SIZE);
-            src.extra.write_gpu(&mut extra);
-            extra_bytes.extend_from_slice(&extra);
-            id_bytes.extend_from_slice(&(i as u32).to_le_bytes());
-        }
-        let buffers = SourceDrawBuffers::new(
+        let draws = self.bake_draws(
             gpu,
-            &handle,
-            &material_bytes,
-            &instance_bytes,
-            &extra_bytes,
-            &id_bytes,
-        );
-        let lighting = {
-            let pipeline = self.pipeline.try_borrow().map_err(|_| pipeline_busy())?;
-            pipeline.lighting().bind_group().clone()
-        };
+            &set,
+            None,
+            Composer::compose_billboard_bake,
+            &[ATLAS_FORMAT; 3],
+        )?;
+        let buffers = &draws.buffers;
 
         let render = (|| -> Result<(), RaaError> {
             let mut encoder =
@@ -1311,17 +1246,7 @@ impl LitRenderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_bind_group(0, &buffers.bind, &[]);
-                    pass.set_bind_group(1, &lighting, &[]);
-                    for (i, src) in sources.iter().enumerate() {
-                        let (fn_id, double_sided) = material_classes[src.material as usize];
-                        let pipeline = pipelines
-                            .get(&(fn_id.0, double_sided))
-                            .expect("every material class built its pipeline");
-                        pass.set_pipeline(pipeline);
-                        let count = handle.bake_bind_mesh(&mut pass, src.mesh, &buffers.ids)?;
-                        pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
-                    }
+                    draws.record(&handle, &mut pass)?;
                 }
                 targets.encode_tile(&mut encoder, direction)?;
             }
@@ -1358,6 +1283,173 @@ impl LitRenderer {
                 extent: images.extent,
             })
         })
+    }
+
+    /// The complete render list entries of `tags`, hidden ones included, in the frame of
+    /// `root_inverse`. The error text names the first tag without a draw.
+    pub(crate) fn bake_sources(
+        &self,
+        scene: &mut Scene,
+        requested: &[u32],
+        root_inverse: raa_math::Mat4,
+    ) -> Result<BakeSet, String> {
+        scene.update_world();
+        let mut list = RenderList::with_capacity(scene.instance_count());
+        let mut item_tags = Vec::with_capacity(scene.instance_count());
+        let mut item_slots = Vec::with_capacity(scene.instance_count());
+        scene.build_all_render_list_slots(&mut list, &mut item_tags, &mut item_slots);
+        let handle = self.handle();
+
+        let mut sources: Vec<BakeSource> = Vec::new();
+        let mut bounds = Aabb::EMPTY;
+        let mut seen = vec![false; requested.len()];
+        for (i, item) in list.items.iter().enumerate() {
+            let tag = item_tags[i];
+            let Some(group) = requested.iter().position(|&t| t == tag) else {
+                continue;
+            };
+            seen[group] = true;
+            let model = root_inverse * item.world;
+            let mut record = [0u8; INSTANCE_GPU_SIZE];
+            write_instance_record(&mut record, &model, item.material.0, tag, 0);
+            let extra = self.extras.get(&tag).copied().unwrap_or_default();
+            let item_bounds = handle
+                .mesh_bounds(item.mesh)
+                .map(|b| b.transform(&model))
+                .unwrap_or_else(|| {
+                    let p = model.transform_point(Vec3::ZERO);
+                    Aabb { min: p, max: p }
+                });
+            bounds = bounds.union(&item_bounds);
+            sources.push(BakeSource {
+                mesh: item.mesh,
+                material: item.material.0,
+                record,
+                extra,
+            });
+        }
+        if let Some(i) = seen.iter().position(|&s| !s) {
+            return Err(format!("tag {} has no submitted draw", requested[i]));
+        }
+        if sources.is_empty() {
+            return Err("bake has no source draws".into());
+        }
+        Ok(BakeSet { sources, bounds })
+    }
+
+    /// The private buffers and pipelines that draw `set`. `material` replaces every
+    /// source material in the private records only; scene bindings are never touched.
+    pub(crate) fn bake_draws(
+        &self,
+        gpu: &GpuContext,
+        set: &BakeSet,
+        material: Option<MaterialId>,
+        compose: BakeCompose,
+        formats: &[wgpu::TextureFormat],
+    ) -> Result<BakeDraws, RaaError> {
+        let handle = self.handle();
+        let source_material = |s: &BakeSource| material.map_or(s.material, |m| m.0);
+        let material_count = set
+            .sources
+            .iter()
+            .map(|s| source_material(s).saturating_add(1))
+            .max()
+            .unwrap_or(1);
+        // Material records and their draw class, in the bake's own buffer.
+        let mut material_bytes =
+            Vec::with_capacity(material_count as usize * SURFACE_MATERIAL_GPU_SIZE);
+        let mut material_classes = Vec::with_capacity(material_count as usize);
+        {
+            let materials = self.materials();
+            for id in 0..material_count {
+                let record = materials.get(MaterialId(id)).cloned().unwrap_or_default();
+                material_classes.push((
+                    MaterialClass::of(&record).material_fn,
+                    record.flags & FLAG_DOUBLE_SIDED != 0,
+                ));
+                record.write_gpu(&mut material_bytes);
+            }
+        }
+
+        let frame_layout = handle.frame_layout();
+        let lighting_layout = handle.lighting_layout();
+        let mut pipelines: HashMap<(u32, bool), wgpu::RenderPipeline> = HashMap::new();
+        let mut draws = Vec::with_capacity(set.sources.len());
+        let mut instance_bytes = Vec::with_capacity(set.sources.len() * INSTANCE_GPU_SIZE);
+        let mut extra_bytes = Vec::with_capacity(set.sources.len() * INSTANCE_EXTRA_GPU_SIZE);
+        let mut id_bytes = Vec::with_capacity(set.sources.len() * 4);
+        for (i, src) in set.sources.iter().enumerate() {
+            let id = source_material(src);
+            let (fn_id, double_sided) = material_classes[id as usize];
+            let pipeline = match pipelines.get(&(fn_id.0, double_sided)) {
+                Some(p) => p.clone(),
+                None => {
+                    let key = VariantKey {
+                        material_fn: fn_id,
+                        pass: PassKind::Prepass,
+                        msaa: 1,
+                        flags: if double_sided { FLAG_DOUBLE_SIDED } else { 0 },
+                    };
+                    let wgsl = {
+                        let composer = self.composer();
+                        let fns = self.fns();
+                        compose(&composer, &fns, &key)
+                    }
+                    .map_err(bake_shader_error)?;
+                    Composer::validate(&wgsl).map_err(bake_shader_error)?;
+                    let module = gpu
+                        .device()
+                        .create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("raa.lit.billboard_bake"),
+                            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                        });
+                    let p = bake_pipeline(
+                        gpu,
+                        &module,
+                        &frame_layout,
+                        &lighting_layout,
+                        double_sided,
+                        formats,
+                    );
+                    pipelines.insert((fn_id.0, double_sided), p.clone());
+                    p
+                }
+            };
+            draws.push((src.mesh, pipeline));
+            let mut record = src.record;
+            // S1 Instance: material index at byte 112.
+            record[112..116].copy_from_slice(&id.to_le_bytes());
+            instance_bytes.extend_from_slice(&record);
+            let mut extra = Vec::with_capacity(INSTANCE_EXTRA_GPU_SIZE);
+            src.extra.write_gpu(&mut extra);
+            extra_bytes.extend_from_slice(&extra);
+            id_bytes.extend_from_slice(&(i as u32).to_le_bytes());
+        }
+        let buffers = SourceDrawBuffers::new(
+            gpu,
+            &handle,
+            &material_bytes,
+            &instance_bytes,
+            &extra_bytes,
+            &id_bytes,
+        );
+        let lighting = {
+            let pipeline = self.pipeline.try_borrow().map_err(|_| pipeline_busy())?;
+            pipeline.lighting().bind_group().clone()
+        };
+        Ok(BakeDraws {
+            buffers,
+            lighting,
+            draws,
+        })
+    }
+
+    /// Runs `f` on the impostor system.
+    pub(crate) fn impostor_system<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::impostor::system::ImpostorSystem) -> R,
+    ) -> R {
+        f(&mut self.shared.borrow_mut().impostors)
     }
 
     /// Records the sub-mesh ids of `id` for the per-frame bounds sync.

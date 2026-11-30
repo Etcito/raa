@@ -39,6 +39,7 @@ pub mod foliage_volume;
 mod frame;
 mod frame_history;
 mod handle;
+pub mod impostor;
 mod instance_store;
 mod library;
 mod light_cutoff;
@@ -97,6 +98,10 @@ pub use extras::{INSTANCE_EXTRA_GPU_SIZE, InstanceExtra};
 pub use foliage_bake::{FoliageAsset, FoliageBakeSettings};
 pub use frame::{FRAME_GPU_SIZE, FrameParams, SUN_ANGULAR_RADIUS_DEFAULT, write_frame_gpu};
 pub use handle::{DrawMemo, InstanceShape, LitHandle, LitMeshStorage, PipelineSpec};
+pub use impostor::{
+    IMPOSTOR_PAGE_BYTES, ImpostorBakeInput, ImpostorData, ImpostorDraws, ImpostorInfo,
+    ImpostorPlacement, ImpostorStats,
+};
 pub use instance_store::{InstanceStore, StoreKind, write_instance_record};
 pub use library::SurfaceLibrary;
 pub use light_stats::LocalLightStats;

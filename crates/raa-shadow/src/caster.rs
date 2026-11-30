@@ -67,6 +67,19 @@ const HERO_LABELS: [&str; MAX_SHADOW_EXTRA_LAYERS] = [
 /// The classes that cast shadows, in order: opaque, then fur (drawn as opaque base).
 const CAST_CLASSES: [DrawClass; 2] = [DrawClass::Opaque, DrawClass::Fur];
 
+/// [`raa_shader::SHADOW_CASTER_VISIBILITY`] as wgpu stages.
+fn caster_visibility() -> wgpu::ShaderStages {
+    let v = raa_shader::SHADOW_CASTER_VISIBILITY;
+    let mut stages = wgpu::ShaderStages::NONE;
+    if v.vertex {
+        stages |= wgpu::ShaderStages::VERTEX;
+    }
+    if v.fragment {
+        stages |= wgpu::ShaderStages::FRAGMENT;
+    }
+    stages
+}
+
 /// Depth32Float, written, compare Less, with the CSM depth biases.
 fn depth_state() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
@@ -220,7 +233,7 @@ impl Casters {
             label: Some("raa.shadow.caster_layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: caster_visibility(),
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -449,6 +462,8 @@ impl Casters {
         // Group 1 is never bound: it holds this map (Shadow variants leave it empty).
         pass.set_bind_group(2, &self.bind_group, &[(SLOT_SIZE * list as u64) as u32]);
         self.draw_casters(gpu, &mut pass, lit, list)?;
+        // Every casting impostor, one instanced draw, with its light-facing views.
+        lit.record_impostor_casters(gpu, &mut pass, &self.specs.double_sided)?;
         Ok(())
     }
 

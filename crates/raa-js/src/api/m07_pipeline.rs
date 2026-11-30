@@ -647,6 +647,8 @@ pub(crate) fn prepare_view(
             st,
             u8::try_from(index).unwrap_or(u8::MAX),
         )?;
+        // Octahedral impostor LOD and its placement batch for this viewport.
+        st.prepare_impostor_groups(gpu, u8::try_from(index).unwrap_or(u8::MAX))?;
         // M7 foliage groups: beside the billboard groups, under this viewport's camera and
         // before its lit.prepare.
         st.prepare_foliage_groups(u8::try_from(index).unwrap_or(u8::MAX))?;

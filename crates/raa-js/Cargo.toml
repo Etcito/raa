@@ -12,6 +12,7 @@ build = "build.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+raa-impostor = { path = "../raa-impostor" }
 raa-core = { workspace = true }
 raa-web = { workspace = true }
 raa-math = { workspace = true }

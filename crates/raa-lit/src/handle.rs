@@ -18,8 +18,8 @@ use raa_math::{Aabb, Mat4, Vec3};
 use raa_mesh::AttributedMesh;
 use raa_scene::{InstanceIndex, RenderList, frustum_planes};
 use raa_shader::{
-    ComposeOptions, Composer, MaterialFnId, MaterialFnRegistry, PassKind, ShaderError,
-    SlotProvider, TintMode, VariantKey,
+    ComposeOptions, Composer, ImpostorStage, MaterialFnId, MaterialFnRegistry, PassKind,
+    ShaderError, SlotProvider, TintMode, VariantKey,
 };
 
 use crate::area_shadow::MAX_HERO_LIGHTS;
@@ -530,6 +530,8 @@ impl<T: Clone> PipelineCache<T> {
 #[allow(dead_code, reason = "built and driven by LitRenderer")]
 pub(crate) struct LitShared {
     msaa: u32,
+    /// Octahedral impostors: the shared atlas, the instance batch and its draws.
+    pub(crate) impostors: crate::impostor::system::ImpostorSystem,
     pub(crate) skin_source: crate::skin_views::SkinDrawSource,
     bound_skin: Cell<bool>,
     /// Pipeline warm-up: the camera selects every instance (no frustum test), so a frame
@@ -790,6 +792,7 @@ impl LitShared {
             fns: MaterialFnRegistry::new(),
             tint_modes: RefCell::new(HashMap::new()),
             slots_hash: composer.slots_hash(),
+            impostors: Default::default(),
             composer,
             id_buffer,
             frame_buffer,
@@ -854,6 +857,7 @@ impl LitShared {
         self.modules.get_mut().clear();
         self.content_pipelines.get_mut().clear();
         self.foliage_pipelines.get_mut().clear();
+        self.impostors.clear_pipelines();
         Ok(())
     }
 
@@ -1757,6 +1761,8 @@ impl LitHandle {
                 out.push(bounds);
             }
         }
+        // Impostor casters are not scene instances: their own changes.
+        s.impostors.drain_shadow_changes(out);
         previous.resize(capacity, None);
         for (old, new) in previous.iter().zip(scratch.iter()) {
             if old != new {
@@ -2489,6 +2495,55 @@ impl LitHandle {
     pub fn draw_is_posed(&self, mesh: MeshId) -> bool {
         let s = self.shared.borrow();
         s.posed_binding(s.select.mesh_binding(mesh).1).is_some()
+    }
+
+    /// Instances of the one impostor draw a `stage` pass would record (0: no draw).
+    pub fn impostor_instances(&self, stage: ImpostorStage) -> u32 {
+        self.shared.borrow().impostors.instance_count(stage)
+    }
+
+    /// Records the single instanced draw of every impostor placement of the prepared view.
+    /// The caller has bound group 0 and, for the camera stages, the S44 opaque lighting
+    /// group 1. `flags` are the pass's forward variant flags.
+    pub(crate) fn record_impostors(
+        &self,
+        gpu: &GpuContext,
+        pass: &mut wgpu::RenderPass<'_>,
+        stage: ImpostorStage,
+        msaa: u32,
+        flags: u32,
+        spec: &PipelineSpec,
+    ) -> Result<(), RaaError> {
+        let s = self.shared.borrow();
+        s.impostors.record(
+            gpu,
+            pass,
+            (stage, msaa, flags),
+            spec,
+            crate::impostor::system::PipelineParts {
+                composer: &s.composer,
+                fns: &s.fns,
+                frame_layout: &s.frame_layout,
+                lighting_layout: &s.opaque_lighting_layout,
+            },
+        )
+    }
+
+    /// Records the shadow-casting impostor placements into a depth-only caster pass with
+    /// one instanced draw. The caller has bound group 0 and its caster group 2;
+    /// `spec.extra_layout` is that group's layout. Binds group 3 and vertex slot 0, so it
+    /// follows the mesh casters.
+    pub fn record_impostor_casters(
+        &self,
+        gpu: &GpuContext,
+        pass: &mut wgpu::RenderPass<'_>,
+        spec: &PipelineSpec,
+    ) -> Result<(), RaaError> {
+        if self.impostor_instances(ImpostorStage::Shadow) == 0 {
+            return Ok(());
+        }
+        self.shared.borrow().impostors.count_shadow_layer();
+        self.record_impostors(gpu, pass, ImpostorStage::Shadow, 1, 0, spec)
     }
 
     /// Installs (`Some`) or clears (`None`) the immutable foliage resource generation of

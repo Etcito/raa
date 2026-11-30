@@ -331,6 +331,8 @@ impl WebApp for EngineApp {
         // M6 group preparation: after dirty-group rebuilding and the installed camera,
         // before lit.prepare.
         s.prepare_billboard_groups(0)?;
+        // Octahedral impostor LOD: the same point; uploads the view's placement batch.
+        s.prepare_impostor_groups(gpu, 0)?;
         // M7 foliage groups: beside the billboard groups, after the same camera, before lit.
         s.prepare_foliage_groups(0)?;
         crate::trace::prepare_view(s, 0, input.size)?;

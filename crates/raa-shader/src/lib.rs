@@ -13,7 +13,42 @@ mod registry;
 mod vg;
 pub mod water;
 
-pub use composer::{Composer, SlotProvider};
+pub use composer::{Composer, ImpostorStage, SlotProvider};
+
+/// The shader stages a bind group layout entry is visible to. The layouts below are built
+/// from these constants and `tests/impostor_shader.rs` checks them against the static use
+/// of each composed entry point (WebGPU refuses a pipeline otherwise; naga's module
+/// validation does not see layouts).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct StageVisibility {
+    pub vertex: bool,
+    pub fragment: bool,
+}
+
+/// Group 2 binding 0 of the shadow caster passes (raa-shadow `raa.shadow.caster_layout`):
+/// the fragment stage reads it in the impostor shadow, which writes `frag_depth`.
+pub const SHADOW_CASTER_VISIBILITY: StageVisibility = StageVisibility {
+    vertex: true,
+    fragment: true,
+};
+
+const IMPOSTOR_TEXTURE_VISIBILITY: StageVisibility = StageVisibility {
+    vertex: false,
+    fragment: true,
+};
+
+/// The impostor atlas group by binding: four texture arrays, the sampler and the table.
+pub const IMPOSTOR_ATLAS_VISIBILITY: [StageVisibility; 6] = [
+    IMPOSTOR_TEXTURE_VISIBILITY,
+    IMPOSTOR_TEXTURE_VISIBILITY,
+    IMPOSTOR_TEXTURE_VISIBILITY,
+    IMPOSTOR_TEXTURE_VISIBILITY,
+    IMPOSTOR_TEXTURE_VISIBILITY,
+    StageVisibility {
+        vertex: true,
+        fragment: true,
+    },
+];
 pub use error::ShaderError;
 pub use gpu_constants::*;
 pub use ids::{MaterialFnId, PassKind, SlotId, VariantKey};

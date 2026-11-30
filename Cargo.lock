@@ -1040,6 +1040,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raa-impostor"
+version = "0.5.0"
+dependencies = [
+ "raa-math",
+ "raa-scene",
+]
+
+[[package]]
 name = "raa-js"
 version = "0.5.0"
 dependencies = [
@@ -1063,6 +1071,7 @@ dependencies = [
  "raa-graph",
  "raa-gtao",
  "raa-ibl",
+ "raa-impostor",
  "raa-liquid",
  "raa-lit",
  "raa-loader",
@@ -1115,6 +1124,7 @@ version = "0.5.0"
 dependencies = [
  "raa-core",
  "raa-geom",
+ "raa-impostor",
  "raa-material",
  "raa-math",
  "raa-mesh",

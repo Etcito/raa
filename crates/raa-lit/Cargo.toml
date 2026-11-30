@@ -13,6 +13,7 @@ raa-material = { workspace = true }
 raa-geom = { workspace = true }
 wgpu = { workspace = true }
 raa-shader = { path = "../raa-shader" }
+raa-impostor = { path = "../raa-impostor" }
 raa-mesh = { path = "../raa-mesh" }
 raa-pipeline = { path = "../raa-pipeline" }
 raa-scene = { workspace = true }
