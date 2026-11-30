@@ -155,7 +155,9 @@ impl LocalMapSelector {
         let base = HERO_LAYER_BASE + area_capacity;
         let mut changed = false;
         for (index, _, light) in lights.world_lights() {
-            if !matches!(light.kind, LocalLightKind::Point | LocalLightKind::Spot) {
+            if !matches!(light.kind, LocalLightKind::Point | LocalLightKind::Spot)
+                || light.uses_screen_space_shadow()
+            {
                 continue;
             }
             let lane = index * LIGHT_GPU_SIZE + 60;
@@ -203,6 +205,60 @@ impl LocalMapSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raster_map_selection_preserves_the_screen_space_tag() {
+        let mut lights = LocalLights::new();
+        for (kind, shadow_mode) in [
+            (LocalLightKind::Spot, LocalShadowMode::ScreenSpace),
+            (LocalLightKind::Point, LocalShadowMode::Map),
+        ] {
+            lights
+                .add(crate::LocalLight {
+                    kind,
+                    shadow_mode,
+                    shadows: true,
+                    ..crate::LocalLight::default()
+                })
+                .unwrap();
+        }
+        let camera = AreaShadowCamera {
+            eye: Vec3::new(0.0, 0.0, 2.0),
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            fov_y_rad: 1.0,
+            viewport: (800, 600),
+        };
+        let mut selector = LocalMapSelector::new();
+        let mut records = [0; MAX_LOCAL_LIGHTS * LIGHT_GPU_SIZE];
+        let mut targets = [None; MAX_LOCAL_MAP_LAYERS];
+        for forced in [false, true, false] {
+            lights.set_force_screen_space_shadows(forced);
+            lights.write_gpu(&mut records);
+            let (capacity, _, traced) = selector.update(
+                &camera,
+                &lights,
+                &lights.shadow_slots(),
+                0,
+                &mut records,
+                &mut targets,
+            );
+            assert_eq!(capacity, if forced { 0 } else { 6 });
+            assert!(traced.is_empty());
+            let height = |index: usize| {
+                let offset = index * LIGHT_GPU_SIZE + 60;
+                f32::from_le_bytes(records[offset..offset + 4].try_into().unwrap())
+            };
+            assert_eq!(height(0), raa_shader::SCREEN_SPACE_SHADOW_TAG);
+            assert_eq!(
+                height(1),
+                if forced {
+                    raa_shader::SCREEN_SPACE_SHADOW_TAG
+                } else {
+                    -(HERO_LAYER_BASE as f32)
+                }
+            );
+        }
+    }
 
     #[test]
     fn spot_tan_covers_the_cone_and_is_capped() {
