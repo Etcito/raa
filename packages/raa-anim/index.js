@@ -82,6 +82,10 @@ async function resolveModule(source) {
   return isNodeRuntime() ? loadNode(source) : loadBrowser(source);
 }
 
+// wasm-bindgen owns one export table. Concurrent inits can replace it after a caller has already
+// created rig or clip handles, leaving their pointers and finalizers in the wrong WASM instance.
+let ready = null;
+
 /**
  * Initialises the generated raa-anim wasm package and returns its brick API.
  *
@@ -99,8 +103,11 @@ async function resolveModule(source) {
  *   createJiggleWorld: () => object }>}
  */
 export async function loadRaaAnim(source) {
-  const moduleOrPath = await resolveModule(source);
-  await init({ module_or_path: moduleOrPath });
+  ready ??= resolveModule(source).then(moduleOrPath => init({ module_or_path: moduleOrPath })).catch(error => {
+    ready = null;
+    throw error;
+  });
+  await ready;
   return Object.freeze({
     brickInfo: () => brickInfo(),
     selftest: (testCase, seed, ticks) => selftest(testCase, seed, ticks),
