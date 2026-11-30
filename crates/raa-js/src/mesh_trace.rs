@@ -468,6 +468,17 @@ impl Engine {
         })
     }
 
+    /// Why the optional stock mesh reflection pass currently falls back to SSR and the environment.
+    #[wasm_bindgen(js_name = meshTracingCapacityWarning)]
+    pub fn mesh_tracing_capacity_warning(&self) -> Result<Option<String>, JsValue> {
+        self.with_state(|_, st| {
+            Ok(st
+                .features
+                .get::<MeshTraceHandle>()
+                .and_then(|trace| trace.borrow().capacity_warning().map(str::to_owned)))
+        })
+    }
+
     /// The latest completed GPU counter sample, or null until one is available.
     #[wasm_bindgen(js_name = meshTracingStats)]
     pub fn mesh_tracing_stats(&self, node: Option<String>) -> Result<JsValue, JsValue> {

@@ -9,12 +9,13 @@ mod pass;
 pub mod spherical;
 mod spherical_gpu;
 pub use ddgi::{
-    DDGI_FRAME_FEATURE, DDGI_GI_NAME, DDGI_MAX_CASCADES, DDGI_PERIOD_BUCKETS,
-    DDGI_PERIOD_CLASSES, DdgiDebug, DdgiFar, DdgiFeature,
-    DdgiBlend, DdgiHandle, DdgiInvalidation, DdgiRelocation, DdgiSettings, DdgiStats, DdgiView, DdgiVisibility,
-    DdgiWarmup, DdgiWarmupStatus,
+    DDGI_FRAME_FEATURE, DDGI_GI_NAME, DDGI_MAX_CASCADES, DDGI_PERIOD_BUCKETS, DDGI_PERIOD_CLASSES,
+    DdgiBlend, DdgiDebug, DdgiFar, DdgiFeature, DdgiHandle, DdgiInvalidation, DdgiRelocation,
+    DdgiSettings, DdgiStats, DdgiView, DdgiVisibility, DdgiWarmup, DdgiWarmupStatus,
 };
 pub use geometry::MeshInput;
+use hybrid::PathCapture;
+pub use hybrid::PathMode;
 pub use local_shadow::{
     LOCAL_SHADOW_MAX_JOBS, LOCAL_SHADOW_NAME, LocalShadowFeature, LocalShadowHandle,
     LocalShadowSettings, LocalShadowState, LocalShadowStats,
@@ -22,8 +23,6 @@ pub use local_shadow::{
 pub use nrc::{
     NRC_FRAME_FEATURE, NRC_GI_NAME, NrcFeature, NrcHandle, NrcSettings, NrcState, NrcStats,
 };
-use hybrid::PathCapture;
-pub use hybrid::PathMode;
 pub use pass::{GraphMeshTrace, MESH_TRACE_NAME, MeshTraceFeature, MeshTraceHandle};
 pub use spherical_gpu::{
     SPHERICAL_GI_NAME, SphericalGiDebug, SphericalGiFeature, SphericalGiHandle, SphericalGiProbe,
@@ -308,6 +307,7 @@ pub struct MeshTraceScene {
     grid_diffuse_weights: Option<[f32; GRID_DIFFUSE_WEIGHT_COUNT]>,
     grid_diffuse_capture: Option<GridDiffuseCaptureRequest>,
     geometry: Geometry,
+    capacity_warning: Option<String>,
     gpu_geometry: Option<pass::GeometryBuffers>,
     spherical_active: bool,
     ddgi_active: bool,
@@ -508,7 +508,33 @@ impl MeshTraceScene {
     ) -> Result<(), RaaError> {
         let storage_limit = geometry::storage_limit(gpu.limits());
         let material_size = materials.len() as u64 * TRACE_MATERIAL_BYTES;
-        self.geometry.update(inputs, storage_limit, material_size)?;
+        if let Err(error) = self.geometry.update(inputs, storage_limit, material_size) {
+            if error.code() != "trace.mesh_capacity" {
+                return Err(error);
+            }
+            // Discard the previous scene so its geometry never appears in the new frame.
+            self.geometry = Geometry::default();
+            self.gpu_geometry = None;
+            self.frame = None;
+            self.texture_atlas = None;
+            if self.settings.reflections
+                && !self.settings.reference
+                && self.settings.path_mode == PathMode::Off
+                && self.graph_reports.is_empty()
+                && !self.spherical_active
+                && !self.ddgi_active
+                && !self.nrc_active
+            {
+                // In the stock hybrid pass the SSR/sky route owns reflections whenever
+                // no nearMirror buffer is published. Preserve all raster draws.
+                self.capacity_warning.get_or_insert_with(|| {
+                    format!("{error} Using screen-space and environment reflections.")
+                });
+                return Ok(());
+            }
+            return Err(error);
+        }
+        self.capacity_warning = None;
         self.frame = Some(frame);
         self.texture_atlas = Some(texture_atlas);
         self.sky_diffuse = sky_diffuse;
@@ -534,6 +560,10 @@ impl MeshTraceScene {
             }
         }
         Ok(())
+    }
+
+    pub fn capacity_warning(&self) -> Option<&str> {
+        self.capacity_warning.as_deref()
     }
 
     pub fn stats(&mut self) -> Option<MeshTraceStats> {

@@ -285,6 +285,19 @@ impl Geometry {
         // Round leaf count up to a complete binary tree for a preflight upper bound.
         let max_nodes = 2 * (count as u64).div_ceil(LEAF as u64).next_power_of_two() - 1;
         let bvh_size = max_nodes * (NODE_WORDS * 4) as u64;
+        // A binding limit constrains each GPU buffer separately. The wasm32 builder owns
+        // indexed world vertices, triangle bounds, refit indices, BVH and serialized
+        // uploads together. Leave address space for the raster scene and buffer growth.
+        if cfg!(target_arch = "wasm32") {
+            check_wasm_build_budget(
+                count as u64,
+                vertices as u64,
+                max_nodes,
+                mesh_size,
+                bvh_size,
+                attr_size,
+            )?;
+        }
         if mesh_size.max(bvh_size).max(attr_size) > storage_limit {
             return Err(RaaError::FrameGraph {
                 code: "trace.mesh_capacity",
@@ -750,6 +763,54 @@ impl Geometry {
     }
 }
 
+fn check_wasm_build_budget(
+    triangles: u64,
+    vertices: u64,
+    nodes: u64,
+    mesh: u64,
+    bvh: u64,
+    attributes: u64,
+) -> Result<(), RaaError> {
+    // Triangle data + bounds + BVH order + two refit indices.
+    let triangle_bytes =
+        std::mem::size_of::<TraceTriangle>() + std::mem::size_of::<TriangleBounds>() + 3 * 4;
+    // BVH nodes + parent and refit mark, alongside their serialized GPU representation.
+    let peak = mesh
+        + bvh
+        + attributes
+        + triangles * triangle_bytes as u64
+        + vertices * std::mem::size_of::<TraceVertex>() as u64
+        + nodes * (std::mem::size_of::<Node>() as u64 + 2 * 4);
+    // One quarter of the wasm32 address space. The GPU buffers can fit individually
+    // while their CPU representations and a renderer already occupy several GiB.
+    const WORKING_SET_LIMIT: u64 = 1 << 30;
+    if peak > WORKING_SET_LIMIT {
+        return Err(RaaError::FrameGraph {
+            code: "trace.mesh_capacity",
+            message: format!(
+                "Mesh tracing {triangles} triangles needs {peak} bytes of geometry workspace (wasm32 trace budget {WORKING_SET_LIMIT} bytes)."
+            ),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn wasm_trace_workspace_includes_simultaneous_buffers() {
+    assert!(check_wasm_build_budget(1_000, 3_000, 511, 100_000, 16_352, 24_000).is_ok());
+    let refused = check_wasm_build_budget(
+        9_000_000,
+        10_000_000,
+        8_388_607,
+        625_065_988,
+        268_435_424,
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), "trace.mesh_capacity");
+}
+
 fn geometry_size(triangles: u64, vertices: u64, vertex_words: usize) -> u64 {
     GEOMETRY_HEADER_BYTES + 4 * (triangles * TRIANGLE_WORDS as u64 + vertices * vertex_words as u64)
 }
@@ -1173,7 +1234,10 @@ mod tests {
         let mut spawned = base.clone();
         spawned.push(input(99, true));
         geometry.update(&spawned, 1 << 24, 0).unwrap();
-        assert_eq!(geometry.revision, revision, "spawning a dynamic part changes nothing");
+        assert_eq!(
+            geometry.revision, revision,
+            "spawning a dynamic part changes nothing"
+        );
         assert_eq!(geometry.count(), 32);
     }
 }

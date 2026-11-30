@@ -100,6 +100,7 @@ export interface Engine {
   /** Merges settings. Threshold 0–1, mirror bounces 1–6, reference path bounces 0–6. */
   setMeshTracing(options: MeshTracingSettings): void;
   /** Latest completed GPU counters for a mesh graph node, or for legacy tracing when omitted. */
+  meshTracingCapacityWarning(): string | undefined;
   meshTracingStats(nodeId?: string): MeshTracingStats | null;
   /** Loads a specular model in validated 12→8→3 little-endian FP32 tensor order. */
   setMeshPathModel(weights: Uint8Array): void;
