@@ -43,15 +43,16 @@ test('fieldPartShading: an authored normal resets the authored outputs before th
   const authored = { ...bumped, helpers: [prelude], normal: 'fn mat_graph_normal(b: u32, p: vec3f, pn: vec3f, j: mat3x3f, n: vec3f, tn: vec3f) -> vec3f { return normalize(n + tn); }' };
   const r = fieldPartShading(shading(['rock']), [authored], { field: FIELD });
   assert.ok(r.wgsl.includes('mat_authored_reset();\n    let pn = '));
-  assert.ok(r.wgsl.includes('pn, j, np, mat_out_normal);'));
+  assert.ok(r.wgsl.includes('pn, j, fr.np, mat_out_normal);'));
 });
 
 test('a material normal cannot reintroduce the rejected field gradient of a thin wall', () => {
   const part = shading(['rock']);
   const { wgsl } = fieldPartShading(part, [bumped], { field: FIELD });
   assert.match(wgsl, /\*rest = nr;[\s\S]+if \(validate_field && !\(dot\(m, n\) >= 0\.5\)\) \{ return n; \}\s+\*rest = g;/);
-  assert.match(wgsl, /o\.normal = sdff_normal\(in, s, moved, &rest_n\);[\s\S]+sdff_material\(base, s, q, o\.normal, rest_n\);/);
-  assert.match(wgsl, /normalize\(sdff_rows_linear\(base \+ 8u, rest\)\)/);
+  assert.match(wgsl, /o\.normal = sdff_normal\(in, s, moved, &rest_n\);[\s\S]+sdff_material\(base, s, q, fr, o\.normal, rest_n\);/);
   const { core } = fieldShadingCore(part, [bumped], { field: FIELD });
-  assert.match(fieldBakeWgsl(core), /sdff_material\(base, s, f\.rest, g, g\)/);
+  const bake = fieldBakeWgsl(core);
+  assert.match(bake, /select\(vec3<f32>\(0\.0, 0\.0, 1\.0\), normalize\(sdff_rows_linear\(base \+ 8u, g\)\), dot\(g, g\) > 0\.0\)/);
+  assert.match(bake, /sdff_material\(base, s, f\.rest, fr, g, g\)/);
 });

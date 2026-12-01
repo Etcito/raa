@@ -243,7 +243,13 @@ fn sdfb_srgb(c: vec3<f32>) -> vec3<f32> {
   if (dot(t, t) < 1e-20) { t = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9); t = t - n * dot(n, t); }
   t = normalize(t);
   let b = cross(n, t) * select(-1.0, 1.0, f.tangent.w >= 0.0);
-  let m = sdff_material(base, s, f.rest, g, g);
+  // The bake is per asset and runs before any placement: no placed world point exists, so the graph's world/height
+  // coordinate keeps the asset/program point (the same value the per-pixel shading read before the world fix) and its
+  // direction map is the program -> rest frame.
+  let pp = sdff_affine(base + 8u, f.rest);
+  let fr = SdffFrame(pp, pp, mat3x3<f32>(sdff_v3(base + 8u), sdff_v3(base + 12u), sdff_v3(base + 16u)),
+    select(vec3<f32>(0.0, 0.0, 1.0), normalize(sdff_rows_linear(base + 8u, g)), dot(g, g) > 0.0));
+  let m = sdff_material(base, s, f.rest, fr, g, g);
   // A graph's bump or authored normal bends the baked normal (the per-pixel shading's rule).
   if (sdff_bent) { g = sdff_rest_n; }
   let ts = vec3<f32>(dot(g, t), dot(g, b), dot(g, n));

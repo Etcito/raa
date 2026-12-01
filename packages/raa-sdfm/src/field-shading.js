@@ -15,12 +15,17 @@
 //
 // Per fragment: the part's field (pmf_eval) at the rest point gives the shading normal (its gradient) and the two
 // heaviest operands with their weight; each operand is shaded as SDF Modeler's Local fields shades its label (its
-// constant values, its material graph at the program-space point p and its node-space point pn, else its colour) and
-// the two are mixed by the field's weight. Material boundaries therefore follow the SDF at pixel precision.
+// constant values, its material graph at the actual world point pw and its node-space point pn, else its colour) and
+// the two are mixed by the field's weight. Material boundaries therefore follow the SDF at pixel precision. The graph
+// normal/bump path reads the same world point (so world height varies per instance), maps its finite-difference step to
+// the node point through an explicit graph -> rest direction map, and takes its normal back to rest through it; the
+// authored rest/node mapping is never replaced by an object-space normal transform.
 //
 // Data a fragment needs, and where it travels (fieldSurfaceAttributes):
 //   - the rest position in the part's mesh space (the field's space): the vertex colour xyz, unclamped f32, passed
-//     through RAA's skinning untouched, so a posed skinned part still reads the field at its rest point;
+//     through RAA's skinning untouched, so a posed skinned part still reads the field at its rest point; the actual
+//     world point of that field point is RAA's in.position (the posed, placed, skinned world position), so material
+//     graphs read actual world coordinates and two placed copies of one asset sample differently;
 //   - the rest frame: (uv, colour w) = the rest normal as plain xyz, tangent = restTangent = cross(REST_TANGENT_AXIS,
 //     rest normal) (handedness +1); RAA moves tangent and normal with the instance and the skin, and the rest-space
 //     gradient is re-expressed in that posed frame. Both streams are LINEAR in the rest normal, so a fragment rebuilds
@@ -163,6 +168,25 @@ fn sdfm_rest_dir(in: MaterialInput, v: vec3f) -> vec3f {
   return normalize(dot(v, t) * tr + dot(v, bw) * br + dot(v, n) * nr);
 }
 
+// The forward map, the exact inverse of sdfm_rest_dir: a rest (field) direction v carried onto the drawn (posed, world)
+// surface. It moves the field point of a relief hit from the face point to the actual world point the material samples;
+// same approximate rotation under a non-uniformly scaled instance.
+fn sdfm_posed_dir(in: MaterialInput, v: vec3f) -> vec3f {
+  let n = normalize(in.normal);
+  let nr0 = vec3f(in.uv, in.color.w);
+  if (dot(nr0, nr0) < 1e-12) { return v; }
+  let nr = normalize(nr0);
+  let tr0 = cross(SDFM_TANGENT_AXIS, nr0);
+  let trp = tr0 - nr * dot(nr, tr0);
+  let tw = in.tangent.xyz - n * dot(n, in.tangent.xyz);
+  if (dot(trp, trp) < 1e-8 || dot(tw, tw) < 1e-12) { return v; }
+  let tr = normalize(trp);
+  let br = cross(nr, tr);
+  let t = normalize(tw);
+  let bw = cross(n, t) * select(-1.0, 1.0, in.tangent.w >= 0.0);
+  return dot(v, tr) * t + dot(v, br) * bw + dot(v, nr) * n;
+}
+
 // The eye ray into the surface in rest space, EXACT on a face: the rest point q0 is an affine function of the world
 // point on a face (one Paramesh face, one copy), so the screen derivatives give that map on the face's plane (px, py ->
 // qx, qy) and its scale along the normal (the area ratio, a similarity). sdfm_rest_dir rotates by the interpolated mesh
@@ -244,17 +268,39 @@ fn sdff_rows_transposed(i: u32, g: vec3<f32>) -> vec3<f32> {
 }
 
 // The rest-space shading normal sdff_material leaves when a graph bent it (bump or authored normal, sdff_bent), else the
-// caller keeps its field normal; sdff_label_n is the normal of the last label read (program space).
+// caller keeps its field normal; sdff_label_n is the normal of the last label read (graph space).
 var<private> sdff_bent: bool = false;
 var<private> sdff_rest_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 var<private> sdff_label_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 
-// Local fields' evalLabel for field operand i of the block at base: its constant values, its material graph at p and
-// its node-space point, else its colour. table, count and p are read once by sdff_material, shared by both labels; the
-// colour is read only when the operand has no graph or its graph fails, the node point only when a graph uses pn.
-// np = the field normal in program space (the frame of p), which a graph's bump or authored normal bends (sdff_label_n).
-fn sdff_label(base: u32, table: u32, count: u32, i: u32, p: vec3<f32>, n: vec3<f32>, np: vec3<f32>) -> SdfmMaterialFull {
-  sdff_label_n = np;
+// The per-call frame the labels share: pp = the program-space point (pn's source), gp = the point the graph body and its
+// normal/bump read (the actual world point in the per-pixel shading, the program point in a per-asset bake), rot = the
+// graph -> rest direction map (world -> rest per-pixel, program -> rest in a bake), np = the field normal in graph
+// space. Keeping rot explicit lets a graph's world height/bump vary with an instance while authored mapping stays in
+// its own rest/node frame.
+struct SdffFrame {
+  pp: vec3<f32>,
+  gp: vec3<f32>,
+  rot: mat3x3<f32>,
+  np: vec3<f32>,
+}
+
+// The program -> node linear part (toNode rows at o + 12) after the part -> program linear part (frame rows at base + 8),
+// then a graph-space direction back to rest: the finite-difference step and normal of a graph in graph space.
+fn sdff_graph_to_node(o: u32, base: u32, fr: SdffFrame) -> mat3x3<f32> {
+  let toNode = transpose(mat3x3<f32>(sdff_v3(o + 12u), sdff_v3(o + 16u), sdff_v3(o + 20u)));
+  let partFrame = transpose(mat3x3<f32>(sdff_v3(base + 8u), sdff_v3(base + 12u), sdff_v3(base + 16u)));
+  return toNode * partFrame * fr.rot;
+}
+
+// Local fields' evalLabel for field operand i of the block at base: its constant values, its material graph at the
+// graph point gp and its node-space point, else its colour. pp/gp/rot/np are read once by sdff_material, shared by both
+// labels; gp is the actual world point (input.position adjusted by a relief hit), so two translated instances of one
+// asset sample differently. table and count are shared too; the colour is read only when the operand has no graph or
+// its graph fails, the node point only when a graph uses pn. np = the field normal in graph space, which a graph's
+// bump or authored normal bends (sdff_label_n).
+fn sdff_label(base: u32, table: u32, count: u32, i: u32, fr: SdffFrame, n: vec3<f32>) -> SdfmMaterialFull {
+  sdff_label_n = fr.np;
   if (i >= count) { return SdfmMaterialFull(vec3<f32>(0.5), 0.0, 0.5, vec3<f32>(0.0), 0.0); }
   let o = base + table + ${FIELD_OPERAND_WORDS}u * i;
   let mode = sdff_w(o + 3u);
@@ -272,25 +318,24 @@ fn sdff_mix(a: SdfmMaterialFull, b: SdfmMaterialFull, t: f32) -> SdfmMaterialFul
 
 // The material of the field at rest point q: the heaviest operand of the sample s, mixed with the second by the field's
 // weight (both through ONE sdff_label site); the second label is read only when it differs and its weight is above 0.
-// A graph's bump or authored normal bends the selected geometric normal, even where a thin wall or coarse triangle
-// made us reject the field gradient. The two label normals mix like the materials: sdff_bent and sdff_rest_n.
-fn sdff_material(base: u32, s: PmfSample, q: vec3<f32>, n: vec3<f32>, rest: vec3<f32>) -> SdfmMaterialFull {
-  let p = sdff_affine(base + 8u, q);
+// q maps through the part frame to pp (the program-space point behind pn), and fr.gp is the point the graph reads (the
+// actual world point per-pixel). fr.rot takes a graph-space normal back to rest. A graph's bump or authored normal bends
+// the selected geometric normal, even where a thin wall or coarse triangle made us reject the field gradient. The two
+// label normals mix like the materials: sdff_bent and sdff_rest_n.
+fn sdff_material(base: u32, s: PmfSample, q: vec3<f32>, fr: SdffFrame, n: vec3<f32>, rest: vec3<f32>) -> SdfmMaterialFull {
   let table = sdff_w(base + 3u);
   let count = sdff_w(base + 4u);
   let labels = select(1u, 2u, s.lb != s.la && s.t > 0.0);
   sdff_bent = false;
   let has_normal = dot(rest, rest) > 0.0;
-  // The frame of p is a similarity of the rest frame: a normal maps by its linear part, and back by its transpose.
-  let np = select(vec3<f32>(0.0, 0.0, 1.0), normalize(sdff_rows_linear(base + 8u, rest)), has_normal);
-  var nm = np;
+  var nm = fr.np;
   var m = SdfmMaterialFull(vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0);
   for (var k = 0u; k < labels; k = k + 1u) {
-    let label = sdff_label(base, table, count, select(s.lb, s.la, k == 0u), p, n, np);
+    let label = sdff_label(base, table, count, select(s.lb, s.la, k == 0u), fr, n);
     if (k == 0u) { m = label; nm = sdff_label_n; } else { m = sdff_mix(m, label, s.t); nm = mix(nm, sdff_label_n, s.t); }
   }
   sdff_bent = sdff_bent && has_normal && dot(nm, nm) > 1e-20;
-  if (sdff_bent) { sdff_rest_n = normalize(sdff_rows_transposed(base + 8u, normalize(nm))); }
+  if (sdff_bent) { sdff_rest_n = normalize(fr.rot * normalize(nm)); }
   return m;
 }
 `;
@@ -498,6 +543,9 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
   }
   let q = q0 + rd * t;
   let moved = t > 0.0;
+  // The actual world point of the shaded field point: the fragment's world position on the face, carried to the relief
+  // hit in rest space. No asset/program frame here, so an instance's placement (translation, rotation, scale) is kept.
+  let pw = in.position + sdfm_posed_dir(in, rd * t);
   var rest_n: vec3f;
   o.normal = sdff_normal(in, s, moved, &rest_n);
   if (moved) {
@@ -512,7 +560,12 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
     o.emissive = o.normal * 0.5 + vec3<f32>(0.5);
     return o;
   }
-__SDFF_FOOTPRINT__  let m = sdff_material(base, s, q, o.normal, rest_n);
+  // The graph frame: pp is the program-space point behind pn, gp is the actual world point (world height/bump varies per
+  // instance), rot maps a graph-space direction to rest (the base of the graph normal), np is the world field normal.
+  let fr = SdffFrame(sdff_affine(base + 8u, q), pw,
+    mat3x3<f32>(sdfm_rest_dir(in, vec3(1.0, 0.0, 0.0)), sdfm_rest_dir(in, vec3(0.0, 1.0, 0.0)), sdfm_rest_dir(in, vec3(0.0, 0.0, 1.0))),
+    o.normal);
+__SDFF_FOOTPRINT__  let m = sdff_material(base, s, q, fr, o.normal, rest_n);
   if (sdff_bent) { o.normal = sdfm_posed_normal(in, sdff_rest_n); }
   o.base_color = m.base_color;
   o.emissive = m.emissive;
@@ -712,9 +765,9 @@ export function fieldShadingCore(shading, materials, options) {
     ? pagesBaseOf(options, (what) => fail(`material '${[...graphOf].find(([, g]) => g.pages.length > 0)[0]}': ${what}`)) : 0;
   // One function per distinct body, in text order: the same graphs give the same function text whatever the part.
   const bodies = [...new Set([...graphOf.values()].map((g) => g.body))].sort();
-  // A graph that never mentions its node-space point pn needs no program -> node transform: sdff_label then passes p
+  // A graph that never mentions its node-space point pn needs no program -> node transform: sdff_label then passes pp
   // and skips the 12 material words and the 3x3 multiply per label, per fragment (the text stays part-independent).
-  const nodePoint = bodies.some((body) => tokens(body).includes('pn')) ? 'sdff_affine(o + 12u, p)' : 'p';
+  const nodePoint = bodies.some((body) => tokens(body).includes('pn')) ? 'sdff_affine(o + 12u, fr.pp)' : 'fr.pp';
   const parts = new Map([...graphOf.values()].map((g) => [g.body, g]));
   const graphs = bodies.map((key, k) => {
     const g = parts.get(key);
@@ -726,13 +779,13 @@ export function fieldShadingCore(shading, materials, options) {
   // The label normal: a graph without one keeps np; an authored normal is what its body left in mat_out_normal.
   const authored = helpers.has('mat_authored_prelude');
   const graphCall = bent.length === 0
-    ? `    let m = sdff_graph(sdff_w(o + 4u), base + sdff_w(o + 5u), p, ${nodePoint}, n);
+    ? `    let m = sdff_graph(sdff_w(o + 4u), base + sdff_w(o + 5u), fr.gp, ${nodePoint}, n);
     if (m.ok) { return m.m; }`
     : `${authored ? '    mat_authored_reset();\n' : ''}    let pn = ${nodePoint};
-    let m = sdff_graph(sdff_w(o + 4u), base + sdff_w(o + 5u), p, pn, n);
+    let m = sdff_graph(sdff_w(o + 4u), base + sdff_w(o + 5u), fr.gp, pn, n);
     if (m.ok) {
-      let j = ${nodePoint === 'p' ? 'mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)' : 'transpose(mat3x3<f32>(sdff_v3(o + 12u), sdff_v3(o + 16u), sdff_v3(o + 20u)))'};
-      sdff_label_n = sdff_graph_normal(sdff_w(o + 4u), base + sdff_w(o + 5u), p, pn, j, np, ${authored ? 'mat_out_normal' : 'vec3<f32>(0.0, 0.0, 1.0)'});
+      let j = ${nodePoint === 'fr.pp' ? 'mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)' : 'sdff_graph_to_node(o, base, fr)'};
+      sdff_label_n = sdff_graph_normal(sdff_w(o + 4u), base + sdff_w(o + 5u), fr.gp, pn, j, fr.np, ${authored ? 'mat_out_normal' : 'vec3<f32>(0.0, 0.0, 1.0)'});
       return m.m;
     }`;
   const masks = 'SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0)';
