@@ -45,8 +45,10 @@ const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
 test('world-position: the graph point and the world height/bump read actual world, object stays the node point', () => {
   const { wgsl, words, name } = fieldPartShading(shading, [worldMaterial], { field: FIELD });
   // The fragment's actual world point: in.position, moved to the relief hit in rest space. No part/program frame.
-  assert.ok(wgsl.includes('let pw = in.position + sdfm_posed_dir(in, rd * t);'));
-  assert.ok(wgsl.includes('let fr = SdffFrame(sdff_affine(base + 8u, q), pw,'));
+  assert.ok(wgsl.includes('let rot = sdfm_rest_matrix(in);'));
+  assert.ok(wgsl.includes('let pw = in.position + transpose(rot) * (rd * t);'));
+  assert.ok(!wgsl.includes('sdfm_posed_dir'));
+  assert.ok(wgsl.includes('let fr = SdffFrame(sdff_affine(base + 8u, q), pw, rot, o.normal);'));
   // Both the material body and the graph normal/bump read the world graph point.
   assert.match(wgsl, /sdff_graph\(sdff_w\(o \+ 4u\), base \+ sdff_w\(o \+ 5u\), fr\.gp, (?:pn|sdff_affine\(o \+ 12u, fr\.pp\)), n\);/);
   assert.match(wgsl, /sdff_graph_normal\(sdff_w\(o \+ 4u\), base \+ sdff_w\(o \+ 5u\), fr\.gp, pn, j, fr\.np,/);

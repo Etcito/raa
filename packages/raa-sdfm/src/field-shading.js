@@ -168,23 +168,23 @@ fn sdfm_rest_dir(in: MaterialInput, v: vec3f) -> vec3f {
   return normalize(dot(v, t) * tr + dot(v, bw) * br + dot(v, n) * nr);
 }
 
-// The forward map, the exact inverse of sdfm_rest_dir: a rest (field) direction v carried onto the drawn (posed, world)
-// surface. It moves the field point of a relief hit from the face point to the actual world point the material samples;
-// same approximate rotation under a non-uniformly scaled instance.
-fn sdfm_posed_dir(in: MaterialInput, v: vec3f) -> vec3f {
+// The world -> rest direction map as one matrix, the same frame sdfm_rest_dir rotates through, computed once per
+// fragment: the graph normal's finite-difference step, the graph-space normal and the relief world delta all use it
+// (transpose(rot) carries a rest direction back to world for an orthonormal frame).
+fn sdfm_rest_matrix(in: MaterialInput) -> mat3x3f {
   let n = normalize(in.normal);
   let nr0 = vec3f(in.uv, in.color.w);
-  if (dot(nr0, nr0) < 1e-12) { return v; }
+  if (dot(nr0, nr0) < 1e-12) { return mat3x3f(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0); }
   let nr = normalize(nr0);
   let tr0 = cross(SDFM_TANGENT_AXIS, nr0);
   let trp = tr0 - nr * dot(nr, tr0);
   let tw = in.tangent.xyz - n * dot(n, in.tangent.xyz);
-  if (dot(trp, trp) < 1e-8 || dot(tw, tw) < 1e-12) { return v; }
+  if (dot(trp, trp) < 1e-8 || dot(tw, tw) < 1e-12) { return mat3x3f(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0); }
   let tr = normalize(trp);
   let br = cross(nr, tr);
   let t = normalize(tw);
   let bw = cross(n, t) * select(-1.0, 1.0, in.tangent.w >= 0.0);
-  return dot(v, tr) * t + dot(v, br) * bw + dot(v, nr) * n;
+  return mat3x3f(t.x * tr + bw.x * br + n.x * nr, t.y * tr + bw.y * br + n.y * nr, t.z * tr + bw.z * br + n.z * nr);
 }
 
 // The eye ray into the surface in rest space, EXACT on a face: the rest point q0 is an affine function of the world
@@ -543,9 +543,10 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
   }
   let q = q0 + rd * t;
   let moved = t > 0.0;
-  // The actual world point of the shaded field point: the fragment's world position on the face, carried to the relief
-  // hit in rest space. No asset/program frame here, so an instance's placement (translation, rotation, scale) is kept.
-  let pw = in.position + sdfm_posed_dir(in, rd * t);
+  // One world -> rest frame per fragment: the relief delta goes back to world through its transpose, and the graph
+  // normal/bump reuses the same matrix. No asset/program frame here, so placement (translation, rotation, scale) stays.
+  let rot = sdfm_rest_matrix(in);
+  let pw = in.position + transpose(rot) * (rd * t);
   var rest_n: vec3f;
   o.normal = sdff_normal(in, s, moved, &rest_n);
   if (moved) {
@@ -562,9 +563,7 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
   }
   // The graph frame: pp is the program-space point behind pn, gp is the actual world point (world height/bump varies per
   // instance), rot maps a graph-space direction to rest (the base of the graph normal), np is the world field normal.
-  let fr = SdffFrame(sdff_affine(base + 8u, q), pw,
-    mat3x3<f32>(sdfm_rest_dir(in, vec3(1.0, 0.0, 0.0)), sdfm_rest_dir(in, vec3(0.0, 1.0, 0.0)), sdfm_rest_dir(in, vec3(0.0, 0.0, 1.0))),
-    o.normal);
+  let fr = SdffFrame(sdff_affine(base + 8u, q), pw, rot, o.normal);
 __SDFF_FOOTPRINT__  let m = sdff_material(base, s, q, fr, o.normal, rest_n);
   if (sdff_bent) { o.normal = sdfm_posed_normal(in, sdff_rest_n); }
   o.base_color = m.base_color;
