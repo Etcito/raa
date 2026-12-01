@@ -554,10 +554,23 @@ pub(crate) mod web {
         })
     }
 
+    /// Computes execution membership before engine creation (MSAA selection and asset loading).
+    #[wasm_bindgen(js_name = activeRenderGraphNodes)]
+    pub fn active_render_graph_nodes(graph: &JsValue) -> Vec<String> {
+        let Ok(GraphArgument::Document(doc)) = graph_argument(graph) else { return Vec::new() };
+        let Some(live) = raa_graph::plan::active_nodes(&doc, &Catalog::build()) else { return Vec::new() };
+        doc.nodes.into_iter().zip(live).filter_map(|(node, live)| live.then_some(node.id)).collect()
+    }
+
+    pub(crate) fn model_nodes<'a>(doc: &'a GraphDoc, catalog: &Catalog) -> Vec<&'a raa_graph::format::NodeDoc> {
+        let live = raa_graph::plan::active_nodes(doc, catalog).unwrap_or_default();
+        doc.nodes.iter().zip(live).filter_map(|(node, live)| live.then_some(node)).collect()
+    }
+
     pub(crate) type SelectedRealModel = (String, raa_graph::exec::RealModelPackage);
 
-    pub(crate) fn validate_generated_graph(st: &EngineState, doc: &GraphDoc) -> Result<(), SetResult> {
-        let id = doc.nodes.iter().filter(|node| node.type_id == "neural.frame-generation")
+    pub(crate) fn validate_generated_graph(st: &EngineState, nodes: &[&raa_graph::format::NodeDoc]) -> Result<(), SetResult> {
+        let id = nodes.iter().filter(|node| node.type_id == "neural.frame-generation")
             .find_map(|node| node.params.iter().find_map(|(key, value)| match value {
                 JsonValue::String(id) if key == "model" && !id.is_empty() => Some(id),
                 _ => None,
@@ -570,13 +583,13 @@ pub(crate) mod web {
     }
 
     pub(crate) fn graph_model(
-        st: &EngineState, doc: &GraphDoc, size: (u32, u32),
+        st: &EngineState, nodes: &[&raa_graph::format::NodeDoc], size: (u32, u32),
     ) -> Result<Option<(SelectedRealModel, raa_graph::exec::RealModelSelection)>, SetResult> {
         use raa_graph::exec::{RealModelHeads, RealModelSelection};
         let mut name: Option<&str> = None;
         let mut heads = RealModelHeads::default();
         let issue = |message| refusal("graph.neural_package", message, "Register one compatible real-frame package for the selected heads, or clear the model fields for native processing.");
-        for node in &doc.nodes {
+        for node in nodes {
             let head = match node.type_id.as_str() {
                 "neural.area-reconstruction" => &mut heads.area,
                 "neural.reflection-reconstruction" => &mut heads.reflection,
@@ -632,8 +645,9 @@ pub(crate) mod web {
                 rebuilt: 0,
             },
             GraphArgument::Document(doc) => {
-                if let Err(result) = validate_generated_graph(st, &doc) { return Ok(result); }
-                let (selected, real_model) = match graph_model(st, &doc, scene_size) {
+                let nodes = model_nodes(&doc, &graph_state(st)?.catalog);
+                if let Err(result) = validate_generated_graph(st, &nodes) { return Ok(result); }
+                let (selected, real_model) = match graph_model(st, &nodes, scene_size) {
                     Ok(Some((selected, model))) => (Some(selected), Some(model)),
                     Ok(None) => (None, None),
                     Err(result) => return Ok(result),

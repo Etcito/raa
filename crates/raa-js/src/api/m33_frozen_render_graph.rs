@@ -141,7 +141,7 @@ pub(crate) mod web {
         scene_size: (u32, u32),
     ) -> Result<SetResult, RaaError> {
         use crate::api::m32_render_graph::web::{
-            graph_model, graph_state, remember_graph_model, validate_generated_graph,
+            graph_model, graph_state, model_nodes, remember_graph_model, validate_generated_graph,
         };
         let graph = graph_state(st)?;
         let selection = match select_frozen(name, &graph.catalog) {
@@ -154,10 +154,11 @@ pub(crate) mod web {
                 });
             }
         };
-        if let Err(result) = validate_generated_graph(st, &selection.doc) {
+        let nodes = model_nodes(&selection.doc, &graph.catalog);
+        if let Err(result) = validate_generated_graph(st, &nodes) {
             return Ok(result);
         }
-        let (selected, real) = match graph_model(st, &selection.doc, scene_size) {
+        let (selected, real) = match graph_model(st, &nodes, scene_size) {
             Ok(Some((selected, real))) => (Some(selected), Some(real)),
             Ok(None) => (None, None),
             Err(result) => return Ok(result),

@@ -53,6 +53,20 @@ fn input(key: &str, ty: PortType, format: Option<GraphFormat>) -> ComputePortDec
 
 fn doc_with(node: NodeDoc) -> GraphDoc {
     let mut doc = base_doc();
+    // Route the compute output into the active color chain. Declaration tests may
+    // deliberately remove or rename that output, so use its authored key when present.
+    let color = doc
+        .links
+        .iter_mut()
+        .find(|link| link.to.node == "tonemap" && link.to.port == "color")
+        .unwrap();
+    color.from.node = node.id.clone();
+    color.from.port = node
+        .compute
+        .as_ref()
+        .and_then(|decl| decl.outputs.first())
+        .map_or("dst", |port| port.key.as_str())
+        .into();
     doc.nodes.push(node);
     doc
 }
@@ -86,6 +100,15 @@ fn assert_structure_error(issue: &Issue) {
     assert_eq!(issue.stage, Stage::Structure);
     assert_eq!(issue.node.as_deref(), Some("calc"));
     assert_eq!(issue.link, None);
+}
+
+#[test]
+fn malformed_wgsl_in_a_disconnected_draft_is_ignored_until_connected() {
+    let bad = node("invalid WGSL");
+    let mut draft = base_doc();
+    draft.nodes.push(bad.clone());
+    assert!(calc_issues(&draft).is_empty());
+    assert!(!calc_issues(&doc_with(bad)).is_empty());
 }
 
 #[test]

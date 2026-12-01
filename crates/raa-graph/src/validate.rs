@@ -71,6 +71,34 @@ const OUTPUT_TYPE: &str = "output.display";
 pub fn validate(doc: &GraphDoc, ctx: &ValidateCtx<'_>) -> Vec<Issue> {
     let mut issues = Vec::new();
     check_node_ids(doc, &mut issues);
+    check_instances(doc, ctx, &mut issues);
+    check_links(doc, ctx, &mut issues);
+    for family in crate::registry::families_all() {
+        family.validate_links(doc, &mut issues);
+    }
+    let full_doc = doc;
+    let active;
+    let doc = if doc.nodes.iter().any(|node| node.type_id == OUTPUT_TYPE)
+        && let Some(live) = crate::plan::active_nodes(doc, ctx.catalog)
+        && live.iter().any(|value| !value)
+    {
+        active = GraphDoc {
+            name: doc.name.clone(),
+            nodes: doc
+                .nodes
+                .iter()
+                .zip(live)
+                .filter(|(_, live)| *live)
+                .map(|(node, _)| node.clone())
+                .collect(),
+            // Keep authored indices for family link diagnostics and history-only bindings.
+            links: doc.links.clone(),
+            editor: None,
+        };
+        &active
+    } else {
+        doc
+    };
     for node in &doc.nodes {
         match ctx.catalog.node(&node.type_id) {
             Some(spec) => check_node(node, spec, &mut issues),
@@ -89,8 +117,6 @@ pub fn validate(doc: &GraphDoc, ctx: &ValidateCtx<'_>) -> Vec<Issue> {
             )),
         }
     }
-    check_instances(doc, ctx, &mut issues);
-    check_links(doc, ctx, &mut issues);
     check_inputs(doc, ctx, &mut issues);
     check_cycles(doc, ctx, &mut issues);
     check_availability(doc, ctx, &mut issues);
@@ -99,7 +125,7 @@ pub fn validate(doc: &GraphDoc, ctx: &ValidateCtx<'_>) -> Vec<Issue> {
     if !structure_failed(&issues) {
         check_budgets(doc, ctx, &mut issues);
     }
-    sort_issues(&mut issues, Some(doc));
+    sort_issues(&mut issues, Some(full_doc));
     issues
 }
 

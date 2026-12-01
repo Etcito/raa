@@ -545,6 +545,8 @@ pub trait NodeFamily {
     fn name(&self) -> &'static str;
     fn node_types(&self) -> Vec<NodeTypeSpec>;
     fn extend_types(&self, _types: &mut Vec<NodeTypeSpec>) {}
+    /// Validate authored wiring contracts on the entire document, including draft nodes.
+    fn validate_links(&self, _doc: &crate::format::GraphDoc, _issues: &mut Vec<crate::error::Issue>) {}
     fn validate_graph(&self, _doc: &crate::format::GraphDoc, _issues: &mut Vec<crate::error::Issue>) {}
     fn validate_node(
         &self,

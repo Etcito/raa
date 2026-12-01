@@ -531,6 +531,8 @@ export interface Engine {
 
 /** What {@link loadRaa} resolves to. Each call of loadRaa returns an independent object. */
 export interface RaaModule {
+  /** IDs of the nodes reached by the render planner, including implicit dependencies. */
+  readonly activeRenderGraphNodes: (doc: RenderGraphDoc) => string[];
   /** The package version, '0.1.0'. */
   readonly version: '0.1.0';
   /**

@@ -335,7 +335,7 @@ impl NodeFamily for RuntimeLighting {
         }
     }
 
-    fn validate_graph(&self, doc: &GraphDoc, issues: &mut Vec<Issue>) {
+    fn validate_links(&self, doc: &GraphDoc, issues: &mut Vec<Issue>) {
         validate_links(doc, issues);
     }
 

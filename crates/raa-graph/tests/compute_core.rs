@@ -228,3 +228,35 @@ fn declaration_budget_and_compute_format_mismatch_are_reported() {
         && issue.node.as_deref() == Some("calc2")
         && issue.port.as_deref() == Some("src")));
 }
+
+#[test]
+fn a_disconnected_cycle_is_ignored_until_selected() {
+    let mut doc = graph();
+    for id in ["draftA", "draftB"] {
+        doc.nodes.push(compute(id, GraphFormat::Rgba16Float));
+    }
+    doc.links.push(link(("draftA", "dst"), ("draftB", "src")));
+    doc.links.push(link(("draftB", "dst"), ("draftA", "src")));
+    with_ctx(|ctx| {
+        let (plan, warnings) = plan_from_doc(&doc, ctx).unwrap();
+        assert!(warnings.is_empty());
+        assert!(
+            !plan
+                .nodes
+                .iter()
+                .any(|node| node.id.starts_with("draft"))
+        );
+        let shown = doc
+            .links
+            .iter_mut()
+            .find(|link| link.to.node == "show")
+            .unwrap();
+        shown.from.node = "draftA".into();
+        assert!(
+            plan_from_doc(&doc, ctx)
+                .unwrap_err()
+                .iter()
+                .any(|issue| issue.code == "graph.cycle")
+        );
+    });
+}

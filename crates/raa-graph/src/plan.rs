@@ -129,8 +129,7 @@ const FORWARD_TYPE: &str = "pass.forward";
 const COMPUTE_WORKGROUP: [u32; 2] = [8, 8];
 
 /// Validates `doc` against `ctx`, then plans it (S53). Any error returns every issue, sorted. A
-/// plan returns its warnings: the validation warnings and `graph.unreachable` for each node that
-/// is left out.
+/// plan returns warnings for issues affecting execution.
 pub fn plan_from_doc(
     doc: &GraphDoc,
     ctx: &ValidateCtx<'_>,
@@ -139,7 +138,6 @@ pub fn plan_from_doc(
     if has_error(&issues) {
         return Err(issues);
     }
-    issues.extend(engine_option_issues(doc, ctx));
     // A planner refusal pushes its error onto `issues` and returns no plan.
     let plan = plan_nodes(doc, ctx, &mut issues);
     sort_issues(&mut issues, Some(doc));
@@ -214,46 +212,44 @@ fn shown(value: &ParamValue) -> String {
 
 /// `graph.engine_option` for each Engine-bound parameter a node writes with a value other than
 /// the engine's (amended rule (e)). An absent parameter takes the engine's value instead.
-fn engine_option_issues(doc: &GraphDoc, ctx: &ValidateCtx<'_>) -> Vec<Issue> {
+fn engine_option_issues(node: &NodeDoc, ctx: &ValidateCtx<'_>) -> Vec<Issue> {
     let mut issues = Vec::new();
-    for node in &doc.nodes {
-        let Some(spec) = ctx.catalog.node(&node.type_id) else {
+    let Some(spec) = ctx.catalog.node(&node.type_id) else {
+        return issues;
+    };
+    for param in &spec.params {
+        let ParamBinding::Engine { option } = &param.binding else {
             continue;
         };
-        for param in &spec.params {
-            let ParamBinding::Engine { option } = &param.binding else {
-                continue;
-            };
-            let Some((_, written)) = node
-                .params
-                .iter()
-                .find(|(key, _)| key.as_str() == param.key)
-            else {
-                continue;
-            };
-            let Ok(value) = ParamValue::from_json(&param.kind, written) else {
-                continue;
-            };
-            let engine = engine_value(ctx, option).unwrap_or_else(|| param.default.clone());
-            if value != engine {
-                issues.push(Issue {
-                    param: Some(param.key.to_string()),
-                    ..issue(
-                        "graph.engine_option",
-                        Severity::Error,
-                        Stage::Plan,
-                        Some(&node.id),
-                        format!(
-                            "node `{}` sets `{}` to {}, but the engine has {} for option `{option}`",
-                            node.id,
-                            param.key,
-                            shown(&value),
-                            shown(&engine)
-                        ),
-                        format!("create the engine with {option}: {}", shown(&value)),
-                    )
-                });
-            }
+        let Some((_, written)) = node
+            .params
+            .iter()
+            .find(|(key, _)| key.as_str() == param.key)
+        else {
+            continue;
+        };
+        let Ok(value) = ParamValue::from_json(&param.kind, written) else {
+            continue;
+        };
+        let engine = engine_value(ctx, option).unwrap_or_else(|| param.default.clone());
+        if value != engine {
+            issues.push(Issue {
+                param: Some(param.key.to_string()),
+                ..issue(
+                    "graph.engine_option",
+                    Severity::Error,
+                    Stage::Plan,
+                    Some(&node.id),
+                    format!(
+                        "node `{}` sets `{}` to {}, but the engine has {} for option `{option}`",
+                        node.id,
+                        param.key,
+                        shown(&value),
+                        shown(&engine)
+                    ),
+                    format!("create the engine with {option}: {}", shown(&value)),
+                )
+            });
         }
     }
     issues
@@ -670,7 +666,37 @@ fn output_descriptors(node: &NodeDoc, spec: &NodeTypeSpec) -> Vec<OutputDesc> {
         .collect()
 }
 
-/// Plans the executed nodes of a validated `doc`, pushing a warning for each node left out. When a
+fn graph_feeds(doc: &GraphDoc, specs: &[&NodeTypeSpec]) -> Vec<Vec<Feed>> {
+    doc
+        .nodes
+        .iter()
+        .zip(specs)
+        .map(|(node, spec)| {
+            if let Some(decl) = &node.compute {
+                return decl
+                    .inputs
+                    .iter()
+                    .map(|port| compute_feed(doc, node, &port.key))
+                    .collect();
+            }
+            spec.inputs
+                .iter()
+                .map(|port| feed(doc, node, port))
+                .collect()
+        })
+        .collect()
+}
+
+/// Execution membership in document order, including implicit sources and forward contributors.
+/// Returns None for an unknown node type.
+pub fn active_nodes(doc: &GraphDoc, catalog: &Catalog) -> Option<Vec<bool>> {
+    let specs: Vec<_> = doc.nodes.iter()
+        .map(|node| catalog.node(&node.type_id))
+        .collect::<Option<_>>()?;
+    Some(executed_set(doc, &specs, &graph_feeds(doc, &specs)))
+}
+
+/// Plans the executed nodes of a validated `doc`. When a
 /// planning error stops the plan (a node type, an upgrade, a stalled order, no colour source), it
 /// is pushed onto `issues` and no plan is returned.
 fn plan_nodes(doc: &GraphDoc, ctx: &ValidateCtx<'_>, issues: &mut Vec<Issue>) -> Option<GraphPlan> {
@@ -695,40 +721,12 @@ fn plan_nodes(doc: &GraphDoc, ctx: &ValidateCtx<'_>, issues: &mut Vec<Issue>) ->
         };
         specs.push(spec);
     }
-    let feeds: Vec<Vec<Feed>> = doc
-        .nodes
-        .iter()
-        .zip(&specs)
-        .map(|(node, spec)| {
-            if let Some(decl) = &node.compute {
-                return decl
-                    .inputs
-                    .iter()
-                    .map(|port| compute_feed(doc, node, &port.key))
-                    .collect();
-            }
-            spec.inputs
-                .iter()
-                .map(|port| feed(doc, node, port))
-                .collect()
-        })
-        .collect();
+    let feeds = graph_feeds(doc, &specs);
     let executed = executed_set(doc, &specs, &feeds);
-    for (node, _) in doc.nodes.iter().zip(&executed).filter(|(_, run)| !**run) {
-        issues.push(issue(
-            "graph.unreachable",
-            Severity::Warning,
-            Stage::Plan,
-            Some(&node.id),
-            format!(
-                "node `{}` reaches neither `{OUTPUT_TYPE}` nor a side-effect node, so it is not executed",
-                node.id
-            ),
-            format!(
-                "Link an output of node `{}` towards `{OUTPUT_TYPE}`, or delete node `{}`.",
-                node.id, node.id
-            ),
-        ));
+    for (node, live) in doc.nodes.iter().zip(&executed) {
+        if *live {
+            issues.extend(engine_option_issues(node, ctx));
+        }
     }
     let order = execution_order(doc, &specs, &feeds, &executed, issues)?;
     let mut order_index = vec![0u32; doc.nodes.len()];

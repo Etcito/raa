@@ -185,6 +185,7 @@ fn catalog() -> Catalog {
         Vec::new(),
     );
     let blur = NodeTypeSpec {
+        side_effect: true,
         multi_instance: true,
         params: vec![
             ParamSpec {
@@ -235,6 +236,7 @@ fn catalog() -> Catalog {
     // Its colour reads itself by default, so an unlinked echo is a cycle of one; its normal
     // comes from the prepass, which it needs (`absent_ok` false).
     let echo = NodeTypeSpec {
+        side_effect: true,
         multi_instance: true,
         ..node_type(
             "fx.echo",
@@ -255,10 +257,12 @@ fn catalog() -> Catalog {
         )
     };
     let wide = NodeTypeSpec {
+        side_effect: true,
         budgets: vec![sampled(ShaderStage::Fragment, 17)],
         ..node_type("fx.wide", 1, Vec::new(), Vec::new())
     };
     let half = NodeTypeSpec {
+        side_effect: true,
         multi_instance: true,
         budgets: vec![
             sampled(ShaderStage::Vertex, 9),

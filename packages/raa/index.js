@@ -50,6 +50,7 @@ export async function loadRaa(options = {}) {
   await ready;
   return Object.freeze({
     version: VERSION,
+    activeRenderGraphNodes: (doc) => glue.activeRenderGraphNodes(doc),
     createEngine: (canvas, opts) => {
       if (opts?.pipeline === undefined) return Engine.create(canvas, opts ?? {});
       const { pipeline, ...engineOptions } = opts;

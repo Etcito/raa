@@ -302,9 +302,9 @@ fn base() -> Vec<String> {
 }
 
 #[test]
-fn the_executed_set_runs_what_reaches_the_output_and_warns_about_the_rest() {
+fn the_executed_set_runs_what_reaches_the_output_and_ignores_drafts() {
     let mut nodes = base();
-    nodes.extend([node("shade", "fx.shade"), node("dead", "fx.dead")]);
+    nodes.extend([node("shade", "fx.shade"), r#"{"id":"dead","type":"fx.dead","params":{"unfinished":true}}"#.to_string()]);
     let text = doc(
         &nodes,
         &[
@@ -317,12 +317,7 @@ fn the_executed_set_runs_what_reaches_the_output_and_warns_about_the_rest() {
         ids(&plan),
         ["prepass", "shade", "forward", "tonemap", "out"]
     );
-    let warning = one(&warnings, "graph.unreachable");
-    assert_eq!(
-        (warning.severity, warning.stage, warning.node.as_deref()),
-        (Severity::Warning, Stage::Plan, Some("dead"))
-    );
-    assert_eq!(warnings.len(), 1);
+    assert!(warnings.is_empty());
 }
 
 #[test]
@@ -561,10 +556,7 @@ fn a_history_read_of_a_node_left_out_reads_nothing() {
         ],
     );
     let (plan, warnings) = planned(&text);
-    assert_eq!(
-        one(&warnings, "graph.unreachable").node.as_deref(),
-        Some("stale")
-    );
+    assert!(warnings.is_empty());
     assert_eq!(
         ids(&plan),
         ["prepass", "accum", "forward", "tonemap", "out"]
