@@ -2,7 +2,7 @@
 name = "raa-impostor"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "CPU core of octahedral mesh impostors: view grid, two-triangle silhouette fits, shaped atlas packing and the baked asset. No GPU dependency in the library."
 

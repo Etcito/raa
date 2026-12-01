@@ -2,7 +2,7 @@
 name = "demo-m5-booleans"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "CC-BY-4.0"
 rust-version.workspace = true
 description = "M5 simple booleans: every supported CSG case loaded through PrimsLoader + CsgResolver, shown rotating in a grid through WebGPU from WASM."
 publish = false

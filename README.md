@@ -2,7 +2,7 @@
 
 RAA is a WebGPU rendering engine written in Rust and compiled to WebAssembly. It loads primitive assets and turns their primitive descriptions into polygons during loading, so asset files can describe geometry without shipping baked meshes.
 
-Status: M6 — public API v0 frozen. Part of the Etcito open-source game stack (GameSaloon, gamesaloon-rollback, Royal Fiesta).
+Status: M6 — public API v0 frozen. Part of the Etcito game stack (GameSaloon, gamesaloon-rollback, Royal Fiesta).
 
 ## Crates
 
@@ -96,4 +96,4 @@ git config core.hooksPath scripts/hooks
 
 - [Public API v0](docs/API.md)
 - [Architecture notes for contributors](docs/ARCHITECTURE-notes.md)
-- MIT licence: [LICENSE](LICENSE)
+- Etcito software: [ETCITO LICENSE v1.1](LICENSE). See [Licensing](LICENSING.md) for examples and third-party material.

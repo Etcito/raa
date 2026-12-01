@@ -2,7 +2,7 @@
 name = "raa-gtao"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Ground-truth ambient occlusion (GTAO) with depth-aware denoise."
 

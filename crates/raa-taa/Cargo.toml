@@ -2,7 +2,7 @@
 name = "raa-taa"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Temporal anti-aliasing (S12 pass `taa`, order 100) and reusable ping-pong histories."
 

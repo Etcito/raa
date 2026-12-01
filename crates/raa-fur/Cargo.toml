@@ -2,7 +2,7 @@
 name = "raa-fur"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Fur shells of the lit renderer: the fur.shells forward contributor drawing alpha-to-coverage shells."
 

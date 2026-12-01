@@ -2,7 +2,7 @@
 name = "raa-sharpen"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Contrast-adaptive sharpening on the HDR chain (pass sharpen)"
 

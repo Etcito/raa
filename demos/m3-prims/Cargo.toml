@@ -2,7 +2,7 @@
 name = "m3-prims"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "CC-BY-4.0"
 rust-version.workspace = true
 description = "M3 primitives contact sheet: 8 SDF kinds x 3 qualities as closed meshes through WebGPU from WASM."
 publish = false

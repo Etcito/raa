@@ -2,7 +2,7 @@
 name = "raa-ssr"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Screen-space reflections: descriptor, validation and the CPU twin of the Hi-Z depth reduction."
 

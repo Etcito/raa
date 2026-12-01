@@ -2,7 +2,7 @@
 name = "raa-tonemap"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Display transform of the lit renderer: exposure, AgX/ACES/linear tone mapping, sRGB OETF and dither."
 

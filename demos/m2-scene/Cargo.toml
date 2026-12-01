@@ -2,7 +2,7 @@
 name = "m2-scene"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "CC-BY-4.0"
 rust-version.workspace = true
 description = "M2 scene demo: 1000 lit, depth-tested instances under rotating parents through WebGPU from WASM."
 publish = false

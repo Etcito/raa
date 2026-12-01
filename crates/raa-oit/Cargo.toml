@@ -2,7 +2,7 @@
 name = "raa-oit"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Sorted transparency: per-pixel linked-list OIT node layout, pool sizing and the CPU reference of the resolve."
 

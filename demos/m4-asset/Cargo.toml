@@ -2,7 +2,7 @@
 name = "demo-m4-asset"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "CC-BY-4.0"
 rust-version.workspace = true
 description = "M4 primitive assets: the three prims v0 samples loaded and rendered on a ground slab through WebGPU from WASM."
 publish = false

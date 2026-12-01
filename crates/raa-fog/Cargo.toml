@@ -2,7 +2,7 @@
 name = "raa-fog"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Height fog and aerial perspective: description, presets and EnvGpu packing."
 

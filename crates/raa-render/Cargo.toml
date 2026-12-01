@@ -2,7 +2,7 @@
 name = "raa-render"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Forward renderer as a frame-graph pass."
 

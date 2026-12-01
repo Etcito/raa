@@ -2,7 +2,7 @@
 name = "raa-web"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Web runtime support and frame statistics for RAA."
 

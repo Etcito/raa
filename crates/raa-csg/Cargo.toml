@@ -2,7 +2,7 @@
 name = "raa-csg"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Simple booleans of primitives against a convex host: exact face cutting or a typed refusal."
 publish = false

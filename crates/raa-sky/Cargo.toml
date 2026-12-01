@@ -2,7 +2,7 @@
 name = "raa-sky"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Procedural sky of the lit renderer: gradient sky, sun disc and cloud layer descriptions, presets and validation."
 

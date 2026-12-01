@@ -2,7 +2,7 @@
 name = "raa-graph"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
+license-file = "../../LICENSE"
 rust-version.workspace = true
 description = "Render graph: document format, node catalog, validation, planning and the executor."
 

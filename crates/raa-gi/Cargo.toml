@@ -2,7 +2,7 @@
 name = "raa-gi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Global illumination of RAA: voxel clipmap volume, drivers and screen probes (S36-S39)."
 publish = false

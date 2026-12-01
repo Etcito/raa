@@ -2,7 +2,7 @@
 name = "raa-ext-test"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 publish = false
 description = "Extends RAA from outside: a new geometry provider and render pass, using only raa-* crates."

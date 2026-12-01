@@ -2,7 +2,7 @@
 name = "raa-ibl"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Image-based lighting from the sky cube: SH9 irradiance projection, GGX prefilter and BRDF LUT."
 

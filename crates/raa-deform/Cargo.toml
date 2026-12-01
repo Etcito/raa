@@ -2,7 +2,7 @@
 name = "raa-deform"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Per-instance squash-and-stretch and jiggle springs for the vertex stage (CPU twins)."
 

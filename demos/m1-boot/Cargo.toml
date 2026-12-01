@@ -2,7 +2,7 @@
 name = "m1-boot"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "CC-BY-4.0"
 rust-version.workspace = true
 description = "M1 boot demo: a clear pass and one solid triangle through WebGPU from WASM."
 publish = false

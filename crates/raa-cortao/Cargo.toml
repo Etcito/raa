@@ -2,7 +2,7 @@
 name = "raa-cortao"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 rust-version.workspace = true
 description = "CORTAO (circular occluder ray-traced AO) core: WGSL port, CPU parameters and occluder table."
 

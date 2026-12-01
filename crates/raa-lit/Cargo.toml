@@ -2,7 +2,7 @@
 name = "raa-lit"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "HDR lit renderer: surface materials, draw classes and the material library of the lit pipeline."
 

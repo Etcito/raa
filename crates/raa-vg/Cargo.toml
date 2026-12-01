@@ -2,7 +2,7 @@
 name = "raa-vg"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Virtualized geometry of RAA: settings, path selection and the CPU scene pool (S31, S32)."
 publish = false

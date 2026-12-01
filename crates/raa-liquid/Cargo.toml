@@ -2,7 +2,7 @@
 name = "raa-liquid"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 rust-version.workspace = true
 description = "Animated liquid surfaces of the lit renderer: Gerstner vertex stages and the water, slime and mud material functions."
 
