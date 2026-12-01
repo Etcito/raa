@@ -65,6 +65,7 @@ pub mod skin_draw;
 pub mod skin_editor;
 pub mod skin_views;
 mod slots;
+mod texture_pages;
 mod textures;
 #[cfg(test)]
 pub(crate) mod tile_selection;

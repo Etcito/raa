@@ -1659,6 +1659,26 @@ impl LitRenderer {
         s.add_texture(gpu, width, height, data, options)
     }
 
+    /// Adds an exact-size texture to independently growing material texture pages.
+    /// Sample its ID through `raa_texture` or `raa_texture_grad`.
+    pub fn add_paged_texture(
+        &mut self,
+        gpu: &GpuContext,
+        width: u32,
+        height: u32,
+        data: TexelData<'_>,
+        options: TextureOptions,
+    ) -> Result<u32, RaaError> {
+        let mut s = self.shared.try_borrow_mut().map_err(|_| pipeline_busy())?;
+        s.add_paged_texture(gpu, width, height, data, options)
+    }
+
+    /// Maximum exact image side and number of addressable backing layers on this device.
+    pub fn paged_texture_limits(gpu: &GpuContext) -> (u32, u32) {
+        let (side, layers, _) = crate::texture_pages::limits(gpu);
+        (side, layers)
+    }
+
     /// Removes texture `id`; its id then samples (0, 0, 0, 0). Idempotent: an unknown or
     /// removed id does nothing. Returns whether it was live.
     pub fn remove_texture(&mut self, gpu: &GpuContext, id: u32) -> Result<bool, RaaError> {

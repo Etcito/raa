@@ -214,8 +214,9 @@ fn palette_layout_entries() -> [wgpu::BindGroupLayoutEntry; 1] {
 /// S10 group 0: binding 0 `FrameGpu` uniform (`FRAME_GPU_SIZE`), binding 1 `array<SurfaceMaterialGpu>`
 /// and binding 2 `array<InstanceExtraGpu>`, both read-only storage; 3, 4, 5 the material
 /// texture atlas, its sampler and rects; 6 the material data words (read-only storage);
-/// 7 the persistent instance records; 8 the previous affine records (vertex-only storage).
-pub(crate) fn frame_layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
+/// 7 the persistent instance records; 8 the previous affine records (vertex-only storage);
+/// 9 the array of pages for exact-size material textures.
+pub(crate) fn frame_layout_entries() -> [wgpu::BindGroupLayoutEntry; 10] {
     let read_only = wgpu::BufferBindingType::Storage { read_only: true };
     [
         buffer_entry(0, wgpu::BufferBindingType::Uniform, FRAME_GPU_SIZE),
@@ -243,6 +244,16 @@ pub(crate) fn frame_layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
         wgpu::BindGroupLayoutEntry {
             visibility: wgpu::ShaderStages::VERTEX,
             ..buffer_entry(8, read_only, PREVIOUS_RECORD_BYTES)
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: FRAME_VISIBILITY,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
         },
     ]
 }
@@ -884,23 +895,42 @@ impl LitShared {
         data: TexelData<'_>,
         options: TextureOptions,
     ) -> Result<u32, RaaError> {
-        let (id, created) = self.textures.add(gpu, width, height, data, options)?;
-        if created {
-            self.frame_bind_group = create_frame_bind_group(
-                gpu,
-                &self.frame_layout,
-                [
-                    &self.frame_buffer,
-                    &self.material_buffer,
-                    &self.extras_buffer,
-                    &self.instance_storage,
-                    &self.previous_storage,
-                ],
-                &self.textures,
-                &self.data,
-            );
+        let (id, changed) = self.textures.add(gpu, width, height, data, options)?;
+        if changed {
+            self.rebind_material_textures(gpu);
         }
         Ok(id)
+    }
+
+    pub(crate) fn add_paged_texture(
+        &mut self,
+        gpu: &GpuContext,
+        width: u32,
+        height: u32,
+        data: TexelData<'_>,
+        options: TextureOptions,
+    ) -> Result<u32, RaaError> {
+        let (id, changed) = self.textures.add_paged(gpu, width, height, data, options)?;
+        if changed {
+            self.rebind_material_textures(gpu);
+        }
+        Ok(id)
+    }
+
+    fn rebind_material_textures(&mut self, gpu: &GpuContext) {
+        self.frame_bind_group = create_frame_bind_group(
+            gpu,
+            &self.frame_layout,
+            [
+                &self.frame_buffer,
+                &self.material_buffer,
+                &self.extras_buffer,
+                &self.instance_storage,
+                &self.previous_storage,
+            ],
+            &self.textures,
+            &self.data,
+        );
     }
 
     /// Adds a block of material data words and returns its base; group 0 is bound again
@@ -953,7 +983,11 @@ impl LitShared {
     /// Removes texture `id`; an unknown or removed id does nothing. Returns whether it was
     /// live.
     pub(crate) fn remove_texture(&mut self, gpu: &GpuContext, id: u32) -> bool {
-        self.textures.remove(gpu, id)
+        let (freed, changed) = self.textures.remove(gpu, id);
+        if changed {
+            self.rebind_material_textures(gpu);
+        }
+        freed
     }
 
     pub(crate) fn trace_texture_atlas(&self) -> wgpu::TextureView {
@@ -1454,7 +1488,7 @@ impl LitShared {
 }
 
 /// The group-0 bind group: `buffers` (frame, materials, extras, instance records) at
-/// bindings 0..3, 7 and 8, the texture atlas entries at 3..6 and the material data words at 6.
+/// bindings 0..3, 7 and 8, atlas entries 3..6 and 9, and the material data words at 6.
 fn create_frame_bind_group(
     gpu: &GpuContext,
     layout: &wgpu::BindGroupLayout,
@@ -1463,7 +1497,7 @@ fn create_frame_bind_group(
     data: &MaterialData,
 ) -> wgpu::BindGroup {
     let [frame, materials, extras, instances, previous] = buffers;
-    let [atlas, sampler, rects] = textures.bind_entries();
+    let [atlas, sampler, rects, pages] = textures.bind_entries();
     gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("raa.lit.frame_bind_group"),
         layout,
@@ -1476,6 +1510,7 @@ fn create_frame_bind_group(
             atlas,
             sampler,
             rects,
+            pages,
             data.bind_entry(),
         ],
     })
@@ -1488,24 +1523,27 @@ fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     }
 }
 
-/// The group-0 layout of the foliage appearance compute pipeline: bindings 0-7 of
+/// The group-0 layout of the foliage appearance compute pipeline: bindings 0-7 and 9 of
 /// `frame_layout_entries` with `COMPUTE` visibility. Binding 8 (the vertex-only previous
 /// records) is left out so the compute group keeps six storage buffers.
 fn compute_frame_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
-    let mut all = frame_layout_entries();
-    let entries = &mut all[..8];
-    for entry in entries.iter_mut() {
-        entry.visibility = wgpu::ShaderStages::COMPUTE;
-    }
+    let entries: Vec<_> = frame_layout_entries()
+        .into_iter()
+        .filter(|entry| entry.binding != 8)
+        .map(|entry| wgpu::BindGroupLayoutEntry {
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ..entry
+        })
+        .collect();
     gpu.device()
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raa.lit.compute_frame_layout"),
-            entries,
+            entries: &entries,
         })
 }
 
 /// A compute group 0 over the renderer's live frame, material, extras and instance buffers,
-/// its current texture atlas and material data (bindings 0-7 of `frame_layout_entries`).
+/// its current material textures and data (bindings 0-7 and 9 of `frame_layout_entries`).
 fn create_material_compute_group(
     gpu: &GpuContext,
     layout: &wgpu::BindGroupLayout,
@@ -1514,7 +1552,7 @@ fn create_material_compute_group(
     data: &MaterialData,
 ) -> wgpu::BindGroup {
     let [frame, materials, extras, instances] = buffers;
-    let [atlas, sampler, rects] = textures.bind_entries();
+    let [atlas, sampler, rects, pages] = textures.bind_entries();
     gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("raa.lit.material_compute_group"),
         layout,
@@ -1525,6 +1563,7 @@ fn create_material_compute_group(
             atlas,
             sampler,
             rects,
+            pages,
             data.bind_entry(),
             whole(7, instances),
         ],
@@ -2419,7 +2458,7 @@ impl LitHandle {
     }
 
     /// The compute-visible group 0 of the foliage appearance pipeline: a new layout with
-    /// bindings 0-7 of `frame_layout_entries` at `COMPUTE` visibility (binding 8, the
+    /// bindings 0-7 and 9 of `frame_layout_entries` at `COMPUTE` visibility (binding 8, the
     /// vertex-only previous records, is left out) and a bind group over the renderer's live
     /// frame, material, extras and instance buffers, its current texture atlas and material
     /// data. Fetch the pair again for each submission: the atlas can replace its bindings.
@@ -2990,7 +3029,15 @@ mod tests {
         ));
         // Material data words (binding 6) and the instance records (binding 7): read-only
         // storage, both stages.
-        assert_eq!(data.len(), 3);
+        assert_eq!(data.len(), 4);
+        assert_eq!(data[3].binding, 9);
+        assert!(matches!(
+            data[3].ty,
+            wgpu::BindingType::Texture {
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                ..
+            }
+        ));
         assert_eq!((data[0].binding, data[1].binding), (6, 7));
         for (entry, min) in data.iter().zip([4, 128]) {
             assert_eq!(entry.visibility, wgpu::ShaderStages::VERTEX_FRAGMENT);

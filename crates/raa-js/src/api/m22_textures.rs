@@ -17,6 +17,9 @@
 //! Refusals: `texture.invalid` (a data length other than width * height * 4, a side of 0 or
 //! over `raa_lit::ATLAS_SIZE`), `texture.atlas_full` (no room or no free id left); a malformed
 //! argument, or a `mips` or `srgb` that is not a boolean, throws `api.invalid_argument`.
+//! `storage: "paged"` keeps materials at their exact upload dimensions in on-demand GPU
+//! pages. Only material helper sampling supports these IDs. `pagedTextureLimits()` reports
+//! the size and page count exposed by the device; full storage reports `texture.paged_full`.
 //! A refused call changes nothing.
 //! The pure part below compiles on the host (tests/textures.rs includes this file).
 
@@ -104,7 +107,7 @@ mod web {
     fn field(desc: &JsValue, key: &str) -> Result<JsValue, RaaError> {
         if !desc.is_object() {
             return Err(invalid(
-                "addTexture expects { width, height, data, mips?, srgb? }".into(),
+                "addTexture expects { width, height, data, mips?, srgb?, storage? }".into(),
             ));
         }
         Reflect::get(desc, &JsValue::from_str(key))
@@ -149,8 +152,38 @@ mod web {
                 let mips = flag(&desc, "mips")?;
                 let srgb = flag(&desc, "srgb")?;
                 let options = texture_options(mips, srgb);
+                let storage = field(&desc, "storage")?;
+                if storage.is_undefined() {
+                    return st
+                        .lit
+                        .add_texture_with(gpu, width, height, data.data(), options);
+                }
+                if storage.as_string().as_deref() != Some("paged") {
+                    return Err(invalid("'storage' must be 'paged' when specified".into()));
+                }
                 st.lit
-                    .add_texture_with(gpu, width, height, data.data(), options)
+                    .add_paged_texture(gpu, width, height, data.data(), options)
+            })
+        }
+
+        #[wasm_bindgen(js_name = pagedTextureLimits)]
+        pub fn paged_texture_limits(&mut self) -> Result<JsValue, JsValue> {
+            self.with_state(|gpu, _| {
+                let (side, layers) = raa_lit::LitRenderer::paged_texture_limits(gpu);
+                let out = js_sys::Object::new();
+                for (key, value) in [
+                    ("maxWidth", side),
+                    ("maxHeight", side),
+                    ("maxArrayLayers", layers),
+                ] {
+                    Reflect::set(
+                        &out,
+                        &JsValue::from_str(key),
+                        &JsValue::from_f64(f64::from(value)),
+                    )
+                    .map_err(|_| invalid(format!("cannot write '{key}'")))?;
+                }
+                Ok(out.into())
             })
         }
 

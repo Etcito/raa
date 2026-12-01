@@ -599,6 +599,8 @@ export interface Engine {
    *   `srgb` that is not a boolean).
    */
   addTexture(desc: TextureData): number;
+  /** Dimensions and layer count supported by the device's exact-size material storage. */
+  pagedTextureLimits(): { maxWidth: number; maxHeight: number; maxArrayLayers: number };
   /** Frees a texture; it then samples (0, 0, 0, 0). An unknown or removed id does nothing. */
   removeTexture(id: number): void;
   /**
@@ -632,6 +634,8 @@ export interface TextureData {
   mips?: boolean;
   /** Average the chain in linear light (sRGB colour images). Default false. */
   srgb?: boolean;
+  /** Store at its exact dimensions in growing material pages. The WGSL material texture helpers sample these IDs. */
+  storage?: 'paged';
 }
 
 export interface Engine {

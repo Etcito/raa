@@ -23,6 +23,8 @@ use std::borrow::Cow;
 
 use raa_core::{GpuContext, RaaError};
 
+use crate::texture_pages::TexturePages;
+
 /// Width and height of the atlas texture in texels.
 pub const ATLAS_SIZE: u32 = 4096;
 /// Number of texture ids (rects), id 0 included and never allocated.
@@ -136,7 +138,7 @@ pub fn quantize(x: f32) -> u8 {
     }
 }
 
-fn texture_error(code: &'static str, message: String) -> RaaError {
+pub(crate) fn texture_error(code: &'static str, message: String) -> RaaError {
     RaaError::FrameGraph { code, message }
 }
 
@@ -184,6 +186,7 @@ struct Shelf {
 #[derive(Clone, Debug)]
 pub struct ShelfPacker {
     size: u32,
+    max_ids: usize,
     shelves: Vec<Shelf>,
     rects: Vec<Option<AtlasRect>>,
 }
@@ -192,9 +195,14 @@ impl ShelfPacker {
     pub fn new(size: u32, max_ids: u32) -> Self {
         ShelfPacker {
             size,
+            max_ids: max_ids as usize,
             shelves: Vec::new(),
-            rects: vec![None; max_ids as usize],
+            rects: vec![None],
         }
+    }
+
+    pub(crate) fn grow_size(&mut self, size: u32) {
+        self.size = self.size.max(size);
     }
 
     /// The rect of texture `id`, if it is live.
@@ -224,10 +232,16 @@ impl ShelfPacker {
                 ),
             ));
         }
-        let Some(id) = (1..self.rects.len()).find(|&i| self.rects[i].is_none()) else {
+        let id = (1..self.rects.len())
+            .find(|&i| self.rects[i].is_none())
+            .unwrap_or(self.rects.len());
+        if id >= self.max_ids {
             return Err(texture_error(
                 "texture.atlas_full",
-                format!("all {} texture ids are in use", self.rects.len() - 1),
+                format!(
+                    "all {} texture ids are in use",
+                    self.max_ids.saturating_sub(1)
+                ),
             ));
         };
         let size = self.size;
@@ -268,7 +282,11 @@ impl ShelfPacker {
         };
         shelf.x += rw;
         shelf.live += 1;
-        self.rects[id] = Some(rect);
+        if id == self.rects.len() {
+            self.rects.push(Some(rect));
+        } else {
+            self.rects[id] = Some(rect);
+        }
         Ok((id as u32, rect))
     }
 
@@ -305,6 +323,7 @@ pub(crate) struct TextureAtlas {
     texture: wgpu::Texture,
     sampler: wgpu::Sampler,
     rects: wgpu::Buffer,
+    pages: TexturePages,
 }
 
 fn create_texture(gpu: &GpuContext, size: u32, levels: u32) -> wgpu::Texture {
@@ -332,6 +351,73 @@ fn srgb_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
+fn upload_rgba(
+    gpu: &GpuContext,
+    texture: &wgpu::Texture,
+    rect: AtlasRect,
+    layer: u32,
+    data: TexelData<'_>,
+    options: TextureOptions,
+) {
+    let (width, height) = (rect.width, rect.height);
+    let queue = gpu.queue();
+    let mut level = data.into_rgba8();
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: rect.x,
+                y: rect.y,
+                z: layer,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &level,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    if options.mips {
+        let (mut pw, mut ph) = (width, height);
+        for k in 1..texture_levels(width, height) {
+            let (next, _, _) = crate::mipgen::downsample_rgba8(&level, pw, ph, options.srgb);
+            let (lw, lh) = (level_size(width, k), level_size(height, k));
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: k,
+                    origin: wgpu::Origin3d {
+                        x: rect.x >> k,
+                        y: rect.y >> k,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &next,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(lw * 4),
+                    rows_per_image: Some(lh),
+                },
+                wgpu::Extent3d {
+                    width: lw,
+                    height: lh,
+                    depth_or_array_layers: 1,
+                },
+            );
+            (level, pw, ph) = (Cow::Owned(next), lw, lh);
+        }
+    }
+}
+
 impl TextureAtlas {
     pub(crate) fn new(gpu: &GpuContext) -> Self {
         let texture = create_texture(gpu, 1, 1);
@@ -349,7 +435,9 @@ impl TextureAtlas {
         let rects = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("raa.lit.texture_rects"),
             size: u64::from(MAX_TEXTURES) * TEXTURE_RECT_SIZE as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         TextureAtlas {
@@ -362,11 +450,12 @@ impl TextureAtlas {
             texture,
             sampler,
             rects,
+            pages: TexturePages::new(gpu),
         }
     }
 
     /// The group-0 entries 3 (atlas view), 4 (sampler) and 5 (rects).
-    pub(crate) fn bind_entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+    pub(crate) fn bind_entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         [
             wgpu::BindGroupEntry {
                 binding: 3,
@@ -379,6 +468,10 @@ impl TextureAtlas {
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: self.rects.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&self.pages.view),
             },
         ]
     }
@@ -430,67 +523,76 @@ impl TextureAtlas {
             self.srgb_view = srgb_view(&self.texture);
             self.allocated = true;
         }
+        upload_rgba(gpu, &self.texture, rect, 0, data, options);
         let queue = gpu.queue();
-        let mut level = data.into_rgba8();
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: rect.x,
-                    y: rect.y,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &level,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        if options.mips {
-            let (mut pw, mut ph) = (width, height);
-            for k in 1..texture_levels(width, height) {
-                let (next, _, _) = crate::mipgen::downsample_rgba8(&level, pw, ph, options.srgb);
-                let (lw, lh) = (level_size(width, k), level_size(height, k));
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.texture,
-                        mip_level: k,
-                        origin: wgpu::Origin3d {
-                            x: rect.x >> k,
-                            y: rect.y >> k,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &next,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(lw * 4),
-                        rows_per_image: Some(lh),
-                    },
-                    wgpu::Extent3d {
-                        width: lw,
-                        height: lh,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                (level, pw, ph) = (Cow::Owned(next), lw, lh);
-            }
-        }
         let offset = u64::from(id) * TEXTURE_RECT_SIZE as u64;
         queue.write_buffer(&self.rects, offset, &rect.gpu_bytes_with(options.mips));
         self.generation = self.generation.wrapping_add(1);
         self.installed[id as usize] = self.generation;
         Ok((id, created))
+    }
+
+    /// Adds an exact-size texture to independent backing pages. The boolean
+    /// reflects changes to either of the frame bindings.
+    pub(crate) fn add_paged(
+        &mut self,
+        gpu: &GpuContext,
+        width: u32,
+        height: u32,
+        data: TexelData<'_>,
+        options: TextureOptions,
+    ) -> Result<(u32, bool), RaaError> {
+        let want = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|n| n.checked_mul(4));
+        if want != Some(data.len() as u64) {
+            return Err(texture_error(
+                "texture.invalid",
+                format!(
+                    "data length {} does not match {width} x {height} RGBA",
+                    data.len()
+                ),
+            ));
+        }
+        let (id, placement, grown_pages) = self.pages.allocate(gpu, width, height)?;
+        let offset = u64::from(id) * TEXTURE_RECT_SIZE as u64;
+        let needed = offset + TEXTURE_RECT_SIZE as u64;
+        let grown_rects = needed > self.rects.size();
+        if grown_rects {
+            let limits = gpu.limits();
+            let limit = limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size);
+            let aligned_limit = limit - limit % TEXTURE_RECT_SIZE as u64;
+            let capacity = needed.next_power_of_two().min(aligned_limit);
+            let next = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("raa.lit.texture_rects"),
+                size: capacity,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder =
+                gpu.device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("raa.lit.texture_rects.grow"),
+                    });
+            encoder.copy_buffer_to_buffer(&self.rects, 0, &next, 0, Some(self.rects.size()));
+            gpu.queue().submit([encoder.finish()]);
+            self.rects = next;
+        }
+        upload_rgba(
+            gpu,
+            &self.pages.storage,
+            placement.rect,
+            placement.layer,
+            data,
+            options,
+        );
+        gpu.queue()
+            .write_buffer(&self.rects, offset, &placement.gpu_bytes(options.mips));
+        Ok((id, grown_pages || grown_rects))
     }
 
     /// Whether the full atlas texture exists (false: group 0 binds the 1 x 1 placeholder).
@@ -589,14 +691,18 @@ impl TextureAtlas {
 
     /// Removes texture `id` (its rect samples zero again); an unknown or already removed
     /// id does nothing. Returns whether it was live.
-    pub(crate) fn remove(&mut self, gpu: &GpuContext, id: u32) -> bool {
-        if !self.packer.free(id) {
-            return false;
+    pub(crate) fn remove(&mut self, gpu: &GpuContext, id: u32) -> (bool, bool) {
+        let (freed, changed_binding) = if id >= MAX_TEXTURES {
+            self.pages.remove(gpu, id)
+        } else {
+            (self.packer.free(id), false)
+        };
+        if freed {
+            let offset = u64::from(id) * TEXTURE_RECT_SIZE as u64;
+            gpu.queue()
+                .write_buffer(&self.rects, offset, &[0; TEXTURE_RECT_SIZE]);
         }
-        let offset = u64::from(id) * TEXTURE_RECT_SIZE as u64;
-        gpu.queue()
-            .write_buffer(&self.rects, offset, &[0; TEXTURE_RECT_SIZE]);
-        true
+        (freed, changed_binding)
     }
 }
 

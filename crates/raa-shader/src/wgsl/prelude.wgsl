@@ -169,7 +169,8 @@ fn raa_previous_pixel(frag: vec4<f32>) -> vec2<i32> {
 // of each texture id, (x, y, width, height) in atlas uv. Id 0 and removed ids are zero rects.
 @group(0) @binding(3) var raa_texture_atlas: texture_2d<f32>;
 @group(0) @binding(4) var raa_texture_sampler: sampler;
-@group(0) @binding(5) var<storage, read> raa_texture_rects: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> raa_texture_rects: array<vec4<u32>>;
+@group(0) @binding(9) var raa_texture_pages: texture_2d_array<f32>;
 // Material data words (raa-lit add_material_data, JS addMaterialData): read with
 // raa_material_word / raa_material_f32 from the base of the material record
 // (raa_material_data_base). Words 0..4 are reserved zeros.
@@ -506,14 +507,46 @@ const RAA_ATLAS_MIP_LEVELS: f32 = 5.0;
 // pass them down. raa_texture_grad takes no derivative itself, so it may be called in
 // branches; a caller that cannot take derivatives keeps raa_texture.
 // raa_texture: level 0 explicitly, half a texel inset, callable in non-uniform control flow.
+struct RaaMaterialTextureLocation {
+    rect: vec4<f32>,
+    atlas_size: vec2<f32>,
+    layer: i32,
+};
+
+// Paged IDs follow the original 1024 legacy IDs. Paged origins and sizes
+// are stored in texels, so increasing the page extent preserves live metadata.
+const RAA_PAGED_TEXTURE_ID_BASE: u32 = 1024u;
+
+fn raa_material_texture_location(id: u32) -> RaaMaterialTextureLocation {
+    if (id >= arrayLength(&raa_texture_rects)) {
+        return RaaMaterialTextureLocation(vec4<f32>(0.0), vec2<f32>(1.0), -1);
+    }
+    let raw = raa_texture_rects[id];
+    let rect = bitcast<vec4<f32>>(raw);
+    if (id < RAA_PAGED_TEXTURE_ID_BASE) {
+        return RaaMaterialTextureLocation(rect, vec2<f32>(textureDimensions(raa_texture_atlas, 0)), -1);
+    }
+    let size = vec2<f32>(textureDimensions(raa_texture_pages, 0));
+    let origin = vec2<f32>(f32(raw.x), f32(raw.y & 65535u));
+    return RaaMaterialTextureLocation(vec4<f32>(origin / size, rect.zw / size), size, i32(raw.y >> 16u));
+}
+
+fn raa_sample_material_texture(q: vec2<f32>, lod: f32, layer: i32) -> vec4<f32> {
+    if (layer >= 0) {
+        return textureSampleLevel(raa_texture_pages, raa_texture_sampler, q, layer, lod);
+    }
+    return textureSampleLevel(raa_texture_atlas, raa_texture_sampler, q, lod);
+}
+
 fn raa_texture(id: u32, uv: vec2<f32>) -> vec4<f32> {
-    let r = raa_texture_rects[min(id, arrayLength(&raa_texture_rects) - 1u)];
+    let source = raa_material_texture_location(id);
+    let r = source.rect;
+    if (r.z == 0.0) { return vec4<f32>(0.0); }
     let e = abs(r.zw);
-    let half_texel = 0.5 / vec2<f32>(textureDimensions(raa_texture_atlas));
+    let half_texel = 0.5 / source.atlas_size;
     let p = r.xy + clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * e;
     let q = clamp(p, r.xy + half_texel, max(r.xy + e - half_texel, r.xy + half_texel));
-    let c = textureSampleLevel(raa_texture_atlas, raa_texture_sampler, q, 0.0);
-    return select(vec4<f32>(0.0), c, r.z != 0.0);
+    return raa_sample_material_texture(q, 0.0, source.layer);
 }
 
 // Material texture `id` at `uv` with an explicit lod from the caller's uv derivatives
@@ -527,9 +560,11 @@ fn raa_texture(id: u32, uv: vec2<f32>) -> vec4<f32> {
 const RAA_ATLAS_MAX_ANISO: f32 = 4.0;
 
 fn raa_texture_grad(id: u32, uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> vec4<f32> {
-    let r = raa_texture_rects[min(id, arrayLength(&raa_texture_rects) - 1u)];
+    let source = raa_material_texture_location(id);
+    let r = source.rect;
+    if (r.z == 0.0) { return vec4<f32>(0.0); }
     let e = abs(r.zw);
-    let atlas = vec2<f32>(textureDimensions(raa_texture_atlas, 0));
+    let atlas = source.atlas_size;
     let size = e * atlas;
     let levels = select(
         min(RAA_ATLAS_MIP_LEVELS, 1.0 + floor(log2(max(min(size.x, size.y), 1.0)))),
@@ -558,9 +593,9 @@ fn raa_texture_grad(id: u32, uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>
     for (var i = 0u; i < 4u; i = i + 1u) {
         let t = (f32(i) - 1.5) * 0.25;
         let q = clamp(p + axis * t, lo, hi);
-        c = c + 0.25 * textureSampleLevel(raa_texture_atlas, raa_texture_sampler, q, lod);
+        c = c + 0.25 * raa_sample_material_texture(q, lod, source.layer);
     }
-    return select(vec4<f32>(0.0), c, r.z != 0.0);
+    return c;
 }
 
 // S11 area lights: shared rectangle form-factor maths and the BRDF/LTC atlas uv helpers.
