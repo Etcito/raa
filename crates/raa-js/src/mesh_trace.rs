@@ -155,7 +155,7 @@ pub(crate) fn prepare(
     }
 
     let library = st.lit.materials();
-    let materials = (0..library.len() as u32)
+    let mut materials = (0..library.len() as u32)
         .map(|index| {
             let material = library
                 .get(raa_core::MaterialId(index))
@@ -179,6 +179,7 @@ pub(crate) fn prepare(
         })
         .collect::<Vec<_>>();
 
+    let mut tinted = BTreeMap::new();
     let inputs = st
         .list
         .items
@@ -195,6 +196,29 @@ pub(crate) fn prepare(
                 .and_then(|tag| st.instances.get_ref(*tag).ok())
                 .is_some_and(|group| group.dynamic);
             let (key, source, indices) = parts.get(&item.mesh)?;
+            let tint = st
+                .tags
+                .get(index)
+                .map(|&tag| st.lit.instance_extra(tag).tint)
+                .unwrap_or([1.0; 4]);
+            let trace_material = if tint[..3] == [1.; 3]
+                || lit.material_tint_mode(item.material) == raa_shader::TintMode::Graph
+            {
+                item.material.0
+            } else {
+                let rgb = [tint[0], tint[1], tint[2]];
+                *tinted
+                    .entry((item.material.0, rgb.map(f32::to_bits)))
+                    .or_insert_with(|| {
+                        let mut variant = materials[item.material.0 as usize];
+                        for (channel, tint) in variant.base.iter_mut().zip(rgb) {
+                            *channel *= tint;
+                        }
+                        let id = materials.len() as u32;
+                        materials.push(variant);
+                        id
+                    })
+            };
             Some(MeshInput {
                 key: *key,
                 mesh: item.mesh.0,
@@ -204,7 +228,7 @@ pub(crate) fn prepare(
                 uvs: source.uvs.as_deref(),
                 indices,
                 world: item.world,
-                material: item.material.0,
+                material: trace_material,
                 hidden,
             })
         })
@@ -468,6 +492,27 @@ impl Engine {
             let diagnostics = js_sys::Uint32Array::from(sample.corner_diagnostics.as_slice());
             Reflect::set(&result, &"cornerDiagnostics".into(), &diagnostics).expect("fresh object");
             Ok(result.into())
+        })
+    }
+
+    /// Geometry resident in the mesh tracer after the last successful preparation.
+    #[wasm_bindgen(js_name = meshTracingGeometryStats)]
+    pub fn mesh_tracing_geometry_stats(&self) -> Result<JsValue, JsValue> {
+        self.with_state(|_, st| {
+            let Some(handle) = st.features.get::<MeshTraceHandle>() else {
+                return Ok(JsValue::NULL);
+            };
+            let (structures, instances, triangles, logical) = handle.borrow().geometry_counts();
+            let out = Object::new();
+            for (name, value) in [
+                ("triangleBvhs", structures as f64),
+                ("instances", instances as f64),
+                ("residentTriangles", f64::from(triangles)),
+                ("instanceTriangles", logical as f64),
+            ] {
+                Reflect::set(&out, &name.into(), &value.into()).expect("fresh object");
+            }
+            Ok(out.into())
         })
     }
 

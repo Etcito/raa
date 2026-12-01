@@ -614,8 +614,9 @@ impl FeaturePass for LocalShadowPass {
 
 pub(crate) fn local_shadow_module() -> String {
     format!(
-        "const LOCAL_SHADOW_MAX_JOBS: u32 = {LOCAL_SHADOW_MAX_JOBS}u;\n{}\n{}",
+        "const LOCAL_SHADOW_MAX_JOBS: u32 = {LOCAL_SHADOW_MAX_JOBS}u;\n{}\n{}\n{}",
         include_str!("../wgsl/ray_interval.wgsl"),
+        include_str!("../wgsl/mesh_traversal.wgsl"),
         include_str!("../wgsl/mesh_local_shadow.wgsl"),
     )
 }

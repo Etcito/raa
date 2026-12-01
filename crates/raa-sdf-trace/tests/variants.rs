@@ -247,7 +247,7 @@ fn mesh_grid_is_applied_after_measuring_and_shading_the_same_first_hit() {
         rough.find("trace_path_steps_from_hit(ray, hit").unwrap()
             < rough.find("grid = hybrid_grid_specular(p1").unwrap()
     );
-    assert!(rough.contains("HybridSpecularPath(base, p1, hit.object, grid)"));
+    assert!(rough.contains("HybridSpecularPath(base, p1, trace_object_id(hit), grid)"));
 
     let reference = after("fn trace_path_lobe")
         .split_once("fn trace_path_from_hit")

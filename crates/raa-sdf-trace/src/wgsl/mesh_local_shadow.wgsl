@@ -31,61 +31,10 @@ struct ShadowParams {
 const LOCAL_SHADOW_MISS: f32 = 1e30;
 const LOCAL_SHADOW_EPS: f32 = 0.001;
 
-fn triangle_refs(index: u32) -> vec4<u32> {
-    let at = 1u + index * 4u;
-    return vec4<u32>(mesh_geometry[at], mesh_geometry[at + 1u], mesh_geometry[at + 2u], mesh_geometry[at + 3u]);
-}
-
-fn vertex_at(index: u32) -> u32 {
-    return 1u + options[0].x * 4u + index * mesh_geometry[0];
-}
-
-fn geometry_vec3(at: u32) -> vec3<f32> {
-    return bitcast<vec3<f32>>(vec3<u32>(mesh_geometry[at], mesh_geometry[at + 1u], mesh_geometry[at + 2u]));
-}
-
-// The mesh trace's front-to-back closest hit (mesh_trace.wgsl `closest`), distance only.
+const MISS: u32 = 0xffffffffu;
+const EPS: f32 = LOCAL_SHADOW_EPS;
 fn nearest_hit(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> f32 {
-    var best = limit;
-    if options[0].x == 0u { return best; }
-    var stack: array<u32, 32>;
-    stack[0] = 0u;
-    var count = 1u;
-    loop {
-        if count == 0u { break; }
-        count--;
-        let entry = stack[count];
-        let axis = entry >> 30u;
-        let node = nodes[entry & 0x3fffffffu];
-        let interval = trace_interval(node.lo, node.hi, origin, direction, best);
-        if interval.x > interval.y { continue; }
-        if node.count == 0u {
-            let next_axis = select(axis + 1u, 0u, axis == 2u) << 30u;
-            let near_left = direction[axis] > 0.0;
-            stack[count] = next_axis | (node.left + u32(near_left));
-            stack[count + 1u] = next_axis | (node.left + u32(!near_left));
-            count += 2u;
-            continue;
-        }
-        for (var i = node.left; i < node.left + node.count; i++) {
-            let refs = triangle_refs(i);
-            let a = geometry_vec3(vertex_at(refs.x));
-            let edge1 = geometry_vec3(vertex_at(refs.y)) - a;
-            let edge2 = geometry_vec3(vertex_at(refs.z)) - a;
-            let p = cross(direction, edge2);
-            let det = dot(edge1, p);
-            if abs(det) < 1e-8 { continue; }
-            let offset = origin - a;
-            let u = dot(offset, p) / det;
-            if u < 0.0 || u > 1.0 { continue; }
-            let q = cross(offset, edge1);
-            let v = dot(direction, q) / det;
-            if v < 0.0 || u + v > 1.0 { continue; }
-            let t = dot(edge2, q) / det;
-            if t >= LOCAL_SHADOW_EPS && t < best { best = t; }
-        }
-    }
-    return best;
+    return closest(Ray(origin, direction), limit, false).t;
 }
 
 // Inverse of raa_local_shadow_face: the direction through (s, t) in [-1, 1]^2 of `face`.

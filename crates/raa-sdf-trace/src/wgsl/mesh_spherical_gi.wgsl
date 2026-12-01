@@ -271,7 +271,7 @@ fn spherical_capture(@builtin(global_invocation_id) id: vec3<u32>) {
     if (options[1].y & SPHERICAL_FLAG_INSIDE) != 0u {
         for (var k = 0u; k < SPHERICAL_INSIDE_CROSSINGS; k++) {
             if hit.object == MISS { break; }
-            let t = mesh_triangle(hit.object);
+            let t = mesh_triangle(hit);
             if dot(cross(t.b.position - t.a.position, t.c.position - t.a.position), direction) <= 0.0 { break; }
             travel += hit.t + 2.0 * EPS;
             hit = closest(Ray(origin + direction * travel, direction), max(limit - travel, 0.0), false);
@@ -286,7 +286,7 @@ fn spherical_capture(@builtin(global_invocation_id) id: vec3<u32>) {
     if hit.object == MISS {
         sky_rgb = spherical_miss_sky(direction, inv_norm);
     } else {
-        let tri = mesh_triangle(hit.object);
+        let tri = mesh_triangle(hit);
         let material = hit_material(tri, hit.bary);
         let p = origin + direction * (travel + hit.t);
         let geom = normalize(cross(tri.b.position - tri.a.position, tri.c.position - tri.a.position));

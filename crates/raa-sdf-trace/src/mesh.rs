@@ -563,6 +563,12 @@ impl MeshTraceScene {
         Ok(())
     }
 
+    /// (local triangle BVHs, visible instances, resident triangles, visible instanced triangles).
+    pub fn geometry_counts(&self) -> (usize, usize, u32, u64) {
+        let (structures, instances, logical) = self.geometry.structure_counts();
+        (structures, instances, self.geometry.count(), logical)
+    }
+
     pub fn clear_capacity_warning(&mut self) {
         self.capacity_warning = None;
     }

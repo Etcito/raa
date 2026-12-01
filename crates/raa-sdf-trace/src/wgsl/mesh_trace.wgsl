@@ -9,8 +9,6 @@ struct Triangle {
 struct Material {
     base_roughness: vec4<f32>, emission_metallic: vec4<f32>, flags: vec4<u32>, base_rect: vec4<u32>,
 }
-struct Ray { origin: vec3<f32>, direction: vec3<f32> }
-struct Hit { t: f32, object: u32, bary: vec2<f32> }
 struct Frame {
     view_proj: mat4x4<f32>, view: mat4x4<f32>, proj: mat4x4<f32>,
     inv_proj: mat4x4<f32>, inv_view: mat4x4<f32>,
@@ -103,81 +101,35 @@ struct HybridRoughGrid {
 
 // The indexed payload starts with the vertex stride, then four words per BVH-ordered
 // triangle (three vertex indices and the packed material/UV flag), then exact-float attributes.
-fn triangle_refs(index: u32) -> vec4<u32> {
-    let at = 1u + index * 4u;
-    return vec4<u32>(mesh_geometry[at], mesh_geometry[at + 1u], mesh_geometry[at + 2u], mesh_geometry[at + 3u]);
-}
-
-fn vertex_at(index: u32) -> u32 {
-    return 1u + options[0].x * 4u + index * mesh_geometry[0];
-}
-
-fn geometry_vec3(at: u32) -> vec3<f32> {
-    return bitcast<vec3<f32>>(vec3<u32>(mesh_geometry[at], mesh_geometry[at + 1u], mesh_geometry[at + 2u]));
-}
-
 fn mesh_vertex(index: u32) -> Vertex {
     let at = vertex_at(index);
     var color = vec3<f32>(1.0);
-    if mesh_geometry[0] == 9u { color = geometry_vec3(at + 6u); }
+    if (mesh_geometry[0] & 0x7fffffffu) == 9u { color = geometry_vec3(at + 6u); }
     return Vertex(geometry_vec3(at), geometry_vec3(at + 3u), color);
 }
 
-fn mesh_triangle(index: u32) -> Triangle {
-    let refs = triangle_refs(index);
-    return Triangle(mesh_vertex(refs.x), mesh_vertex(refs.y), mesh_vertex(refs.z),
-        refs.w & 0x7fffffffu, refs.xyz, (refs.w & 0x80000000u) != 0u);
+fn transform_vertex(v: Vertex, world: mat4x4<f32>, normal: mat4x4<f32>) -> Vertex {
+    let n = (normal * vec4<f32>(v.normal, 0.0)).xyz;
+    return Vertex((world * vec4<f32>(v.position, 1.0)).xyz, select(vec3<f32>(0.0), normalize(n), dot(n,n)>0.0), v.color);
 }
-
-fn closest(ray: Ray, limit: f32, any_hit: bool) -> Hit {
-    var result = Hit(limit, MISS, vec2<f32>(0.0));
-    if options[0].x == 0u { return result; }
-    var stack: array<u32, 32>;
-    stack[0] = 0u;
-    var count = 1u;
-    loop {
-        if count == 0u { break; }
-        count--;
-        // The median builder cycles through X, Y and Z. Carry its split axis
-        // in the top two bits so the stack stays one word per node.
-        let entry = stack[count];
-        let axis = entry >> 30u;
-        let node = nodes[entry & 0x3fffffffu];
-        let interval = trace_interval(node.lo, node.hi, ray.origin, ray.direction, result.t);
-        if interval.x > interval.y { continue; }
-        if node.count == 0u {
-            let next_axis = select(axis + 1u, 0u, axis == 2u) << 30u;
-            let near_left = ray.direction[axis] > 0.0;
-            stack[count] = next_axis | (node.left + u32(near_left));
-            stack[count + 1u] = next_axis | (node.left + u32(!near_left));
-            count += 2u;
-            continue;
+fn mesh_triangle(hit: Hit) -> Triangle {
+    let refs = triangle_refs(hit.object);
+    var tri = Triangle(mesh_vertex(refs.x), mesh_vertex(refs.y), mesh_vertex(refs.z),
+        refs.w & 0x7fffffffu, refs.xyz, (refs.w & 0x80000000u) != 0u);
+    if hit.instance != MISS {
+        let at = instance_record(hit.instance);
+        let world = trace_matrix(at + 4u);
+        let normal = transpose(trace_matrix(at + 20u));
+        tri.a = transform_vertex(tri.a,world,normal);
+        tri.b = transform_vertex(tri.b,world,normal);
+        tri.c = transform_vertex(tri.c,world,normal);
+        if (mesh_geometry[at+2u] & 2u) != 0u {
+            let n = normalize(cross(tri.b.position-tri.a.position, tri.c.position-tri.a.position));
+            tri.a.normal=n;tri.b.normal=n;tri.c.normal=n;
         }
-        for (var i = node.left; i < node.left + node.count; i++) {
-            let refs = triangle_refs(i);
-            let a = geometry_vec3(vertex_at(refs.x));
-            let edge1 = geometry_vec3(vertex_at(refs.y)) - a;
-            let edge2 = geometry_vec3(vertex_at(refs.z)) - a;
-            let p = cross(ray.direction, edge2);
-            let det = dot(edge1, p);
-            if abs(det) < 1e-8 { continue; }
-            let offset = ray.origin - a;
-            let u = dot(offset, p) / det;
-            if u < 0.0 || u > 1.0 { continue; }
-            let q = cross(offset, edge1);
-            let v = dot(ray.direction, q) / det;
-            if v < 0.0 || u + v > 1.0 { continue; }
-            let t = dot(edge2, q) / det;
-            // At identical depths the original right-first traversal preferred the
-            // later BVH leaf, then its first matching triangle.
-            let preferred_tie = t == result.t && result.object != MISS && node.left > result.object;
-            if t >= EPS && (t < result.t || preferred_tie) {
-                result = Hit(t, i, vec2<f32>(u, v));
-                if any_hit { return result; }
-            }
-        }
+        tri.material = mesh_geometry[at+1u];
     }
-    return result;
+    return tri;
 }
 
 // Digest actual triangle and world position before any cached shading can run.
@@ -185,7 +137,7 @@ fn record_mesh_first_hit(hit: Hit, ray: Ray) {
     atomicAdd(&counters[FIRST_HIT_RAYS], 1u);
     if hit.object == MISS { return; }
     let p = bitcast<vec3<u32>>(ray.origin + ray.direction * hit.t);
-    let key = raa_spherical_hash(hit.object ^ raa_spherical_hash(p.x)
+    let key = raa_spherical_hash(trace_object_id(hit) ^ raa_spherical_hash(p.x)
         ^ raa_spherical_hash(p.y ^ 0x9e3779b9u) ^ raa_spherical_hash(p.z ^ 0x85ebca6bu));
     atomicAdd(&counters[FIRST_HIT_HITS], 1u);
     atomicAdd(&counters[FIRST_HIT_HASH], key);
@@ -489,7 +441,7 @@ fn terminal_diffuse_gi(p: vec3<f32>, ng: vec3<f32>, n: vec3<f32>, mat: Material,
             }
             continue;
         }
-        let tri = mesh_triangle(hit.object);
+        let tri = mesh_triangle(hit);
         let normal = normalize(cross(tri.b.position - tri.a.position, tri.c.position - tri.a.position));
         let facing = select(-normal, normal, dot(normal, direction) < 0.0);
         incident += cached_surface_radiance(origin + direction * hit.t, facing);
@@ -643,7 +595,7 @@ fn trace_path_from_hit(initial: Ray, first_hit: Hit, mirrors: u32, path: bool, b
             return sum + throughput * textureSampleLevel(sky, raa_linear_clamp, ray.direction, 0).rgb;
         }
         if !path && step == 0u { atomicAdd(&counters[GEOMETRY_HIT], 1u); }
-        let tri = mesh_triangle(hit.object);
+        let tri = mesh_triangle(hit);
         let mat = hit_material(tri, hit.bary);
         let p = ray.origin + ray.direction * hit.t;
         let ng0 = normalize(cross(tri.b.position - tri.a.position, tri.c.position - tri.a.position));
@@ -686,7 +638,7 @@ fn trace_path_from_hit(initial: Ray, first_hit: Hit, mirrors: u32, path: bool, b
         reflected = false;
         if include_light { sum += throughput * direct; }
         if isolate_diffuse && diffuse_output == 1u { break; }
-        let query = GridDiffuseQuery(p, ng, n, hit.object, tri.material, pixel);
+        let query = GridDiffuseQuery(p, ng, n, trace_object_id(hit), tri.material, pixel);
         if !path {
             let spherical = mesh_spherical_diffuse(query, mat);
             sum += throughput * spherical.rgb * spherical.w;

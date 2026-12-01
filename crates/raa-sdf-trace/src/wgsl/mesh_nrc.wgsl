@@ -49,7 +49,7 @@ fn nrc_surface(ray: Ray, limit: f32) -> NrcSurface {
     let hit = closest(ray, limit, false);
     s.hit = hit.object != MISS;
     if !s.hit { return s; }
-    let tri = mesh_triangle(hit.object);
+    let tri = mesh_triangle(hit);
     let geom = normalize(cross(tri.b.position - tri.a.position, tri.c.position - tri.a.position));
     s.t = hit.t;
     s.p = ray.origin + ray.direction * hit.t;

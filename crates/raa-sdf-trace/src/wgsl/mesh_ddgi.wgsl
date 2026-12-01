@@ -478,7 +478,7 @@ fn ddgi_shade(origin: vec3<f32>, direction: vec3<f32>, limit: f32, groups: u32,
         out.distance = DDGI_MISS;
         return out;
     }
-    let tri = mesh_triangle(hit.object);
+    let tri = mesh_triangle(hit);
     let geom = normalize(cross(tri.b.position - tri.a.position, tri.c.position - tri.a.position));
     if dot(geom, direction) > 0.0 && (mesh_material(tri.material).flags.x & 2u) == 0u {
         // Back face: the probe may sit inside geometry. Shorten as the reference does.

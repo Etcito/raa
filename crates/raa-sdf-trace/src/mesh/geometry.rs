@@ -1,5 +1,7 @@
 //! Triangle input for the shared trace BVH. Refit the world bounds for rigid motion.
 
+mod instances;
+
 use std::ops::Range;
 
 use raa_core::RaaError;
@@ -190,6 +192,7 @@ fn same_geometry(a: &Part, b: &Part) -> bool {
 
 #[derive(Clone, Default)]
 pub(super) struct Geometry {
+    shared: Option<Box<instances::Shared>>,
     parts: Vec<Part>,
     bounds: Vec<TriangleBounds>,
     part_bounds: Vec<Option<Bounds>>,
@@ -220,7 +223,9 @@ impl Geometry {
     }
 
     pub fn count(&self) -> u32 {
-        self.triangles.len() as u32
+        self.shared
+            .as_ref()
+            .map_or(self.triangles.len() as u32, |s| s.triangles)
     }
 
     /// Updates the soup. A hidden (dynamic) input only keeps a slot when the soup already holds a part of that mesh
@@ -272,6 +277,27 @@ impl Geometry {
             .zip(&normals)
             .map(|(input, &normal)| Part::new(input, normal))
             .collect();
+        let mut ids = std::collections::HashSet::new();
+        if parts
+            .iter()
+            .any(|p| p.count > 0 && !ids.insert((p.id, p.key)))
+        {
+            return self.update_instances(inputs, parts, storage_limit, material_bytes);
+        }
+        if self.shared.is_some() {
+            let mut next = Self::default();
+            next.revision = self.revision;
+            next.uv_revision = self.uv_revision;
+            next.dirty_log = self.dirty_log.clone();
+            record_dirty(&mut next.dirty_log, self.world_bounds());
+            next.update_parts(inputs, storage_limit, material_bytes)?;
+            let previous = self.world_bounds();
+            *self = next;
+            record_dirty(&mut self.dirty_bounds, previous);
+            self.mesh_dirty.mark_full();
+            self.node_dirty.mark_full();
+            return Ok(());
+        }
         let count: usize = parts.iter().map(|part| part.count).sum();
         let vertices: usize = parts.iter().map(|part| part.vertices).sum();
         let vertex_words = if parts.iter().any(|part| part.colored) {
@@ -697,6 +723,9 @@ impl Geometry {
         max: [f64; 3],
         mut visit: impl FnMut([[f32; 3]; 3]) -> Option<R>,
     ) -> Option<R> {
+        if let Some(shared) = &self.shared {
+            return shared.query(&self.bvh, min, max, &mut visit);
+        }
         self.find_triangle_in(0, min, max, &mut visit)
     }
 
