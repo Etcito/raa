@@ -42,10 +42,10 @@ fn jet_source(pos:vec3f,time:f32,seed:f32)->f32 {
     let z=clamp(pos.z,0.0,1.0);
     // Inject only a short fuel-rich core at the nozzle; the leading edge must
     // advect and burn downstream instead of filling the whole cone at once.
-    let radius=mix(0.040,0.16,smoothstep(0.0,0.24,z));
+    let radius=mix(0.030,0.11,smoothstep(0.0,0.24,z));
     let radial=exp(-pow(r/max(radius,0.018),3.0));
     let base=smoothstep(0.0,0.012,z);
-    let fade=1.0-smoothstep(0.18,0.40,z);
+    let fade=1.0-smoothstep(0.16,0.34,z);
     let pulse=0.68+0.32*sin(time*14.0+seed*7.0+z*13.0+r*9.0);
     let grain=0.66+0.34*sin(dot(pos,vec3f(31,37,53))+time*9.0+seed);
     return radial*base*fade*pulse*grain;
@@ -97,14 +97,14 @@ fn step(@builtin(global_invocation_id) id:vec3u) {
     let turbulent=(stirred(pos*7.0+vec3f(0,0,time*0.22),time*1.7)
                   +stirred(pos*14.5,time*2.3)*0.30)*clamp(heat+soot*0.6,0.0,1.3);
     // World up expressed in the jet frame bends the plume as it slows.
-    let buoyancy=jet.world_up.xyz*heat*7.5;
+    let buoyancy=jet.world_up.xyz*heat*3.0;
     // A widening cone seeds the rolling expansion around the hot core.
     let radial=vec3f(pos.x-0.5,pos.y-0.5,0.0);
-    let expansion=radial*fuel*(2.0+4.0*smoothstep(0.0,0.5,z));
+    let expansion=radial*fuel*(1.2+2.6*smoothstep(0.0,0.5,z));
     let swirl=vec3f(-radial.y,radial.x,0.0)*source*5.0;
-    let force=buoyancy+expansion+swirl+turbulent*2.6+confinement;
-    let speed=mix(0.0,3.4,source)*smoothstep(0.0,0.08,z);
-    let velocity=clamp((carried.xyz+dt*(force+vec3f(0,0,speed)))/(1.0+dt*0.85),vec3f(-8),vec3f(8));
+    let force=buoyancy+expansion+swirl+turbulent*1.6+confinement;
+    let speed=mix(0.0,5.2,source)*smoothstep(0.0,0.08,z);
+    let velocity=clamp((carried.xyz+dt*(force+vec3f(0,0,speed)))/(1.0+dt*1.05),vec3f(-9),vec3f(9));
     let edge=smoothstep(0.0,0.06,min(min(pos.x,1.0-pos.x),min(pos.y,1.0-pos.y)))*
              smoothstep(0.0,0.03,pos.z)*(1.0-smoothstep(0.94,1.0,pos.z));
     textureStore(updated,here,vec4f(velocity,heat*edge));

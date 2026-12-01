@@ -6,7 +6,7 @@ struct JetControls {
     forward:vec4f,  // xyz unit direction, w length
     right:vec4f,    // xyz unit cross axis, w half width
     up:vec4f,       // xyz unit cross axis, w seed
-    clock:vec4f,    // x dt, y time, z reset, w unused
+    clock:vec4f,    // x dt, y time, z reset, w opacity
     world_up:vec4f, // xyz world up in the local frame, w unused
 }
 @group(1) @binding(0) var<uniform> jet: JetControls;
@@ -42,9 +42,9 @@ fn medium(cell:vec3f,time:f32,seed:f32)->vec4f {
     let mantle=smoothstep(0.03,0.10,front)*(1.0-smoothstep(0.16,0.42,front))*lit;
     let core=smoothstep(0.20,0.50,front)*smoothstep(0.18,0.62,heat);
     let reaction=(1.15*mantle+1.75*core)*sqrt(clamp(fuel*2.0,0.0,1.0));
-    let fire_sigma=reaction*0.62;
+    let fire_sigma=reaction*0.42;
     let swirl=noise*0.55+hash31(floor(q*0.9)+vec3f(time*0.7,seed,0))*0.45;
-    let smoke_sigma=soot*0.50*smoothstep(0.24,0.74,swirl);
+    let smoke_sigma=soot*0.36*smoothstep(0.24,0.74,swirl);
     // Cool combustion products stay orange; only the narrow core reaches the
     // yellow-white heat of fresh fuel.
     let orange=mix(vec3f(2.9,0.055,0.004),vec3f(5.1,0.42,0.012),smoothstep(0.06,0.34,front));
@@ -58,9 +58,11 @@ fn medium(cell:vec3f,time:f32,seed:f32)->vec4f {
 @fragment fn fs_main(@builtin(position) pixel:vec4f)->@location(0) vec4f {
     let uv=pixel.xy/vec2f(textureDimensions(scene_depth));
     let depth=textureLoad(scene_depth,vec2i(pixel.xy),0);
-    if(depth<=0.0){return vec4f(0);}
+    // A zero scene depth is clear sky in this pass: integrate the volume to the far plane
+    // instead of dropping the plume on every sky pixel.
+    let hit_depth=select(min(depth,0.99999),0.99999,depth<=0.0);
     let ray_origin=world(uv,0);
-    let displacement=world(uv,min(depth,0.99999))-ray_origin;
+    let displacement=world(uv,hit_depth)-ray_origin;
     let max_ray=length(displacement);
     if(!(max_ray>1e-6)){return vec4f(0);}
     let ray_dir=displacement/max_ray;

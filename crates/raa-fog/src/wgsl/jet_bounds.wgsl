@@ -2,7 +2,8 @@
 // used by the other fluid volumes. JetControls and the group binding come from
 // jet_draw.wgsl, which is concatenated before this file.
 @vertex fn vs_main(@builtin(vertex_index) vertex:u32) -> @builtin(position) vec4f {
-    if(jet.origin.w<=0.0){return vec4f(0,0,0,1);}
+    // Live bound is the visible alpha, not the fuel feed: a released jet still fades on screen.
+    if(jet.clock.w<=0.0){return vec4f(0,0,0,1);}
     let origin=jet.origin.xyz;
     let forward=jet.forward.xyz;
     let length=jet.forward.w;
