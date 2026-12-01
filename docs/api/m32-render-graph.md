@@ -292,6 +292,8 @@ rank, then the node's document index (issues without a node first), then the lin
 first), then `code` bytewise. `message` states what is wrong with the actual values; `fix` states
 one concrete action.
 
+The planner starts at `output.display` and every declared side-effect node. It follows current-frame links and default inputs. An active `pass.forward` also includes its contributors. Nodes outside that set stay in the authored document as drafts. Compilation, resource budgets and model loading use only the executed set. The document still requires valid node identities, types, declared wiring and the required graph nodes. After loading RAA, call `module.activeRenderGraphNodes(doc)` to read the executed node IDs before creating an engine.
+
 | code | stage | fields | condition |
 |---|---|---|---|
 | `graph.json` | parse | – | the text is not JSON; the message comes from the JSON parser |
@@ -324,7 +326,6 @@ one concrete action.
 | `graph.apply` | apply | `nodeId`, `param` | a feature refused a value; the message comes from the feature |
 | `graph.frozen_unknown` | plan | – | unknown frozen name |
 | `graph.frozen_stale` | plan | – | a frozen node version differs from the catalog |
-| `graph.unreachable` (warning) | plan | `nodeId` | the node reaches neither `output.display` nor a side-effect node; it is not executed |
 | `graph.node_upgraded` (warning) | structure | `nodeId` | parameters upgraded from an older `v` |
 
 ## Ownership
