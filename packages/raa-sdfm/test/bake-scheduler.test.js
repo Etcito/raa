@@ -35,8 +35,9 @@ function baker(log = []) {
       log.push(input.size);
       await new Promise((r) => setTimeout(r, 1));
       if (input.shading.fail) throw new Error('GPU lost');
-      const img = new Uint8Array(input.size * input.size * 4);
-      return { size: input.size, normal: img, color: img, emissive: null, missing: [], pipeline: 'sdfb.x' };
+      const [width, height] = input.dimensions ?? [input.size, input.size];
+      const img = new Uint8Array(width * height * 4);
+      return { size: input.size, dimensions: input.dimensions, normal: img, color: img, emissive: null, missing: [], pipeline: 'sdfb.x' };
     },
   };
 }
@@ -104,6 +105,37 @@ test('a run takes at most BAKE_RUN_SHARE of the atlas left: the sides are fitted
   assert.ok(log.every((size) => size < 1024));
   assert.equal(BAKE_RUN_SHARE, 0.75);
   assert.ok(BAKE_ATLAS_BUDGET > 0);
+});
+
+test('authored rectangles bypass the atlas budget and report real hardware failures without resizing', async () => {
+  const e = engine();
+  e.pagedTextureLimits = () => ({ maxWidth: 8192, maxHeight: 4096, maxArrayLayers: 4 });
+  const s = make(e, { budget: 1 });
+  const exact = s.prepare({ shading, materials: [], ...quad, dimensions: [96, 128] });
+  const legacy = s.prepare({ shading, materials: [], ...quad });
+  const tooTall = s.prepare({ shading, materials: [], ...quad, dimensions: [96, 4097] });
+  s.queue([exact, legacy, tooTall]);
+  await s.done();
+  assert.deepEqual(exact.dimensions, [96, 128]);
+  assert.equal(exact.state, 'done');
+  assert.equal(exact.texels, 96 * 128 * 2);
+  for (const id of exact.textures) {
+    const { width, height, storage } = e.calls.textures.get(id);
+    assert.deepEqual({ width, height, storage }, { width: 96, height: 128, storage: 'paged' });
+  }
+  assert.equal(legacy.size, 32);
+  assert.equal(e.calls.textures.get(legacy.textures[0]).storage, undefined);
+  assert.equal(tooTall.state, 'failed');
+  assert.match(tooTall.error, /4097 exceeds the renderer texture limit/);
+  s.release(exact);
+  assert.equal(s.stats().used, 32 * 32 * 2);
+
+  const old = make(engine());
+  const unsupported = old.prepare({ shading, materials: [], ...quad, dimensions: [96, 128] });
+  old.queue([unsupported]);
+  await old.done();
+  assert.equal(unsupported.state, 'failed');
+  assert.match(unsupported.error, /does not support paged bake textures/);
 });
 
 test('a failed bake keeps the part failed with one report; an atlas-full upload fails the rest of the run', async () => {

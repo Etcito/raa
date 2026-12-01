@@ -763,9 +763,11 @@ export interface SdfmBakeInput {
   indices: Uint32Array;
   /** Texture side in texels (MAMA render-options.ts bakeTextureSize). */
   size: number;
+  /** Exact rectangular dimensions, when the bake uses the material's authored size. */
+  dimensions?: readonly [number, number];
 }
 /** A part's baked textures, RGBA8 rows top first (Engine.addTexture data); emissive null when every texel is black. */
-export interface SdfmBakeResult { size: number; normal: Uint8Array; color: Uint8Array; emissive: Uint8Array | null; missing: string[]; pipeline: string }
+export interface SdfmBakeResult { size: number; dimensions?: [number, number]; normal: Uint8Array; color: Uint8Array; emissive: Uint8Array | null; missing: string[]; pipeline: string }
 /** A baker on the GPUDevice RAA renders with: pipelines cached by shader text (one for all constant-material parts). */
 export function createFieldBaker(device: unknown): { bake(input: SdfmBakeInput): Promise<SdfmBakeResult>; readonly pipelines: number };
 
@@ -792,6 +794,10 @@ export interface SdfmBakedPart {
   data: number; material: number;
   /** Engine.addTexture ids once baked, the bake side and the texels they take of the atlas. */
   textures: number[]; size: number; texels: number;
+  /** Authored dimensions bypass atlas density fitting and use paged textures. */
+  requestedDimensions?: readonly [number, number];
+  /** Exact dimensions of the finished authored-size textures. */
+  dimensions?: readonly [number, number];
   error: string | null;
 }
 export interface SdfmBakeStats {
@@ -804,7 +810,7 @@ export interface SdfmBakeStats {
 export interface SdfmBakeScheduler {
   /** Registers the shared baked function once, adds the part's data block and surface material, computes its tangents. */
   prepare(part: { shading: SdfmPartShading; materials: SdfmBakeInput['materials']; pages?: Uint32Array; positions: Float32Array; normals: Float32Array;
-    uvs: Float32Array; indices: Uint32Array; look?: { roughness: number; metallic: number }; label?: string }): SdfmBakedPart;
+    uvs: Float32Array; indices: Uint32Array; dimensions?: readonly [number, number]; look?: { roughness: number; metallic: number }; label?: string }): SdfmBakedPart;
   /** Queues the idle parts a scene shows; one run (next macrotask) fits and bakes everything queued. */
   queue(parts: readonly SdfmBakedPart[]): void;
   /** Frees a part (textures, texels, data block); idempotent. */

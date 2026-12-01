@@ -119,7 +119,7 @@ function fakeDevice() {
         return { setPipeline: () => {}, setBindGroup: () => {}, setVertexBuffer: () => {}, setIndexBuffer: () => {},
           drawIndexed: (n) => log.push(['drawIndexed', n]), draw: (n) => log.push(['draw', n]), end: () => {} };
       },
-      copyTextureToBuffer: (src, dst, size) => log.push(['copy', dst.bytesPerRow, size[0]]),
+      copyTextureToBuffer: (src, dst, size) => log.push(['copy', dst.bytesPerRow, ...size, dst.rowsPerImage]),
       finish: () => ({}),
     }),
   };
@@ -140,11 +140,34 @@ test('createFieldBaker: one raster, the dilation passes, three readbacks with ro
   assert.ok(r.emissive !== null, 'a non-black emissive readback is kept');
   assert.equal(device.log.filter((e) => e[0] === 'drawIndexed').length, 1);
   assert.equal(device.log.filter((e) => e[0] === 'draw').length, BAKE_DILATE_PASSES);
-  assert.deepEqual(device.log.filter((e) => e[0] === 'copy'), [['copy', 256, 32], ['copy', 256, 32], ['copy', 256, 32]]);
+  assert.deepEqual(device.log.filter((e) => e[0] === 'copy'), Array.from({ length: 3 }, () => ['copy', 256, 32, 32, 32]));
   assert.equal(device.live, 0, 'buffers and textures destroyed');
   // A second constant-material part reuses the bake pipeline.
   await baker.bake({ shading: { ...shading, single: false }, materials: [], field: FIELD, ...quad, tangents, size: 16 });
   assert.equal(baker.pipelines, 1);
   await assert.rejects(baker.bake({ shading, materials: [], field: FIELD, ...quad, tangents, size: 8 }), SdfmError);
   await assert.rejects(baker.bake({ shading, materials: [], field: FIELD, ...quad, tangents: new Float32Array(4), size: 32 }), SdfmError);
+});
+
+test('field baker keeps independent width and height in the UV pass and readback', async () => {
+  const device = fakeDevice();
+  const baker = createFieldBaker(device);
+  const tangents = partTangents(quad.positions, quad.normals, quad.uvs, quad.indices);
+  const r = await baker.bake({ shading, materials: [], field: FIELD, ...quad, tangents, size: 96, dimensions: [96, 37] });
+  assert.deepEqual(r.dimensions, [96, 37]);
+  assert.equal(r.normal.length, 96 * 37 * 4);
+  assert.deepEqual(device.log.filter(e => e[0] === 'copy'), Array.from({ length: 3 }, () => ['copy', 512, 96, 37, 37]));
+  assert.equal(device.live, 0);
+});
+
+test('an allocation failure is reported at authored dimensions and releases all resources', async () => {
+  const device = fakeDevice();
+  const scopes = [];
+  device.pushErrorScope = scope => scopes.push(scope);
+  device.popErrorScope = async () => scopes.pop() === 'out-of-memory' ? { message: 'out of memory' } : null;
+  const baker = createFieldBaker(device);
+  const tangents = partTangents(quad.positions, quad.normals, quad.uvs, quad.indices);
+  await assert.rejects(baker.bake({ shading, materials: [], field: FIELD, ...quad, tangents, size: 96, dimensions: [96, 37] }), /96 × 37.*out of memory/);
+  assert.equal(device.live, 0);
+  assert.deepEqual(scopes, []);
 });

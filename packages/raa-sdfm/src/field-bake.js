@@ -370,14 +370,6 @@ export function createFieldBaker(device) {
     });
     return dilate;
   };
-  const buffer = (data, usage) => {
-    const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | BUF.COPY_DST });
-    device.queue.writeBuffer(b, 0, data.buffer, data.byteOffset, data.byteLength);
-    return b;
-  };
-  const textures = (size) => [0, 1, 2].map(() => device.createTexture({
-    size: [size, size], format: FORMAT, usage: TEX.RENDER_ATTACHMENT | TEX.TEXTURE_BINDING | TEX.COPY_SRC,
-  }));
   const attachments = (set) => set.map((t) => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }));
 
   return {
@@ -387,10 +379,22 @@ export function createFieldBaker(device) {
      * `shading` and `materials` are what fieldPartShading takes; `field` is MAMA's FIELD_PROGRAM_WGSL.
      * `pages`: the document's image page words (MAMA graphPagesOfDoc) when a material samples them; they follow the part's
      * words in the bake's buffer (fieldPartShading's options.pagesBase).
-     * @returns {Promise<{ size: number, normal: Uint8Array, color: Uint8Array, emissive: Uint8Array | null, missing: string[], pipeline: string }>}
+     * @returns {Promise<{ size: number, dimensions?: [number, number], normal: Uint8Array, color: Uint8Array, emissive: Uint8Array | null, missing: string[], pipeline: string }>}
      */
-    async bake({ shading, materials, field, pages, positions, normals, uvs, tangents, indices, size }) {
-      if (!Number.isInteger(size) || size < 16 || size > 4096) throw new SdfmError('sdfm.schema', `bake: size ${size} is not an integer in 16..4096`);
+    async bake({ shading, materials, field, pages, positions, normals, uvs, tangents, indices, size, dimensions }) {
+      if (dimensions === undefined && (!Number.isInteger(size) || size < 16 || size > 4096)) throw new SdfmError('sdfm.schema', `bake: size ${size} is not an integer in 16..4096`);
+      const limits = device.limits;
+      const [width, height] = dimensions ?? [size, size];
+      if (![width, height].every(side => Number.isSafeInteger(side) && side >= 16)) {
+        throw new SdfmError('sdfm.schema', `bake: dimensions ${width} × ${height} must be integer sides of at least 16`);
+      }
+      if (limits && (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D)) {
+        throw new SdfmError('sdfm.bake_device_limit', `bake: ${width} × ${height} exceeds the GPU's texture side limit (${limits.maxTextureDimension2D})`);
+      }
+      const rowBytes = Math.ceil(width * 4 / 256) * 256;
+      if (limits && rowBytes * height > limits.maxBufferSize) {
+        throw new SdfmError('sdfm.bake_device_limit', `bake: ${width} × ${height} exceeds the GPU's readback buffer limit (${limits.maxBufferSize} bytes)`);
+      }
       const nv = positions.length / 3;
       if (normals.length !== nv * 3 || uvs.length !== nv * 2 || tangents.length !== nv * 4 || indices.length % 3 !== 0 || indices.length === 0) {
         throw new SdfmError('sdfm.schema', `bake: ${nv} positions, ${normals.length / 3} normals, ${uvs.length / 2} uvs, ${tangents.length / 4} tangents, ${indices.length} indices`);
@@ -415,12 +419,35 @@ export function createFieldBaker(device) {
         vertices.set(tangents.subarray(v * 4, v * 4 + 4), o + 8);
       }
       const look = Float32Array.of(shading.look.roughness, shading.look.metallic, shading.single ? 1 : 0, 0);
-      const vbuf = buffer(vertices, BUF.VERTEX), ibuf = buffer(Uint32Array.from(indices), BUF.INDEX);
-      const wbuf = buffer(words, BUF.STORAGE), ubuf = buffer(look, BUF.UNIFORM);
-      const sets = [textures(size), textures(size)];
-      const rowBytes = Math.ceil(size * 4 / 256) * 256;
-      const reads = [0, 1, 2].map(() => device.createBuffer({ size: rowBytes * size, usage: BUF.MAP_READ | BUF.COPY_DST }));
+      const resources = [];
+      const buffer = (data, usage) => {
+        const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | BUF.COPY_DST });
+        resources.push(b);
+        device.queue.writeBuffer(b, 0, data.buffer, data.byteOffset, data.byteLength);
+        return b;
+      };
+      const textures = () => [0, 1, 2].map(() => {
+        const t = device.createTexture({
+          size: [width, height], format: FORMAT, usage: TEX.RENDER_ATTACHMENT | TEX.TEXTURE_BINDING | TEX.COPY_SRC,
+        });
+        resources.push(t);
+        return t;
+      });
+      let allocationScoped = Boolean(dimensions && device.pushErrorScope && device.popErrorScope);
+      if (allocationScoped) {
+        device.pushErrorScope('out-of-memory');
+        device.pushErrorScope('validation');
+      }
+      const allocationErrors = () => Promise.all([device.popErrorScope(), device.popErrorScope()]);
       try {
+        const vbuf = buffer(vertices, BUF.VERTEX), ibuf = buffer(Uint32Array.from(indices), BUF.INDEX);
+        const wbuf = buffer(words, BUF.STORAGE), ubuf = buffer(look, BUF.UNIFORM);
+        const sets = [textures(), textures()];
+        const reads = [0, 1, 2].map(() => {
+          const b = device.createBuffer({ size: rowBytes * height, usage: BUF.MAP_READ | BUF.COPY_DST });
+          resources.push(b);
+          return b;
+        });
         const enc = device.createCommandEncoder({ label: 'sdfb.bake' });
         const raster = enc.beginRenderPass({ colorAttachments: attachments(sets[0]) });
         raster.setPipeline(pipeline);
@@ -440,21 +467,28 @@ export function createFieldBaker(device) {
           pass.end();
           from = 1 - from;
         }
-        sets[from].forEach((t, i) => enc.copyTextureToBuffer({ texture: t }, { buffer: reads[i], bytesPerRow: rowBytes, rowsPerImage: size }, [size, size]));
+        sets[from].forEach((t, i) => enc.copyTextureToBuffer({ texture: t }, { buffer: reads[i], bytesPerRow: rowBytes, rowsPerImage: height }, [width, height]));
         device.queue.submit([enc.finish()]);
+        // Pop both scopes before this task yields, so another WebGPU client sharing the device cannot intercept them.
+        if (allocationScoped) {
+          allocationScoped = false;
+          const errors = await allocationErrors();
+          const failure = errors.find(error => error !== null && error !== undefined);
+          if (failure) throw new SdfmError('sdfm.bake_device_limit', `bake: ${width} × ${height} could not render (${failure.message})`);
+        }
         const out = await Promise.all(reads.map(async (r) => {
           await r.mapAsync(1);
-          const src = new Uint8Array(r.getMappedRange()), dst = new Uint8Array(size * size * 4);
-          for (let y = 0; y < size; y++) dst.set(src.subarray(y * rowBytes, y * rowBytes + size * 4), y * size * 4);
+          const src = new Uint8Array(r.getMappedRange()), dst = new Uint8Array(width * height * 4);
+          for (let y = 0; y < height; y++) dst.set(src.subarray(y * rowBytes, y * rowBytes + width * 4), y * width * 4);
           r.unmap();
           return dst;
         }));
         let lit = false;
         for (let i = 0; i < out[2].length && !lit; i += 4) lit = out[2][i] > 0 || out[2][i + 1] > 0 || out[2][i + 2] > 0;
-        return { size, normal: out[0], color: out[1], emissive: lit ? out[2] : null, missing, pipeline: `sdfb.${textHash(wgsl)}` };
+        return { size: width, ...(dimensions ? { dimensions: [width, height] } : {}), normal: out[0], color: out[1], emissive: lit ? out[2] : null, missing, pipeline: `sdfb.${textHash(wgsl)}` };
       } finally {
-        for (const b of [vbuf, ibuf, wbuf, ubuf, ...reads]) b.destroy();
-        for (const t of sets.flat()) t.destroy();
+        for (const resource of resources) resource.destroy();
+        if (allocationScoped) await allocationErrors();
       }
     },
     /** Pipelines this baker compiled (one per distinct bake shader). */

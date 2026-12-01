@@ -7,7 +7,8 @@
 // run works through everything queued since the last run: the sides MAMA's texel density asks for (textureSize) are
 // fitted (fitBakeSizes) into BAKE_RUN_SHARE of what RAA's texture atlas has left, so a scene gets the texels and a later
 // one (a late costume, the podium) still finds room; parts bake BAKE_BATCH at a time on the GPU (createFieldBaker), their
-// textures go to the atlas (Engine.addTexture) and their ids into the part's data block (setMaterialData). Until then the
+// textures go to the atlas (Engine.addTexture) and their ids into the part's data block (setMaterialData). Materials
+// with explicit dimensions keep their size and upload to paged storage. Until then the
 // renderer draws the part's vertex-colour copy; a failed bake (the atlas full, a GPU error) keeps that copy and is
 // reported once through onFailed. release gives a part's textures and data block back.
 import { SdfmError } from './errors.js';
@@ -52,6 +53,7 @@ export function createBakeScheduler(engine, options) {
   const queue = [];
   const stats = { parts: 0, failed: 0, ms: 0, texels: 0, bytes: 0, textures: 0, pipelines: 0, resident: { textures: 0, texels: 0 } };
   let used = 0;
+  let atlasUsed = 0;
   let running = null;
   let baker = null;
   let functionAdded = false;
@@ -73,21 +75,38 @@ export function createBakeScheduler(engine, options) {
       return;
     }
     baker ??= options.baker ?? createFieldBaker(device);
-    const wanted = parts.map((part) => {
+    const densityParts = parts.filter(part => !part.requestedDimensions);
+    const wanted = densityParts.map((part) => {
       const scale = atlasScale(part.positions, part.uvs, part.indices);
       return { size: textureSize(scale), textures: bakeTextureCount(part.shading), scale };
     });
-    const fitted = fitBakeSizes(wanted, Math.max(0, budget - used) * runShare);
+    const fitted = fitBakeSizes(wanted, Math.max(0, budget - atlasUsed) * runShare);
     // Largest first, so the atlas's shelves pack whole.
-    const order = parts.map((part, i) => ({ part, size: fitted[i] })).sort((a, b) => b.size - a.size);
+    const order = densityParts.map((part, i) => ({ part, size: fitted[i] })).sort((a, b) => b.size - a.size);
+    order.push(...parts.filter(part => part.requestedDimensions).map(part => ({ part, size: part.requestedDimensions[0] })));
     let full = false;
-    for (let i = 0; i < order.length; i += batch) {
-      const group = order.slice(i, i + batch);
+    for (let i = 0; i < order.length;) {
+      // An authored image can be large. Keep its temporary render targets and readback buffers to one bake at a time.
+      const count = i < densityParts.length ? Math.min(batch, densityParts.length - i) : 1;
+      const group = order.slice(i, i + count);
+      i += count;
       const changed = [];
       const baked = await Promise.all(group.map(async ({ part, size }) => {
         try {
-          return { part, r: await baker.bake({ shading: part.shading, materials: part.materials, field, pages: part.pages, positions: part.positions,
-            normals: part.normals, uvs: part.uvs, tangents: part.tangents, indices: part.indices, size }) };
+          const dimensions = part.requestedDimensions;
+          if (dimensions) {
+            if (typeof engine.pagedTextureLimits !== 'function') throw new SdfmError('sdfm.bake_device_limit', 'this renderer does not support paged bake textures');
+            const limits = engine.pagedTextureLimits();
+            if (dimensions[0] > limits.maxWidth || dimensions[1] > limits.maxHeight) {
+              throw new SdfmError('sdfm.bake_device_limit', `bake: ${dimensions.join(' × ')} exceeds the renderer texture limit (${limits.maxWidth} × ${limits.maxHeight})`);
+            }
+          }
+          const r = await baker.bake({ shading: part.shading, materials: part.materials, field, pages: part.pages, positions: part.positions,
+            normals: part.normals, uvs: part.uvs, tangents: part.tangents, indices: part.indices, size, ...(dimensions ? { dimensions } : {}) });
+          if (dimensions && (r.dimensions?.[0] !== dimensions[0] || r.dimensions?.[1] !== dimensions[1])) {
+            throw new SdfmError('sdfm.schema', `bake: expected ${dimensions.join(' × ')} pixels`);
+          }
+          return { part, r };
         } catch (e) {
           if (part.state === 'queued') { fail(part, `bake failed: ${messageOf(e)}`); changed.push(part); }
           return null;
@@ -100,22 +119,26 @@ export function createBakeScheduler(engine, options) {
         // Released while it baked: nothing to upload.
         if (part.state !== 'queued') continue;
         const textures = [];
+        const [width, height] = r.dimensions ?? [r.size, r.size];
+        const storage = part.requestedDimensions ? { storage: 'paged' } : {};
         try {
-          if (full) throw new Error('the texture atlas is full');
-          for (const [image, extra] of [[r.normal, {}], [r.color, { srgb: true }], [r.emissive, {}]]) if (image !== null) textures.push(engine.addTexture({ width: r.size, height: r.size, data: image, ...extra }));
+          if (full && !part.requestedDimensions) throw new Error('the texture atlas is full');
+          for (const [image, extra] of [[r.normal, {}], [r.color, { srgb: true }], [r.emissive, {}]]) if (image !== null) textures.push(engine.addTexture({ width, height, data: image, ...extra, ...storage }));
           engine.setMaterialData(part.data, bakedMaterialWords(textures[0], textures[1], textures[2]));
         } catch (e) {
           for (const id of textures) engine.removeTexture(id);
-          if (codeOf(e) === 'texture.atlas_full') full = true;
+          if (!part.requestedDimensions && codeOf(e) === 'texture.atlas_full') full = true;
           fail(part, messageOf(e));
           changed.push(part);
           continue;
         }
         part.textures = textures;
         part.size = r.size;
-        part.texels = r.size * r.size * textures.length;
+        if (r.dimensions) part.dimensions = r.dimensions;
+        part.texels = width * height * textures.length;
         part.state = 'done';
         used += part.texels;
+        if (!part.requestedDimensions) atlasUsed += part.texels;
         stats.parts++;
         stats.textures += textures.length;
         stats.texels += part.texels;
@@ -152,7 +175,7 @@ export function createBakeScheduler(engine, options) {
      * (positions, normals, uvs, `tangents`, indices) with `material`, hidden until `state` is 'done'.
      * `pages`: the document's image page words when its materials sample them (MAMA graphPagesOfDoc; bake `pages`).
      */
-    prepare({ shading, materials, pages, positions, normals, uvs, indices, look = shading?.look, label = '' }) {
+    prepare({ shading, materials, pages, positions, normals, uvs, indices, dimensions, look = shading?.look, label = '' }) {
       if (disposed) throw new SdfmError('sdfm.disposed', 'the bake scheduler was disposed');
       if (!shading || !Array.isArray(shading.operands)) throw new SdfmError('sdfm.schema', `${label}: a baked part needs its field shading`);
       if (!(uvs instanceof Float32Array) || uvs.length !== positions.length / 3 * 2) throw new SdfmError('sdfm.schema', `${label}: a baked part needs its UV atlas (one uv per vertex)`);
@@ -163,7 +186,8 @@ export function createBakeScheduler(engine, options) {
       const tangents = partTangents(positions, normals, uvs, indices);
       const data = engine.addMaterialData(bakedMaterialWords(BAKED_NO_TEXTURE, BAKED_NO_TEXTURE));
       const material = engine.addSurfaceMaterial({ function: BAKED_FUNCTION, data, roughness: look.roughness, metallic: look.metallic });
-      return { state: 'idle', label, shading, materials, pages, positions, normals, uvs, indices, tangents, data, material, textures: [], size: 0, texels: 0, error: null };
+      return { state: 'idle', label, shading, materials, pages, positions, normals, uvs, indices,
+        ...(dimensions ? { requestedDimensions: [...dimensions] } : {}), tangents, data, material, textures: [], size: 0, texels: 0, error: null };
     },
     /** Queues the idle parts a scene shows; one run bakes them. */
     queue(parts) {
@@ -182,6 +206,7 @@ export function createBakeScheduler(engine, options) {
       if (part.state === 'done') {
         for (const id of part.textures) engine.removeTexture(id);
         used -= part.texels;
+        if (!part.requestedDimensions) atlasUsed -= part.texels;
         stats.resident.textures -= part.textures.length;
         stats.resident.texels -= part.texels;
       }
