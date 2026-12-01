@@ -411,6 +411,15 @@ impl Engine {
         })
     }
 
+    /// A directional weapon flame: [origin xyz, strength, direction xyz, length, half width, seed].
+    /// Empty disables it; the jet solver exists only while its strength is positive.
+    #[wasm_bindgen(js_name = setFlameJet)]
+    pub fn set_flame_jet(&mut self, values: &[f32]) -> Result<(), JsValue> {
+        self.with_state(|_, st| {
+            st.features.require_mut::<FogHandle>("fog")?.set_flame_jet(values)
+        })
+    }
+
     /// Sets the colour grading: `preset` ('neutral' | 'candy' | 'ice' | 'jungle' | 'neon')
     /// first, then `{temperature?, tint?, exposure?, contrast?, saturation?, vibrance?,
     /// lift?, gamma?, gain?, shadowsTint?, highlightsTint?, splitBalance?, vignette?}` over

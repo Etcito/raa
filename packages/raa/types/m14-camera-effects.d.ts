@@ -196,6 +196,10 @@ export interface Engine {
   setFluidSettings(values: Float32Array): void;
   /** [world x,y,z,radius, velocity x,y,z,strength]. Empty disables. */
   setFluidWake(values: Float32Array): void;
+  /** A directional weapon flame: [origin xyz, strength, direction xyz, length, half width, seed].
+   * Empty disables it. The solver is allocated only while strength is positive, so an idle Play
+   * holds no jet resources. */
+  setFlameJet(values: Float32Array): void;
   setFog(settings: FogSettings): void;
 
   /**

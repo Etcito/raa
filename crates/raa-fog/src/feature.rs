@@ -68,6 +68,7 @@ struct FogState {
     legacy_reset: bool,
     settings: [f32; 24],
     wake: [f32; 8],
+    jet: [f32; 11],
     reset: bool,
     desc: FogDesc,
 }
@@ -195,6 +196,7 @@ struct HdrGroup {
 struct FogPass {
     fluid: Option<crate::fluid::Fluid>,
     legacy_fluid: Option<crate::legacy_fluid::Fluid>,
+    jet: Option<crate::jet::Jet>,
     dt: f32,
     state: SharedFog,
     lit: LitHandle,
@@ -260,6 +262,9 @@ impl FeaturePass for FogPass {
         if let Some(fluid) = &mut self.fluid {
             fluid.resize();
         }
+        if let Some(jet) = &mut self.jet {
+            jet.release_fields();
+        }
         self.bound_group = None;
     }
 
@@ -271,6 +276,9 @@ impl FeaturePass for FogPass {
         }
         if let Some(fluid) = &mut self.fluid {
             fluid.resize();
+        }
+        if let Some(jet) = &mut self.jet {
+            jet.resize();
         }
         let device = gpu.device();
         let hdr = targets.hdr();
@@ -364,6 +372,15 @@ impl FeaturePass for FogPass {
                     self.dt,
                 );
         }
+        // The jet keeps its compiled pipelines across bursts and releases only its
+        // 3D fields. A fresh burst clears and injects on the same first step.
+        if state.jet[3] > 0.0 || state.jet[10] > 0.0 {
+            self.jet
+                .get_or_insert_with(|| crate::jet::Jet::new(ctx.gpu, &self.lit))
+                .record(ctx, &self.lit, &state.jet, self.dt);
+        } else if let Some(jet) = &mut self.jet {
+            jet.release_fields();
+        }
         // Both draws write the fog destination. Explicit graph wiring keeps src and dst
         // fixed until after_record, while the default chain advances here.
         hdr.swap();
@@ -422,11 +439,13 @@ impl FogFeature {
             legacy_reset: false,
             settings: crate::fluid::DEFAULT_SETTINGS,
             wake: [0.0; 8],
+            jet: [0.0; 11],
             reset: false,
         }));
         p.add(Box::new(FogPass {
             fluid: None,
             legacy_fluid: None,
+            jet: None,
             dt: 0.0,
             state: state.clone(),
             lit: handle,
@@ -514,6 +533,41 @@ impl FogHandle {
         Ok(())
     }
 
+    /// A directional weapon jet `[origin xyz, feed, direction xyz, length, half width, seed, alpha]`.
+    /// The feed is the injected fuel and alpha is the visible opacity, so a release can stop
+    /// feeding while the existing flame tapers. Empty disables it; the 3D fields are released
+    /// when both are zero, while the compiled pipelines stay for the next burst.
+    pub fn set_flame_jet(&self, values: &[f32]) -> Result<(), RaaError> {
+        let mut jet = [0.0; 11];
+        if !values.is_empty() {
+            if values.len() != 11 {
+                return Err(refusal(
+                    "post.invalid",
+                    "expected origin xyz, feed, direction xyz, length, half width, seed and alpha",
+                ));
+            }
+            let direction_length =
+                (values[4] * values[4] + values[5] * values[5] + values[6] * values[6]).sqrt();
+            if values.iter().any(|v| !v.is_finite())
+                || !(0.0..=4.0).contains(&values[3])
+                || !(direction_length > 1e-6)
+                || !(0.3..=8.0).contains(&values[7])
+                || !(0.02..=2.0).contains(&values[8])
+                || values[9] < 0.0
+                || values[9] > 1_000_000.0
+                || !(0.0..=1.0).contains(&values[10])
+            {
+                return Err(refusal(
+                    "post.invalid",
+                    "expected origin xyz, feed, direction xyz, length, half width, seed and alpha",
+                ));
+            }
+            jet.copy_from_slice(values);
+        }
+        self.state.try_borrow_mut().map_err(|_| state_busy())?.jet = jet;
+        Ok(())
+    }
+
     /// World-space centres and injection strengths for a ground vent and up to four flames.
     pub fn set_fluid_sources(&self, values: &[f32]) -> Result<(), RaaError> {
         if (values.len() > 20 && values.len() != crate::fluid::LANES)
@@ -566,6 +620,7 @@ mod tests {
                 legacy_reset: false,
                 settings: crate::fluid::DEFAULT_SETTINGS,
                 wake: [0.0; 8],
+                jet: [0.0; 11],
                 reset: false,
             })),
         };
@@ -592,6 +647,7 @@ mod tests {
                 legacy_reset: false,
                 settings,
                 wake: [0.0; 8],
+                jet: [0.0; 11],
                 reset: false,
             })),
         };
@@ -604,6 +660,36 @@ mod tests {
         assert_eq!(handle.state.borrow().settings, settings);
         handle.set_fluid_settings(&settings[..20]).unwrap();
         assert_eq!(&handle.state.borrow().settings[20..24], &[0.0; 4]);
+    }
+
+    #[test]
+    fn flame_jet_validates_and_disable_clears_its_state() {
+        let handle = FogHandle {
+            state: Rc::new(RefCell::new(FogState {
+                desc: FogDesc::default(),
+                sources: [0.0; crate::fluid::LANES],
+                legacy: [0.0; 20],
+                legacy_reset: false,
+                settings: crate::fluid::DEFAULT_SETTINGS,
+                wake: [0.0; 8],
+                jet: [0.0; 11],
+                reset: false,
+            })),
+        };
+        handle
+            .set_flame_jet(&[0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0, 0.5, 7.0, 1.0])
+            .unwrap();
+        assert_eq!(handle.state.borrow().jet[7], 3.0);
+        assert!(handle.set_flame_jet(&[0.0; 9]).is_err(), "short input");
+        assert!(
+            handle
+                .set_flame_jet(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 0.5, 7.0, 1.0])
+                .is_err(),
+            "zero direction"
+        );
+        assert_eq!(handle.state.borrow().jet[7], 3.0, "a refusal keeps the jet");
+        handle.set_flame_jet(&[]).unwrap();
+        assert_eq!(handle.state.borrow().jet, [0.0; 11]);
     }
 
     #[test]

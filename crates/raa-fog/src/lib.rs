@@ -14,6 +14,7 @@
 mod desc;
 mod feature;
 mod fluid;
+mod jet;
 mod legacy_fluid;
 mod shaders;
 
