@@ -109,12 +109,18 @@ fn premul(c: vec4f, alpha: f32) -> vec4f {
 @fragment
 fn fs_text(i: TextOut) -> @location(0) vec4f {
   let t = glyphs[i.inst];
-  let texel = textureSampleLevel(page, pageSampler, i.uv, 0.0);
   if (t.passId == 3u) {
+    // Mip level from the texels one device pixel covers (an image drawn smaller than its texture reads a reduced level).
+    let dims = vec2f(textureDimensions(page));
+    let quadPx = max((t.quad.zw - t.quad.xy) * u.pixelRatio, vec2f(1.0));
+    let span = abs(t.uv.zw - t.uv.xy) * dims / quadPx;
+    let lod = max(log2(max(span.x, span.y)), 0.0);
+    let texel = textureSampleLevel(page, pageSampler, i.uv, lod);
     // An image widget: the straight sRGB texel decoded to linear, tinted by fill.rgb, alpha from the texel and the widget opacity.
     let lin = select(pow((texel.rgb + vec3f(0.055)) / 1.055, vec3f(2.4)), texel.rgb / 12.92, texel.rgb <= vec3f(0.04045));
     return premul(vec4f(lin * t.fill.rgb, texel.a * t.fill.a), t.opacity);
   }
+  let texel = textureSampleLevel(page, pageSampler, i.uv, 0.0);
   let s = texel.rgb;
   let range = t.xfT.w;
   let d = -(median3(s.r, s.g, s.b) - 0.5) * range;

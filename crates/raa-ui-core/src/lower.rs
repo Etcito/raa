@@ -11,6 +11,7 @@ use crate::draw_list::{
     compose_affine, for_each_command,
 };
 use crate::fonts::UiFont;
+use crate::image_tex::{IMAGE_PAGE_BASE, ImageStore, mip_count};
 use crate::layout::{Rect, Viewport};
 use crate::msdf::MsdfOptions;
 use crate::shape_grid::effect_reach;
@@ -57,6 +58,10 @@ pub trait LowerSink {
     fn set_asset(&mut self, block: &[u32]);
     /// A dirty rect `[page, x, y, w, h]` of the 1024 px RGBA8 atlas page, with its tightly packed bytes.
     fn atlas_rect(&mut self, rect: [u32; 5], bytes: &[u8]);
+    /// A dedicated image texture `id` of `width` x `height` with `mips` levels (before its first `image_level`).
+    fn image_texture(&mut self, _id: u32, _width: u32, _height: u32, _mips: u32) {}
+    /// Mip `level` of image texture `id`, tightly packed straight-alpha RGBA8.
+    fn image_level(&mut self, _id: u32, _level: u32, _bytes: &[u8]) {}
 }
 
 /// x' = a x + c y + e, y' = b x + d y + f.
@@ -255,6 +260,8 @@ struct Run {
 /// The lowering state: resident assets, the glyph atlas and retained scratch (a frame allocates nothing once it has grown).
 pub struct Lowerer {
     atlas: GlyphAtlas,
+    /// The dedicated textures of the image widgets (image_tex.rs).
+    images: ImageStore,
     atlas_range: f64,
     resident: HashMap<String, Resident>,
     next_handle: u32,
@@ -381,6 +388,7 @@ impl Lowerer {
                     range_px: atlas_range_px,
                 },
             ),
+            images: ImageStore::default(),
             atlas_range: atlas_range_px,
             resident: HashMap::new(),
             next_handle: 1,
@@ -439,7 +447,7 @@ impl Lowerer {
 
     /// Places an image in the atlas at warm-up.
     pub fn warm_image(&mut self, file: &str, img: &ImageData) -> Result<(), LowerError> {
-        self.atlas.ensure_image(file, img.width, img.height, &img.rgba)?;
+        self.images.ensure(file, img);
         Ok(())
     }
 
@@ -597,6 +605,10 @@ impl Lowerer {
 
     /// Uploads the dirty atlas rects through the sink.
     pub fn upload_pages(&mut self, sink: &mut dyn LowerSink) {
+        for index in std::mem::take(&mut self.images.pending) {
+            let t = &self.images.images[index];
+            Self::send_image(t, sink);
+        }
         for i in 0..self.atlas.page_count() {
             for r in self.atlas.take_dirty_page(i) {
                 let px = self.atlas.page_pixels(i);
@@ -614,6 +626,13 @@ impl Lowerer {
         }
     }
 
+    fn send_image(t: &crate::image_tex::ImageTex, sink: &mut dyn LowerSink) {
+        sink.image_texture(t.id, t.width as u32, t.height as u32, mip_count(t.width, t.height));
+        for (level, bytes) in t.levels.iter().enumerate() {
+            sink.image_level(t.id, level as u32, bytes);
+        }
+    }
+
     /// Re-sends every resident asset block and every atlas page to a fresh sink (a new brick after a GPU device loss or a
     /// canvas recreation); the CPU mirrors here are the source, nothing is regenerated. The next frame must be lowered again.
     pub fn replay(&mut self, sink: &mut dyn LowerSink) {
@@ -626,6 +645,10 @@ impl Lowerer {
             self.atlas.take_dirty_page(i);
             let px = self.atlas.page_pixels(i);
             sink.atlas_rect([i as u32, 0, 0, ATLAS_SIZE as u32, ATLAS_SIZE as u32], px);
+        }
+        self.images.pending.clear();
+        for t in &self.images.images {
+            Self::send_image(t, sink);
         }
     }
 
@@ -744,10 +767,11 @@ impl Lowerer {
         if img.width == 0 || img.height == 0 || c.rect.w <= 0.0 || c.rect.h <= 0.0 {
             return Ok(());
         }
-        let at = self
-            .atlas
-            .ensure_image(c.file, img.width, img.height, &img.rgba)
-            .map_err(LowerError::from)?;
+        let Some(tex) = self.images.ensure(c.file, img) else {
+            return Ok(());
+        };
+        let page = IMAGE_PAGE_BASE + tex.id;
+        let (texel_u, texel_v) = (0.5 / tex.width as f64, 0.5 / tex.height as f64);
         let (iw, ih) = (img.width as f64, img.height as f64);
         let r = &c.rect;
         let (mut q, mut vis) = ([r.x, r.y, r.x + r.w, r.y + r.h], [0.0, 0.0, 1.0, 1.0]);
@@ -767,18 +791,12 @@ impl Lowerer {
                 vis = [u0, v0, u0 + fw, v0 + fh];
             }
         }
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let mut uv = [
-            lerp(at.u0, at.u1, vis[0]),
-            lerp(at.v0, at.v1, vis[1]),
-            lerp(at.u0, at.u1, vis[2]),
-            lerp(at.v0, at.v1, vis[3]),
-        ];
+        let mut uv = vis;
         // Keep the bilinear taps of the edge texels inside the image.
-        uv[0] = uv[0].max(at.u0 + at.texel_u);
-        uv[1] = uv[1].max(at.v0 + at.texel_v);
-        uv[2] = uv[2].min(at.u1 - at.texel_u);
-        uv[3] = uv[3].min(at.v1 - at.texel_v);
+        uv[0] = uv[0].max(texel_u);
+        uv[1] = uv[1].max(texel_v);
+        uv[2] = uv[2].min(1.0 - texel_u);
+        uv[3] = uv[3].min(1.0 - texel_v);
         let p0 = apply(&c.transform, [q[0], q[1]]);
         let p1 = apply(&c.transform, [q[2], q[3]]);
         let mut quad = [p0[0], p0[1], p1[0], p1[1]];
@@ -802,7 +820,7 @@ impl Lowerer {
         rec[L::G_OPACITY] = (c.opacity as f32).to_bits();
         w.batch(
             L::BATCH_TEXT,
-            at.page as u32,
+            page,
             first as u32,
             1,
             scissor,

@@ -140,6 +140,8 @@ pub struct UiBrick {
     glyphs: GrowBuf,
     item_group: Option<wgpu::BindGroup>,
     pages: Vec<Option<Page>>,
+    /// The dedicated image textures (id -> texture with its mip chain), drawn by batches whose page is `IMAGE_PAGE_BASE + id`.
+    images: std::collections::HashMap<u32, Page>,
     target: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
     // The staged frame (CPU copies, reused every frame).
     stage: FrameStage,
@@ -321,6 +323,7 @@ impl UiBrick {
             label: Some("raa-ui-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -353,6 +356,7 @@ impl UiBrick {
             glyphs: GrowBuf::new(device, "raa-ui-glyphs"),
             item_group: None,
             pages: Vec::new(),
+            images: std::collections::HashMap::new(),
             target: None,
             stage: FrameStage::default(),
             pixel_ratio: 1.0,
@@ -377,6 +381,48 @@ impl UiBrick {
 
     pub fn release_asset(&mut self, handle: u32) -> bool {
         self.pools.release(handle)
+    }
+
+    /// Creates (or replaces) the dedicated texture of an image widget with `mips` levels; its levels follow with `image_level`.
+    pub fn image_texture(&mut self, id: u32, width: u32, height: u32, mips: u32) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.clamp(1, max), height.clamp(1, max));
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("raa-ui-image"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: mips.max(1),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.images.insert(id, Page { texture, view, group: None });
+    }
+
+    /// Uploads mip `level` of an image texture (tightly packed RGBA8).
+    pub fn image_level(&mut self, id: u32, level: u32, bytes: &[u8]) -> Result<(), StreamError> {
+        let Some(page) = self.images.get(&id) else {
+            return Err(StreamError::Section("image texture"));
+        };
+        let size = page.texture.size();
+        let (w, h) = ((size.width >> level).max(1), (size.height >> level).max(1));
+        if bytes.len() != (w * h * 4) as usize {
+            return Err(StreamError::Section("image bytes"));
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &page.texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Ok(())
     }
 
     /// Uploads a dirty rect of an atlas page (`rect` = [`AtlasRect::encode`] words, `bytes` the
@@ -563,6 +609,33 @@ impl UiBrick {
         }
     }
 
+    fn make_image_groups(&mut self, ids: &[u32]) {
+        for id in ids {
+            let Some(page) = self.images.get_mut(id) else {
+                continue;
+            };
+            if page.group.is_none() {
+                page.group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("raa-ui-image-group"),
+                    layout: &self.text_layout,
+                    entries: &[
+                        entry(0, &self.globals),
+                        entry(1, &self.paints.buf),
+                        entry(2, &self.glyphs.buf),
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&page.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                }));
+            }
+        }
+    }
+
     /// Draws the staged frame over `view` (the presented frame, `size` = its size in px).
     /// A no-op when no frame is staged or the staged frame has no batches.
     pub fn encode(
@@ -577,15 +650,20 @@ impl UiBrick {
         self.ensure_target(size);
         self.sync(size);
         let mut pages_used = [false; 16];
+        let mut images_used: Vec<u32> = Vec::new();
         for b in self.stage.batches.chunks_exact(l::BATCH_U32) {
-            if b[l::B_KIND] == l::BATCH_TEXT
-                && let Some(u) = pages_used.get_mut(b[l::B_PAGE] as usize)
-            {
+            if b[l::B_KIND] != l::BATCH_TEXT {
+                continue;
+            }
+            if b[l::B_PAGE] >= l::IMAGE_PAGE_BASE {
+                images_used.push(b[l::B_PAGE] - l::IMAGE_PAGE_BASE);
+            } else if let Some(u) = pages_used.get_mut(b[l::B_PAGE] as usize) {
                 *u = true;
             }
         }
         let used: Vec<usize> = (0..16).filter(|i| pages_used[*i]).collect();
         self.make_groups(&used);
+        self.make_image_groups(&images_used);
         let (target, present_group, _) = self.target.as_ref().expect("target ensured");
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut draws = 0;
@@ -618,9 +696,14 @@ impl UiBrick {
                     pass.set_pipeline(&self.item_pipeline);
                     pass.set_bind_group(0, self.item_group.as_ref(), &[]);
                 } else {
-                    let Some(Some(Page {
+                    let found = if b[l::B_PAGE] >= l::IMAGE_PAGE_BASE {
+                        self.images.get(&(b[l::B_PAGE] - l::IMAGE_PAGE_BASE))
+                    } else {
+                        self.pages.get(b[l::B_PAGE] as usize).and_then(Option::as_ref)
+                    };
+                    let Some(Page {
                         group: Some(group), ..
-                    })) = self.pages.get(b[l::B_PAGE] as usize)
+                    }) = found
                     else {
                         continue;
                     };

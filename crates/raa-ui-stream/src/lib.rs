@@ -127,6 +127,8 @@ pub mod layout {
     pub const B_SCISSOR: usize = 4;
     pub const BATCH_ITEMS: u32 = 0;
     pub const BATCH_TEXT: u32 = 1;
+    /// A text batch whose page is `IMAGE_PAGE_BASE + id` draws from the dedicated image texture `id` (not an atlas page).
+    pub const IMAGE_PAGE_BASE: u32 = 0x100;
 
     /// An item instance (160 bytes): the Instance struct of uaa's ITEM_WGSL. Words 0..2 are
     /// asset-local (grid, first paint, effect record); the consumer adds the asset's bases.

@@ -5,18 +5,6 @@ use std::collections::HashMap;
 use crate::common::{GlyphOutline, UaaError, UaaErrorCode};
 use crate::msdf::{MsdfGenerator, MsdfGlyph, MsdfOptions};
 
-/// An image placed in the atlas: its page, the normalised rect and the half texel that keeps bilinear taps inside it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AtlasImage {
-    pub page: usize,
-    pub u0: f64,
-    pub v0: f64,
-    pub u1: f64,
-    pub v1: f64,
-    pub texel_u: f64,
-    pub texel_v: f64,
-}
-
 /// One atlas entry: normalised page coordinates, the generated bitmap and its page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AtlasGlyph {
@@ -64,7 +52,6 @@ fn new_page(size: usize) -> Page {
 /// (uaa's renderer keys by the font's id and `glyph.index`); cached bitmaps are never rebuilt.
 pub struct GlyphAtlas {
     pub size: usize,
-    images: HashMap<String, AtlasImage>,
     opts: MsdfOptions,
     pages: Vec<Page>,
     /// font id -> glyph index -> entry (two levels, so a hit allocates no key).
@@ -76,7 +63,6 @@ impl GlyphAtlas {
     pub fn new(size: usize, opts: MsdfOptions) -> Self {
         Self {
             size,
-            images: HashMap::new(),
             opts,
             pages: vec![new_page(size)],
             cache: HashMap::new(),
@@ -244,71 +230,6 @@ impl GlyphAtlas {
         }
         (pi, x0, y0)
     }
-
-    /// Places a decoded RGBA image (straight alpha, row 0 = top), reduced by a box filter to fit one page, once per `key`.
-    pub fn ensure_image(
-        &mut self,
-        key: &str,
-        width: usize,
-        height: usize,
-        rgba: &[u8],
-    ) -> Result<AtlasImage, UaaError> {
-        if let Some(i) = self.images.get(key) {
-            return Ok(*i);
-        }
-        let max = self.size - 2 * PAD;
-        let (w, h, data) = fit_image(width, height, rgba, max);
-        let (pi, x0, y0) = self.alloc(w + 2 * PAD, h + 2 * PAD);
-        let (gx, gy) = (x0 + PAD, y0 + PAD);
-        let size = self.size;
-        let p = &mut self.pages[pi];
-        for row in 0..h {
-            let d = ((gy + row) * size + gx) * 4;
-            p.pixels[d..d + w * 4].copy_from_slice(&data[row * w * 4..(row + 1) * w * 4]);
-        }
-        p.dirty.push(AtlasRect { x: gx, y: gy, w, h });
-        let img = AtlasImage {
-            page: pi,
-            u0: gx as f64 / size as f64,
-            v0: gy as f64 / size as f64,
-            u1: (gx + w) as f64 / size as f64,
-            v1: (gy + h) as f64 / size as f64,
-            texel_u: 0.5 / size as f64,
-            texel_v: 0.5 / size as f64,
-        };
-        self.images.insert(key.to_string(), img);
-        Ok(img)
-    }
-}
-
-/// The image box-filtered down to at most `max` px on each side (unchanged when it already fits).
-fn fit_image(w: usize, h: usize, rgba: &[u8], max: usize) -> (usize, usize, Vec<u8>) {
-    if w <= max && h <= max {
-        return (w, h, rgba.to_vec());
-    }
-    let s = (max as f64 / w as f64).min(max as f64 / h as f64);
-    let nw = ((w as f64 * s).floor() as usize).max(1);
-    let nh = ((h as f64 * s).floor() as usize).max(1);
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1).min(h));
-        for x in 0..nw {
-            let (x0, x1) = (x * w / nw, ((x + 1) * w / nw).max(x * w / nw + 1).min(w));
-            let mut acc = [0u32; 4];
-            for yy in y0..y1 {
-                for xx in x0..x1 {
-                    for c in 0..4 {
-                        acc[c] += rgba[(yy * w + xx) * 4 + c] as u32;
-                    }
-                }
-            }
-            let n = ((y1 - y0) * (x1 - x0)) as u32;
-            for c in 0..4 {
-                out[(y * nw + x) * 4 + c] = (acc[c] / n) as u8;
-            }
-        }
-    }
-    (nw, nh, out)
 }
 
 impl Default for GlyphAtlas {

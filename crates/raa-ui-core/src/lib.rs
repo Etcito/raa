@@ -18,6 +18,7 @@ pub mod shape_grid;
 pub mod upload;
 
 pub mod atlas;
+pub mod image_tex;
 pub mod msdf;
 
 pub mod fonts;

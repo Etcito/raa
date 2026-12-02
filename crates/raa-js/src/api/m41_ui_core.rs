@@ -81,6 +81,14 @@ impl LowerSink for BrickSink<'_> {
             self.error.get_or_insert(e);
         }
     }
+    fn image_texture(&mut self, id: u32, width: u32, height: u32, mips: u32) {
+        self.brick.image_texture(id, width, height, mips);
+    }
+    fn image_level(&mut self, id: u32, level: u32, bytes: &[u8]) {
+        if let Err(e) = self.brick.image_level(id, level, bytes) {
+            self.error.get_or_insert(e);
+        }
+    }
 }
 
 fn not_created() -> JsValue {
