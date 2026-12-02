@@ -109,7 +109,8 @@ export interface Engine {
   /** Load-time warm-up, await it before the first frame: assets prepared and uploaded, glyphs generated and uploaded. */
   uiCoreWarmup(): { assets: number; glyphs: number; pages: number };
   /** Lowers the current screen and hands it to the brick; drawn at every present until `uiClear` / `uiCoreDestroy`. Works while the 3D simulation is paused. */
-  uiCoreRender(): void;
+  /** Returns true when the frame changed (and was submitted), false when nothing changed and the previous frame stays. */
+  uiCoreRender(): boolean;
   uiCoreUpdate(nowMs: number): void;
   uiCoreResize(viewport: UiViewport): void;
   uiCoreShow(screen: string, animate: boolean): void;

@@ -244,7 +244,7 @@ impl Engine {
     /// Lowers the current screen and hands the frame to the brick (drawn at every present from now on). Allocation-light:
     /// nothing crosses the JS boundary.
     #[wasm_bindgen(js_name = uiCoreRender)]
-    pub fn ui_core_render(&mut self) -> Result<(), JsValue> {
+    pub fn ui_core_render(&mut self) -> Result<bool, JsValue> {
         // A lost device refuses with a typed `core.gpu` instead of panicking inside wgpu.
         self.live_runtime()?;
         let core = self.ui_core.as_mut().ok_or_else(not_created)?;
@@ -259,7 +259,7 @@ impl Engine {
         if changed {
             brick.submit_frame(core.frame()).map_err(|e| bad(format!("ui stream: {e}")))?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     #[wasm_bindgen(js_name = uiCoreUpdate)]
