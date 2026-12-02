@@ -24,6 +24,9 @@ export interface QualityGovernorOptions {
   probeWindows?: number;
   /** A failed level is tried again only when the level below runs this much faster (default 150 = 15 %). */
   retryGainPermille?: number;
+  /** Fast descent: `emergencyFrames` consecutive frames above `emergencyMs` step down at once (default max(1.5 x budget, 33.3 ms), 2 frames; 0 = off). */
+  emergencyMs?: number;
+  emergencyFrames?: number;
 }
 
 export interface QualityGovernorStats {
@@ -33,6 +36,8 @@ export interface QualityGovernorStats {
   stepsUp: number;
   failures: number;
   overBudget: boolean;
+  /** Steps taken by the fast descent (also in stepsDown). */
+  emergencies: number;
   level: number;
 }
 

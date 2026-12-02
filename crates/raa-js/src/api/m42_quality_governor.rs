@@ -33,8 +33,9 @@ pub struct QualityGovernor {
 #[wasm_bindgen(js_class = QualityGovernor)]
 impl QualityGovernor {
     /// `{targetMs, levels, min?, max?, start?, window?, downPermille?, upPermille?, upWindows?, settleWindows?,
-    /// probeWindows?, retryGainPermille?}`; defaults: window 30, down 950, up 720, upWindows 3, settle 1, probe 6, retry 150,
-    /// the whole ladder starting at the top.
+    /// probeWindows?, retryGainPermille?, emergencyMs?, emergencyFrames?}`; defaults: window 30, down 950, up 720, upWindows 3,
+    /// settle 1, probe 6, retry 150, fast descent after 2 frames above max(1.5 x budget, 33.3 ms) (emergencyMs 0 = off), the
+    /// whole ladder starting at the top.
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<QualityGovernor, JsValue> {
         let target = num(&options, "targetMs").ok_or_else(|| JsValue::from_str("QualityGovernor: targetMs is required"))?;
@@ -55,6 +56,10 @@ impl QualityGovernor {
         cfg.settle_windows = u8_of("settleWindows", cfg.settle_windows);
         cfg.probe_windows = u8_of("probeWindows", cfg.probe_windows);
         cfg.retry_gain_permille = u16_of("retryGainPermille", cfg.retry_gain_permille);
+        if let Some(ms) = num(&options, "emergencyMs") {
+            cfg.emergency_us = if ms.is_finite() && ms > 0.0 { (ms * 1000.0).round().min(u32::MAX as f64) as u32 } else { 0 };
+        }
+        cfg.emergency_frames = u8_of("emergencyFrames", cfg.emergency_frames);
         let inner = Governor::new(cfg).map_err(|e| JsValue::from_str(&format!("QualityGovernor: {e}")))?;
         Ok(QualityGovernor { inner })
     }
@@ -97,6 +102,7 @@ impl QualityGovernor {
         set("stepsUp", JsValue::from_f64(s.steps_up as f64));
         set("failures", JsValue::from_f64(s.failures as f64));
         set("overBudget", JsValue::from_bool(s.over_budget));
+        set("emergencies", JsValue::from_f64(s.emergencies as f64));
         set("level", JsValue::from_f64(self.inner.level() as f64));
         o
     }

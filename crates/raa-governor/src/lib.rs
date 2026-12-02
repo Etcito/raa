@@ -17,6 +17,8 @@
 //!   it), the governor records the p90 the level below had when that step up was taken. It steps up to the failed level
 //!   again only when the level below now runs at least `retry_gain_permille` faster than then, i.e. the scene got
 //!   lighter. A stationary load therefore probes a failing level at most once.
+//! - Fast descent: `emergency_frames` consecutive frames above `emergency_us` step down at once, without waiting for
+//!   the window (the owner's rule: no frame above 33.3 ms in game). Slow climb: the up rule above, after settling.
 //! - Bounds: never below `min` or above `max` (the preset's part of the ladder); stuck at `min` and over budget is
 //!   reported by `over_budget`, never acted on.
 //! Pure: no allocation after `new`, no clock, no float.
@@ -51,11 +53,15 @@ pub struct GovernorConfig {
     pub max: u8,
     /// The level to start at (clamped into min..=max).
     pub start: u8,
+    /// A frame above this (us) is a hitch; 0 disables the fast descent.
+    pub emergency_us: u32,
+    /// Consecutive hitches that step down at once (>= 1).
+    pub emergency_frames: u8,
 }
 
 impl GovernorConfig {
     /// Defaults for a frame budget: window 30, down at 95 %, up below 72 % for 3 windows, settle 1, probe 6, retry at
-    /// 15 % faster; the whole ladder, starting at the top.
+    /// 15 % faster; the whole ladder, starting at the top; fast descent after 2 frames above max(1.5 x budget, 33.3 ms).
     pub fn for_target(target_us: u32, levels: u8) -> Self {
         let top = levels.saturating_sub(1);
         Self {
@@ -71,6 +77,8 @@ impl GovernorConfig {
             min: 0,
             max: top,
             start: top,
+            emergency_us: (target_us.saturating_mul(3) / 2).max(33_333),
+            emergency_frames: 2,
         }
     }
 
@@ -99,6 +107,9 @@ impl GovernorConfig {
         if self.min > self.max || self.max >= self.levels {
             return Err("need min <= max < levels");
         }
+        if self.emergency_frames == 0 {
+            return Err("emergency_frames must be >= 1");
+        }
         Ok(())
     }
 }
@@ -124,6 +135,8 @@ pub struct GovernorStats {
     pub failures: u32,
     /// At `min` and the last window was over the down threshold.
     pub over_budget: bool,
+    /// Steps taken by the fast descent (also counted in `steps_down`).
+    pub emergencies: u32,
 }
 
 pub struct Governor {
@@ -133,6 +146,7 @@ pub struct Governor {
     scratch: [u32; MAX_WINDOW],
     filled: u16,
     settle: u8,
+    hitches: u8,
     calm: u8,
     /// Judged windows since the last step up (None: no step up being probed).
     since_up: Option<u8>,
@@ -154,6 +168,7 @@ impl Governor {
             scratch: [0; MAX_WINDOW],
             filled: 0,
             settle: 0,
+            hitches: 0,
             calm: 0,
             since_up: None,
             up_base: 0,
@@ -190,11 +205,29 @@ impl Governor {
         self.filled = 0;
         self.settle = settle;
         self.calm = 0;
+        self.hitches = 0;
         self.since_up = None;
     }
 
     /// One frame's GPU-bound time in microseconds.
     pub fn push(&mut self, frame_us: u32) -> Decision {
+        if self.cfg.emergency_us > 0 && frame_us > self.cfg.emergency_us {
+            self.hitches = self.hitches.saturating_add(1);
+            if self.hitches >= self.cfg.emergency_frames && self.level > self.cfg.min {
+                // a hitch series does not wait for the window; it is not a probe failure unless a step up is probed
+                if self.since_up.is_some() {
+                    self.fail_base[self.level as usize] = self.up_base.max(1);
+                    self.stats.failures += 1;
+                }
+                self.level -= 1;
+                self.stats.steps_down += 1;
+                self.stats.emergencies += 1;
+                self.restart_window(self.cfg.settle_windows);
+                return Decision::Down(self.level);
+            }
+        } else {
+            self.hitches = 0;
+        }
         self.frames[self.filled as usize] = frame_us;
         self.filled += 1;
         if self.filled < self.cfg.window {

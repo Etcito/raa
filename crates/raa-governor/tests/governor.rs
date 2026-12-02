@@ -97,6 +97,8 @@ fn a_heavier_scene_steps_down_one_level_per_window_and_respects_min() {
     cfg.min = 2;
     cfg.max = 6;
     cfg.start = 6;
+    // the window-paced rule alone (these frames are above 33 ms: the fast descent is tested below)
+    cfg.emergency_us = 0;
     let mut g = Governor::new(cfg).unwrap();
     let mut sim = Sim::new(&LADDER, 10);
     let changes = run(&mut g, &mut sim, 60 * 30, |_| 3000);
@@ -162,4 +164,22 @@ fn config_is_validated() {
     c.max = 8;
     assert!(Governor::new(c).is_err());
     assert!(Governor::new(GovernorConfig::for_target(0, 8)).is_err());
+}
+
+#[test]
+fn a_hitch_series_steps_down_at_once_and_one_hitch_does_not() {
+    let mut g = Governor::new(GovernorConfig::for_target(16_667, 8)).unwrap();
+    // one hitch among fast frames: no step
+    for i in 0..60 {
+        assert_eq!(g.push(if i == 10 { 40_000 } else { 8_000 }), Decision::Hold);
+    }
+    // two consecutive frames above 33.3 ms: down on the second, without waiting for the window
+    assert_eq!(g.push(40_000), Decision::Hold);
+    assert_eq!(g.push(40_000), Decision::Down(6));
+    assert_eq!(g.stats().emergencies, 1);
+    // a 30 FPS budget's hitch line is 50 ms: 40 ms frames are not hitches there
+    let mut h = Governor::new(GovernorConfig::for_target(33_333, 8)).unwrap();
+    assert_eq!(h.push(40_000), Decision::Hold);
+    assert_eq!(h.push(40_000), Decision::Hold);
+    assert_eq!(h.stats().emergencies, 0);
 }
