@@ -212,11 +212,27 @@ impl ScreenTables {
     }
 }
 
+/// The overlap of two rectangles (zero-sized when they do not meet).
+fn intersect(a: &Rect, b: &Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    Rect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
 /// Retained buffers of the walk.
 #[derive(Default)]
 pub struct DrawScratch {
     lines: Vec<PlacedLine>,
     world: Vec<(Affine2, f64)>,
+    /// The clip rectangle of each widget (its own `clip` container or the nearest clipping ancestor).
+    clips: Vec<Option<Rect>>,
 }
 
 pub struct DrawListInput<'a> {
@@ -446,7 +462,9 @@ pub fn for_each_command<'a>(
     let tables = input.tables;
     scratch.world.clear();
     scratch.world.resize(tables.len(), (IDENTITY, 1.0));
-    let DrawScratch { lines, world } = scratch;
+    scratch.clips.clear();
+    scratch.clips.resize(tables.len(), None);
+    let DrawScratch { lines, world, clips } = scratch;
 
     for id in &layout.order {
         let (Some(&idx), Some(rect)) = (tables.index_of.get(id.as_str()), layout.rects.get(id))
@@ -495,6 +513,17 @@ pub fn for_each_command<'a>(
             ),
         };
         world[idx] = own;
+        // A `clip` container cuts its whole subtree at its rectangle; nested ones intersect.
+        let inherited = tables.parent[idx].and_then(|p| clips[p]);
+        let clip_here = if widget.clip == Some(true) {
+            Some(match inherited {
+                Some(c) => intersect(&c, &rect),
+                None => rect,
+            })
+        } else {
+            inherited
+        };
+        clips[idx] = clip_here;
         let ctx = Ctx {
             widget,
             rect,
@@ -505,19 +534,19 @@ pub fn for_each_command<'a>(
         match widget.kind {
             WidgetType::Button | WidgetType::Badge => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, None)?;
+                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here)?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Panel | WidgetType::Icon => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &[], None)?;
+                let c = asset_command(input, &ctx, lines, asset, &[], clip_here)?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Progress => {
                 let raw = ctx.props.value.or(widget.value).unwrap_or(0.0);
                 let value = raw.max(0.0).min(1.0);
                 if let Some(track) = &widget.track {
-                    let c = asset_command(input, &ctx, lines, track, &[], None)?;
+                    let c = asset_command(input, &ctx, lines, track, &[], clip_here)?;
                     visit(&DrawCommand::Asset(c))?;
                 }
                 let clip = Rect {
@@ -532,7 +561,14 @@ pub fn for_each_command<'a>(
                     .as_deref()
                     .or(widget.fill.as_deref())
                     .unwrap_or("");
-                let c = asset_command(input, &ctx, lines, fill, &[], Some(clip))?;
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    fill,
+                    &[],
+                    Some(clip_here.map_or(clip, |c| intersect(&c, &clip))),
+                )?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Label => {
@@ -584,7 +620,7 @@ pub fn for_each_command<'a>(
                     }),
                     opacity: ctx.opacity,
                     transform: ctx.transform,
-                    clip: None,
+                    clip: clip_here,
                 }))?;
             }
             WidgetType::Image => {
@@ -600,7 +636,7 @@ pub fn for_each_command<'a>(
                     tint: widget.tint.as_deref().unwrap_or("#ffffff"),
                     opacity: ctx.opacity * widget.opacity.unwrap_or(1.0),
                     transform: ctx.transform,
-                    clip: None,
+                    clip: clip_here,
                 }))?;
             }
             WidgetType::Group | WidgetType::List => {}

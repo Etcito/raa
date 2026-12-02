@@ -79,3 +79,19 @@ fn image_widget_validates_and_needs_version_3() {
     d["version"] = json!(3);
     assert!(validate_ui_doc(&d, None).len() >= 2);
 }
+
+#[test]
+fn clip_container_validates() {
+    for t in ["group", "list", "panel"] {
+        let mut w = json!({"id": "c", "type": t, "rect": RECT(), "clip": true});
+        if t == "panel" {
+            w["asset"] = json!("a");
+        }
+        let issues = validate_ui_doc(&doc(w.clone()), None);
+        assert!(!issues.iter().any(|i| i.message.contains("clip")), "{t}: {issues:?}");
+        w["clip"] = json!("yes");
+        assert!(validate_ui_doc(&doc(w), None).iter().any(|i| i.message.contains("clip")), "{t}");
+    }
+    let label = json!({"id": "l", "type": "label", "rect": RECT(), "text": "a", "font": {"family": "x", "weight": 400}, "size": 12, "clip": true});
+    assert!(validate_ui_doc(&doc(label), None).iter().any(|i| i.message.contains("clip")));
+}

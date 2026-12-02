@@ -262,6 +262,9 @@ pub struct Widget {
     /// Draw the text in upper case.
     pub uppercase: Option<bool>,
 
+    /// group / list / panel: everything inside is cut at this widget's rectangle (a scissor).
+    pub clip: Option<bool>,
+
     // image (version 3)
     pub file: Option<String>,
     pub fit: Option<ImageFit>,
@@ -582,6 +585,7 @@ fn widget(v: &Value) -> Widget {
         shadow,
         tracking: opt_f(&v["tracking"]),
         uppercase: v["uppercase"].as_bool(),
+        clip: v["clip"].as_bool(),
         file: opt_s(&v["file"]),
         fit: v["fit"].as_str().map(|s| match s {
             "contain" => ImageFit::Contain,

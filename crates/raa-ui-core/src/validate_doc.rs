@@ -67,15 +67,15 @@ const DIRECTIONS: &[&str] = &["vertical", "horizontal"];
 fn type_keys(t: &str) -> &'static [&'static str] {
     match t {
         "button" => &["asset", "text", "action", "disabled", "uppercase"],
-        "panel" => &["asset"],
+        "panel" => &["asset", "clip"],
         "badge" => &["asset", "text", "uppercase"],
         "icon" => &["asset"],
         "label" => &[
             "text", "font", "size", "color", "align", "outline", "shadow", "tracking", "uppercase",
         ],
         "progress" => &["track", "fill", "value"],
-        "list" => &["direction", "spacing", "itemSize", "columns", "wrap"],
-        "group" => &[],
+        "list" => &["direction", "spacing", "itemSize", "columns", "wrap", "clip"],
+        "group" => &["clip"],
         "image" => &["file", "fit", "anchor", "tint", "opacity"],
         _ => &[],
     }
@@ -463,6 +463,9 @@ impl<'a> Checker<'a> {
 
     fn type_fields(&mut self, o: &'a J, t: &str, path: &str) {
         let k = |name: &str| key(path, name);
+        if o.get("clip").is_some() && matches!(t, "group" | "list" | "panel") {
+            self.boolv(o.get("clip"), &k("clip"));
+        }
         match t {
             "button" => {
                 self.slot_text(o.get("text"), &k("text"));
