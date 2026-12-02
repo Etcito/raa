@@ -225,7 +225,10 @@ fn ui_core_matches_the_typescript_runtime() {
             fonts,
             viewport(&sc["viewport"]),
             0.0,
-            UiOptions::default(),
+            UiOptions {
+                glyph_budget: None,
+                ..UiOptions::default()
+            },
         )
         .unwrap();
         let names: Vec<String> = ui.value_names().to_vec();

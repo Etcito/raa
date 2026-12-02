@@ -94,7 +94,18 @@ fn many_glyphs_use_several_pages_and_replay_rebuilds_a_new_sink() {
             left: 0.0,
         },
     };
-    let mut ui = UiCore::new(&doc_json, assets, fonts, v, 0.0, UiOptions::default()).unwrap();
+    let mut ui = UiCore::new(
+        &doc_json,
+        assets,
+        fonts,
+        v,
+        0.0,
+        UiOptions {
+            glyph_budget: None,
+            ..UiOptions::default()
+        },
+    )
+    .unwrap();
     ui.set(
         "round",
         PropsPatch {

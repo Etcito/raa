@@ -1,70 +1,140 @@
-//! Port of uaa `src/render/draw-list.ts` and `src/render/types.ts`: the draw list of one screen, from its layout, states,
-//! props and animations. Commands borrow the document's assets and the font registry.
+//! Port of uaa `src/render/draw-list.ts` and `src/render/types.ts`, as a streaming walk: the commands of one screen, in
+//! document order (parents before children), are handed to a visitor one at a time. Everything a command needs is borrowed
+//! from the document or lives in a retained [`DrawScratch`], so a frame allocates nothing once the scratch has grown.
 use crate::anim::AnimSample;
-use crate::asset_types::{Paint, RenderList, TextSlotDef, UiAsset, UiStateName};
+use crate::asset_types::{RenderList, TextSlotDef, UiAsset, UiStateName};
 use crate::bind::WidgetProps;
 use crate::common::{Affine2, UaaError, UaaErrorCode};
-use crate::doc_types::{DocAlign, LabelOutline, LabelShadow, Screen, UiDoc, Widget, WidgetType};
+use crate::doc_types::{DocAlign, Screen, UiDoc, Widget, WidgetType};
 use crate::fonts::UiFont;
 use crate::layout::{LayoutResult, Orientation, Rect, Viewport};
+use crate::lower::LowerError;
 use crate::mapping::{AssetMapping, asset_mapping, slot_box_px};
-use crate::text_layout::{self, Align, PlacedRun, layout_line, place_in_box};
 use std::collections::HashMap;
 
-/// One text slot of an asset command, laid out in CSS px.
-pub struct DrawSlot<'a> {
-    pub slot: &'a TextSlotDef,
-    pub text: String,
-    pub placed: PlacedRun<'a>,
+/// One glyph of a laid-out line: code point and pen x (px from the run origin).
+#[derive(Debug, Clone, Copy)]
+pub struct LineGlyph {
+    pub cp: u32,
+    pub x: f64,
 }
 
-pub struct AssetCommand<'a> {
+/// A laid-out and placed line (the owned form of uaa's `PlacedRun`): glyphs, size, shrink-to-fit scale and origin.
+#[derive(Debug, Default, Clone)]
+pub struct PlacedLine {
+    pub glyphs: Vec<LineGlyph>,
+    pub size_px: f64,
+    pub width: f64,
+    pub origin_x: f64,
+    pub baseline_y: f64,
+    pub scale: f64,
+    /// Index of the text slot in the asset list (asset commands).
+    pub slot: usize,
+}
+
+/// The S7 layout rule on one line into `line` (`text_layout::layout_line` without allocation), then the S3 placement in a
+/// y-down box (`place_in_box`): shrink-to-fit, vertical centring on the font metrics.
+fn layout_place(
+    font: &dyn UiFont,
+    text: &str,
+    size_px: f64,
+    bx: &Rect,
+    align: Align3,
+    line: &mut PlacedLine,
+) -> Result<(), UaaError> {
+    let k = size_px / font.units_per_em();
+    line.glyphs.clear();
+    let mut pen = 0.0;
+    let mut prev: Option<u32> = None;
+    for ch in text.chars() {
+        let cp = ch as u32;
+        let Some(glyph) = font.glyph(cp) else {
+            return Err(UaaError::new(
+                UaaErrorCode::FontGlyph,
+                "",
+                format!(
+                    "font {} has no glyph for '{}' (U+{:04X})",
+                    font.id(),
+                    ch,
+                    cp
+                ),
+            ));
+        };
+        line.glyphs.push(LineGlyph { cp, x: pen });
+        let pair = prev.map_or(0.0, |p| font.kerning(p, glyph.index));
+        pen += (glyph.advance + pair) * k;
+        prev = Some(glyph.index);
+    }
+    let width = if line.glyphs.is_empty() { 0.0 } else { pen };
+    let scale = if width > 0.0 {
+        (bx.w / width).min(1.0)
+    } else {
+        1.0
+    };
+    let w = width * scale;
+    line.size_px = size_px;
+    line.width = width;
+    line.scale = scale;
+    line.origin_x = match align {
+        Align3::Left => bx.x,
+        Align3::Center => bx.x + bx.w / 2.0 - w / 2.0,
+        Align3::Right => bx.x + bx.w - w,
+    };
+    line.baseline_y = bx.y + bx.h / 2.0 + ((font.ascender() + font.descender()) / 2.0) * k * scale;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Align3 {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct AssetCommand<'c, 'a> {
     pub widget: &'a str,
     pub asset: &'a UiAsset,
     pub state: UiStateName,
     pub list: &'a RenderList,
-    pub rect: Rect,
     pub mapping: AssetMapping,
     pub opacity: f64,
     /// CSS px; the animation scale and offset about the pivot, composed parent to child.
     pub transform: Affine2,
     pub clip: Option<Rect>,
-    pub slots: Vec<DrawSlot<'a>>,
+    /// The laid-out slots with text (`PlacedLine::slot` indexes `list.text_slots`).
+    pub lines: &'c [PlacedLine],
 }
 
-pub struct LabelOutlinePx {
-    pub width_px: f64,
-    pub color: String,
-    pub opacity: f64,
+impl<'a> AssetCommand<'_, 'a> {
+    pub fn slot(&self, line: &PlacedLine) -> &'a TextSlotDef {
+        &self.list.text_slots[line.slot]
+    }
 }
 
-pub struct LabelShadowPx {
+pub struct ShadowPx<'a> {
     pub offset: [f64; 2],
     pub blur: f64,
-    pub color: String,
+    pub color: &'a str,
     pub opacity: f64,
 }
 
-pub struct TextCommand<'a> {
+pub struct TextCommand<'c, 'a> {
     pub widget: &'a str,
-    pub placed: PlacedRun<'a>,
-    pub fill: Paint,
-    pub outline: Option<LabelOutlinePx>,
-    pub shadow: Option<LabelShadowPx>,
+    pub font: &'a dyn UiFont,
+    pub line: &'c PlacedLine,
+    /// The solid fill colour of the label (`#rrggbb`, opacity 1).
+    pub fill_color: &'a str,
+    /// Outline width in px and colour.
+    pub outline: Option<(f64, &'a str)>,
+    pub shadow: Option<ShadowPx<'a>>,
     pub opacity: f64,
     pub transform: Affine2,
     pub clip: Option<Rect>,
 }
 
-pub enum DrawCommand<'a> {
-    Asset(AssetCommand<'a>),
-    Text(TextCommand<'a>),
-}
-
-pub struct DrawList<'a> {
-    pub viewport: Viewport,
-    /// Paint order: document order, parents before children.
-    pub commands: Vec<DrawCommand<'a>>,
+pub enum DrawCommand<'c, 'a> {
+    Asset(AssetCommand<'c, 'a>),
+    Text(TextCommand<'c, 'a>),
 }
 
 /// The font lookup of the draw list (uaa `FontRegistry.get`).
@@ -72,15 +142,73 @@ pub trait FontLookup {
     fn get(&self, family: &str, weight: u32) -> Option<&dyn UiFont>;
 }
 
+/// The per-screen widget tables, built once when a screen is entered.
+#[derive(Debug, Default, Clone)]
+pub struct ScreenTables {
+    pub index_of: HashMap<String, usize>,
+    pub parent: Vec<Option<usize>>,
+    pub paths: Vec<Vec<usize>>,
+}
+
+impl ScreenTables {
+    pub fn new(screen: &Screen) -> Self {
+        fn visit(
+            ws: &[Widget],
+            parent: Option<usize>,
+            path: &mut Vec<usize>,
+            t: &mut ScreenTables,
+        ) {
+            for (i, w) in ws.iter().enumerate() {
+                path.push(i);
+                let idx = t.paths.len();
+                t.index_of.insert(w.id.clone(), idx);
+                t.parent.push(parent);
+                t.paths.push(path.clone());
+                visit(&w.children, Some(idx), path, t);
+                path.pop();
+            }
+        }
+        let mut t = ScreenTables::default();
+        visit(&screen.widgets, None, &mut Vec::new(), &mut t);
+        t
+    }
+
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    pub fn widget<'a>(&self, screen: &'a Screen, idx: usize) -> &'a Widget {
+        let p = &self.paths[idx];
+        let mut w = &screen.widgets[p[0]];
+        for &i in &p[1..] {
+            w = &w.children[i];
+        }
+        w
+    }
+}
+
+/// Retained buffers of the walk.
+#[derive(Default)]
+pub struct DrawScratch {
+    lines: Vec<PlacedLine>,
+    world: Vec<(Affine2, f64)>,
+}
+
 pub struct DrawListInput<'a> {
     pub doc: &'a UiDoc,
     pub screen: &'a Screen,
+    pub tables: &'a ScreenTables,
     pub layout: &'a LayoutResult,
     pub assets: &'a HashMap<String, UiAsset>,
     pub fonts: &'a dyn FontLookup,
     pub states: &'a HashMap<String, UiStateName>,
     pub props: &'a HashMap<String, WidgetProps>,
-    pub anims: &'a HashMap<String, AnimSample>,
+    /// A sample per widget with an active animation (None otherwise).
+    pub anims: &'a HashMap<String, Option<AnimSample>>,
     pub viewport: Viewport,
 }
 
@@ -122,28 +250,19 @@ pub fn sample_affine(s: &AnimSample, rect: &Rect, pivot: [f64; 2]) -> Affine2 {
     ]
 }
 
-fn tl_rect(r: &Rect) -> text_layout::Rect {
-    text_layout::Rect {
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h,
+fn doc_align(a: DocAlign) -> Align3 {
+    match a {
+        DocAlign::Left => Align3::Left,
+        DocAlign::Center => Align3::Center,
+        DocAlign::Right => Align3::Right,
     }
 }
 
-fn doc_align(a: DocAlign) -> Align {
+fn slot_align(a: crate::asset_types::Align) -> Align3 {
     match a {
-        DocAlign::Left => Align::Left,
-        DocAlign::Center => Align::Center,
-        DocAlign::Right => Align::Right,
-    }
-}
-
-fn slot_align(a: crate::asset_types::Align) -> Align {
-    match a {
-        crate::asset_types::Align::Left => Align::Left,
-        crate::asset_types::Align::Center => Align::Center,
-        crate::asset_types::Align::Right => Align::Right,
+        crate::asset_types::Align::Left => Align3::Left,
+        crate::asset_types::Align::Center => Align3::Center,
+        crate::asset_types::Align::Right => Align3::Right,
     }
 }
 
@@ -163,25 +282,35 @@ fn require_font<'a>(
 }
 
 /// Slot text: props.text (a string for the first slot, a record by slot id), else the doc text.
-fn slot_text(
+fn slot_text<'t>(
     slot: &TextSlotDef,
     first: bool,
-    props: &WidgetProps,
-    doc_text: &[(String, String)],
-) -> String {
+    props: &'t WidgetProps,
+    doc_text: &'t [(String, String)],
+) -> &'t str {
     if let Some(t) = &props.text
         && first
     {
-        return t.clone();
+        return t;
     }
     if let Some((_, t)) = props.slot_text.iter().find(|(k, _)| *k == slot.id) {
-        return t.clone();
+        return t;
     }
     doc_text
         .iter()
         .find(|(k, _)| *k == slot.id)
-        .map_or_else(String::new, |(_, t)| t.clone())
+        .map_or("", |(_, t)| t.as_str())
 }
+
+static NO_PROPS: WidgetProps = WidgetProps {
+    text: None,
+    slot_text: Vec::new(),
+    value: None,
+    disabled: None,
+    visible: None,
+    opacity: None,
+    fill: None,
+};
 
 struct Ctx<'a> {
     widget: &'a Widget,
@@ -191,13 +320,15 @@ struct Ctx<'a> {
     transform: Affine2,
 }
 
-fn asset_command<'a>(
+#[allow(clippy::too_many_arguments)]
+fn asset_command<'c, 'a>(
     input: &DrawListInput<'a>,
     ctx: &Ctx<'a>,
+    lines: &'c mut Vec<PlacedLine>,
     asset_id: &str,
-    doc_text: &[(String, String)],
+    doc_text: &'a [(String, String)],
     clip: Option<Rect>,
-) -> Result<AssetCommand<'a>, UaaError> {
+) -> Result<AssetCommand<'c, 'a>, UaaError> {
     let widget = ctx.widget;
     let asset = input.assets.get(asset_id).ok_or_else(|| {
         UaaError::new(
@@ -214,14 +345,14 @@ fn asset_command<'a>(
         .get(&widget.id)
         .copied()
         .unwrap_or(UiStateName::Normal);
-    let list: &RenderList = &asset.states[state.index()];
+    let list: &'a RenderList = &asset.states[state.index()];
     let mapping = asset_mapping(
         asset.frame,
         asset.nine_slice,
         ctx.rect,
         input.layout.dp_to_px,
     );
-    let mut slots = Vec::new();
+    let mut n = 0usize;
     for (i, slot) in list.text_slots.iter().enumerate() {
         let text = slot_text(slot, i == 0, ctx.props, doc_text);
         if text.is_empty() {
@@ -232,73 +363,66 @@ fn asset_command<'a>(
             (slot.bx.min[0] + slot.bx.max[0]) / 2.0,
             (slot.bx.min[1] + slot.bx.max[1]) / 2.0,
         ];
-        let run = layout_line(font, &text, slot.size * mapping.scale_at(centre), 0.0)?;
-        let placed = place_in_box(
-            run,
-            tl_rect(&slot_box_px(&mapping, &slot.bx)),
+        if lines.len() <= n {
+            lines.push(PlacedLine::default());
+        }
+        let line = &mut lines[n];
+        layout_place(
+            font,
+            text,
+            slot.size * mapping.scale_at(centre),
+            &slot_box_px_rect(&mapping, slot),
             slot_align(slot.align),
-        );
-        slots.push(DrawSlot { slot, text, placed });
+            line,
+        )?;
+        line.slot = i;
+        n += 1;
     }
     Ok(AssetCommand {
         widget: &widget.id,
         asset,
         state,
         list,
-        rect: ctx.rect,
         mapping,
         opacity: ctx.opacity,
         transform: ctx.transform,
         clip,
-        slots,
+        lines: &lines[..n],
     })
 }
 
-static NO_PROPS: WidgetProps = WidgetProps {
-    text: None,
-    slot_text: Vec::new(),
-    value: None,
-    disabled: None,
-    visible: None,
-    opacity: None,
-    fill: None,
-};
+fn slot_box_px_rect(m: &AssetMapping, slot: &TextSlotDef) -> Rect {
+    let r = slot_box_px(m, &slot.bx);
+    Rect {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+    }
+}
 
-/// The draw list of a laid-out screen, in document order (parents before children).
-pub fn build_draw_list<'a>(input: &DrawListInput<'a>) -> Result<DrawList<'a>, UaaError> {
+/// Walks the draw list of a laid-out screen in document order (parents before children); `visit` gets each command.
+pub fn for_each_command<'a>(
+    input: &DrawListInput<'a>,
+    scratch: &mut DrawScratch,
+    visit: &mut dyn FnMut(&DrawCommand<'_, 'a>) -> Result<(), LowerError>,
+) -> Result<(), LowerError> {
     let layout = input.layout;
     let dp_to_px = layout.dp_to_px;
-    let mut widgets: HashMap<&str, &Widget> = HashMap::new();
-    let mut parents: HashMap<&str, Option<&str>> = HashMap::new();
-    fn visit<'w>(
-        w: &'w Widget,
-        parent: Option<&'w str>,
-        widgets: &mut HashMap<&'w str, &'w Widget>,
-        parents: &mut HashMap<&'w str, Option<&'w str>>,
-    ) {
-        widgets.insert(&w.id, w);
-        parents.insert(&w.id, parent);
-        for c in &w.children {
-            visit(c, Some(&w.id), widgets, parents);
-        }
-    }
-    for w in &input.screen.widgets {
-        visit(w, None, &mut widgets, &mut parents);
-    }
-    let mut world: HashMap<&str, (Affine2, f64)> = HashMap::new();
-    let mut commands = Vec::new();
+    let tables = input.tables;
+    scratch.world.clear();
+    scratch.world.resize(tables.len(), (IDENTITY, 1.0));
+    let DrawScratch { lines, world } = scratch;
 
     for id in &layout.order {
-        let (Some(widget), Some(rect)) = (widgets.get(id.as_str()).copied(), layout.rects.get(id))
+        let (Some(&idx), Some(rect)) = (tables.index_of.get(id.as_str()), layout.rects.get(id))
         else {
             continue;
         };
+        let widget = tables.widget(input.screen, idx);
         let rect = *rect;
-        let parent = parents.get(id.as_str()).copied().flatten();
-        let base = parent
-            .and_then(|p| world.get(p).copied())
-            .unwrap_or((IDENTITY, 1.0));
-        let sample = input.anims.get(id);
+        let base = tables.parent[idx].map_or((IDENTITY, 1.0), |p| world[p]);
+        let sample = input.anims.get(id).copied().flatten();
         let props = input.props.get(id).unwrap_or(&NO_PROPS);
         let prop_opacity = props.opacity.unwrap_or(1.0);
         let own = match sample {
@@ -312,12 +436,12 @@ pub fn build_draw_list<'a>(input: &DrawListInput<'a>) -> Result<DrawList<'a>, Ua
             Some(s) => (
                 compose_affine(
                     base.0,
-                    sample_affine(s, &rect, pivot_of(widget, layout.orientation)),
+                    sample_affine(&s, &rect, pivot_of(widget, layout.orientation)),
                 ),
                 base.1 * s.opacity * prop_opacity,
             ),
         };
-        world.insert(&widget.id, own);
+        world[idx] = own;
         let ctx = Ctx {
             widget,
             rect,
@@ -328,35 +452,20 @@ pub fn build_draw_list<'a>(input: &DrawListInput<'a>) -> Result<DrawList<'a>, Ua
         match widget.kind {
             WidgetType::Button | WidgetType::Badge => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                commands.push(DrawCommand::Asset(asset_command(
-                    input,
-                    &ctx,
-                    asset,
-                    &widget.slot_text,
-                    None,
-                )?));
+                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, None)?;
+                visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Panel | WidgetType::Icon => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                commands.push(DrawCommand::Asset(asset_command(
-                    input,
-                    &ctx,
-                    asset,
-                    &[],
-                    None,
-                )?));
+                let c = asset_command(input, &ctx, lines, asset, &[], None)?;
+                visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Progress => {
                 let raw = ctx.props.value.or(widget.value).unwrap_or(0.0);
                 let value = raw.max(0.0).min(1.0);
                 if let Some(track) = &widget.track {
-                    commands.push(DrawCommand::Asset(asset_command(
-                        input,
-                        &ctx,
-                        track,
-                        &[],
-                        None,
-                    )?));
+                    let c = asset_command(input, &ctx, lines, track, &[], None)?;
+                    visit(&DrawCommand::Asset(c))?;
                 }
                 let clip = Rect {
                     x: rect.x,
@@ -370,13 +479,8 @@ pub fn build_draw_list<'a>(input: &DrawListInput<'a>) -> Result<DrawList<'a>, Ua
                     .as_deref()
                     .or(widget.fill.as_deref())
                     .unwrap_or("");
-                commands.push(DrawCommand::Asset(asset_command(
-                    input,
-                    &ctx,
-                    fill,
-                    &[],
-                    Some(clip),
-                )?));
+                let c = asset_command(input, &ctx, lines, fill, &[], Some(clip))?;
+                visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Label => {
                 let text = ctx
@@ -390,38 +494,40 @@ pub fn build_draw_list<'a>(input: &DrawListInput<'a>) -> Result<DrawList<'a>, Ua
                 }
                 let spec = widget.font.as_ref().expect("label font");
                 let font = require_font(input.fonts, &spec.family, spec.weight as u32, id)?;
-                let run = layout_line(font, text, widget.size.unwrap_or(0.0) * dp_to_px, 0.0)?;
+                if lines.is_empty() {
+                    lines.push(PlacedLine::default());
+                }
                 let align = doc_align(widget.align.unwrap_or(DocAlign::Left));
-                let (outline, shadow): (&Option<LabelOutline>, &Option<LabelShadow>) =
-                    (&widget.outline, &widget.shadow);
-                commands.push(DrawCommand::Text(TextCommand {
+                layout_place(
+                    font,
+                    text,
+                    widget.size.unwrap_or(0.0) * dp_to_px,
+                    &rect,
+                    align,
+                    &mut lines[0],
+                )?;
+                visit(&DrawCommand::Text(TextCommand {
                     widget: &widget.id,
-                    placed: place_in_box(run, tl_rect(&rect), align),
-                    fill: Paint::Solid {
-                        color: widget.color.clone().unwrap_or_default(),
-                        opacity: 1.0,
-                    },
-                    outline: outline.as_ref().map(|o| LabelOutlinePx {
-                        width_px: o.width * dp_to_px,
-                        color: o.color.clone(),
-                        opacity: 1.0,
-                    }),
-                    shadow: shadow.as_ref().map(|s| LabelShadowPx {
+                    font,
+                    line: &lines[0],
+                    fill_color: widget.color.as_deref().unwrap_or(""),
+                    outline: widget
+                        .outline
+                        .as_ref()
+                        .map(|o| (o.width * dp_to_px, o.color.as_str())),
+                    shadow: widget.shadow.as_ref().map(|s| ShadowPx {
                         offset: [s.offset[0] * dp_to_px, s.offset[1] * dp_to_px],
                         blur: s.blur * dp_to_px,
-                        color: s.color.clone(),
+                        color: s.color.as_str(),
                         opacity: s.opacity,
                     }),
                     opacity: ctx.opacity,
                     transform: ctx.transform,
                     clip: None,
-                }));
+                }))?;
             }
             WidgetType::Group | WidgetType::List => {}
         }
     }
-    Ok(DrawList {
-        viewport: input.viewport,
-        commands,
-    })
+    Ok(())
 }

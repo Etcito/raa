@@ -4,14 +4,17 @@
 use crate::asset_types::{Effect, Paint, RenderItem, TextSlotDef, UiAsset};
 use crate::atlas::GlyphAtlas;
 use crate::common::{Affine2, UaaError};
-use crate::draw_list::{AssetCommand, DrawCommand, DrawList, TextCommand, compose_affine};
-use crate::layout::Rect;
+use crate::draw_list::{
+    AssetCommand, DrawCommand, DrawListInput, DrawScratch, FontLookup, PlacedLine, TextCommand,
+    compose_affine, for_each_command,
+};
+use crate::fonts::UiFont;
+use crate::layout::{Rect, Viewport};
 use crate::msdf::MsdfOptions;
 use crate::shape_grid::effect_reach;
-use crate::text_layout::PlacedRun;
 use crate::upload::{PreparedAsset, asset_block, prepare_asset_with, srgb_to_linear, write_paint};
 use raa_ui_stream::layout as L;
-use raa_ui_stream::{FRAME_PAINT_BIT, FrameWriter, NO_PAINT, StreamError};
+use raa_ui_stream::{FrameWriter, NO_PAINT, StreamError};
 use std::collections::HashMap;
 
 /// The MSDF atlas of the stream, the single documented setting `UiOptions::atlas_range_px` (default 16). The range is twice
@@ -107,7 +110,7 @@ fn axis_from_mapping(px: impl Fn(f64) -> f64, size: f64, lead: f64, trail: f64) 
 }
 
 /// Words 16..35 of an Instance: the x and y axis parameters of the inverse mapping, the art origin and the flips.
-pub fn axis_params(cmd: &AssetCommand) -> [f64; 20] {
+pub fn axis_params(cmd: &AssetCommand<'_, '_>) -> [f64; 20] {
     let m = &cmd.mapping;
     let [fx0, fy0] = cmd.asset.frame.min;
     let [fx1, fy1] = cmd.asset.frame.max;
@@ -145,7 +148,7 @@ pub fn axis_params(cmd: &AssetCommand) -> [f64; 20] {
 
 /// The quad of an item in device px `[min x, min y, max x, max y]`: its bounds grown by its reach, the 4 corners through the
 /// mapping then the command transform, boxed and widened to whole px plus one for the antialiased edge.
-pub fn item_quad(item: &RenderItem, cmd: &AssetCommand, pr: f64) -> [f64; 4] {
+pub fn item_quad(item: &RenderItem, cmd: &AssetCommand<'_, '_>, pr: f64) -> [f64; 4] {
     let r = reach_of(item);
     let [x0, y0] = item.bounds.min;
     let [x1, y1] = item.bounds.max;
@@ -221,6 +224,7 @@ struct Resident {
     block: Vec<u32>,
 }
 
+#[derive(Default)]
 struct TextStyle {
     fill: [f64; 4],
     paint: u32,
@@ -240,12 +244,13 @@ struct GlyphQuad {
     range: f64,
 }
 
+#[derive(Default)]
 struct Run {
     quads: Vec<GlyphQuad>,
     style: TextStyle,
 }
 
-/// The lowering state: resident assets, the glyph atlas and reused scratch.
+/// The lowering state: resident assets, the glyph atlas and retained scratch (a frame allocates nothing once it has grown).
 pub struct Lowerer {
     atlas: GlyphAtlas,
     atlas_range: f64,
@@ -257,6 +262,13 @@ pub struct Lowerer {
     scratch_rect: Vec<u8>,
     pages: Vec<usize>,
     glyph_id: String,
+    runs: Vec<Run>,
+    n_runs: usize,
+    /// New glyphs generated per frame at most (None = unlimited); a missing glyph over the budget is skipped and drawn by a
+    /// later frame, so no frame pays for a whole string of MSDF generations.
+    glyph_budget: Option<usize>,
+    glyph_left: usize,
+    deferred: bool,
 }
 
 fn hash_words(hash: &str) -> u64 {
@@ -266,6 +278,95 @@ fn hash_words(hash: &str) -> u64 {
             .unwrap_or(0) as u64
     };
     (hex(0, 8) << 32) | hex(8, 16)
+}
+
+fn put(rec: &mut [u32], at: usize, v: &[f64]) {
+    for (i, x) in v.iter().enumerate() {
+        rec[at + i] = (*x as f32).to_bits();
+    }
+}
+
+fn fill_of(
+    scratch: &mut [f32],
+    paint: &Paint,
+    w: &mut FrameWriter,
+) -> Result<([f64; 4], u32), LowerError> {
+    match paint {
+        Paint::Solid { color, opacity } => Ok((linear_color(color, *opacity), NO_PAINT)),
+        _ => {
+            scratch.fill(0.0);
+            write_paint(scratch, 0, paint);
+            let (idx, rec) = w.paint()?;
+            for (d, s) in rec.iter_mut().zip(scratch.iter()) {
+                *d = s.to_bits();
+            }
+            Ok(([0.0; 4], idx))
+        }
+    }
+}
+
+/// The glyph quads of a line into `out` (cleared first). Returns false when the budget deferred a glyph.
+#[allow(clippy::too_many_arguments)]
+fn glyph_quads(
+    atlas: &mut GlyphAtlas,
+    atlas_range: f64,
+    glyph_id: &mut String,
+    budget: &mut Option<usize>,
+    font: &dyn UiFont,
+    line: &PlacedLine,
+    t: &Affine2,
+    pr: f64,
+    out: &mut Vec<GlyphQuad>,
+) -> Result<bool, LowerError> {
+    out.clear();
+    let g = (line.size_px / font.units_per_em()) * line.scale;
+    let ts = (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
+    glyph_id.clear();
+    glyph_id.push_str(font.id());
+    glyph_id.push_str("#glyph");
+    let mut complete = true;
+    for lg in &line.glyphs {
+        let Some(gl) = font.glyph(lg.cp) else {
+            continue;
+        };
+        if gl.contours.is_empty() {
+            continue;
+        }
+        if !atlas.has(glyph_id, gl.index)
+            && let Some(left) = budget
+        {
+            if *left == 0 {
+                complete = false;
+                continue;
+            }
+            *left -= 1;
+        }
+        let a = atlas.ensure(glyph_id, font.units_per_em(), gl)?;
+        let b = &a.glyph;
+        if b.width == 0 || b.height == 0 {
+            continue;
+        }
+        let f = g / b.px_per_unit;
+        let x0 = line.origin_x + lg.x * line.scale - b.origin_x * f;
+        let y0 = line.baseline_y - b.origin_y * f;
+        let p0 = apply(t, [x0, y0]);
+        let p1 = apply(t, [x0 + b.width as f64 * f, y0 + b.height as f64 * f]);
+        let mut q = [p0[0], p0[1], p1[0], p1[1]];
+        let mut uv = [a.u0, a.v0, a.u1, a.v1];
+        for k in 0..2 {
+            if q[k] > q[k + 2] {
+                q.swap(k, k + 2);
+                uv.swap(k, k + 2);
+            }
+        }
+        out.push(GlyphQuad {
+            page: a.page,
+            q,
+            uv,
+            range: atlas_range * f * ts * pr,
+        });
+    }
+    Ok(complete)
 }
 
 impl Lowerer {
@@ -287,7 +388,22 @@ impl Lowerer {
             scratch_rect: Vec::new(),
             pages: Vec::new(),
             glyph_id: String::new(),
+            runs: Vec::new(),
+            n_runs: 0,
+            glyph_budget: None,
+            glyph_left: 0,
+            deferred: false,
         }
+    }
+
+    /// Limits the glyphs generated per frame (None = unlimited, the parity behaviour).
+    pub fn set_glyph_budget(&mut self, per_frame: Option<usize>) {
+        self.glyph_budget = per_frame;
+    }
+
+    /// Whether the last frame skipped glyphs over the budget (it must be lowered again).
+    pub fn take_deferred(&mut self) -> bool {
+        std::mem::take(&mut self.deferred)
     }
 
     pub fn atlas(&self) -> &GlyphAtlas {
@@ -299,7 +415,7 @@ impl Lowerer {
     }
 
     /// Makes the asset resident (uploads its block through the sink the first time) and returns its handle.
-    fn ensure_asset(&mut self, asset: &UiAsset, sink: &mut dyn LowerSink) -> u32 {
+    pub fn ensure_asset(&mut self, asset: &UiAsset, sink: &mut dyn LowerSink) -> u32 {
         if let Some(r) = self.resident.get(&asset.hash) {
             return r.handle;
         }
@@ -319,193 +435,43 @@ impl Lowerer {
         handle
     }
 
-    fn fill_of(
-        &mut self,
-        paint: &Paint,
-        w: &mut FrameWriter,
-    ) -> Result<([f64; 4], u32), LowerError> {
-        match paint {
-            Paint::Solid { color, opacity } => Ok((linear_color(color, *opacity), NO_PAINT)),
-            _ => {
-                self.scratch_paint.fill(0.0);
-                write_paint(&mut self.scratch_paint, 0, paint);
-                let (idx, rec) = w.paint()?;
-                for (d, s) in rec.iter_mut().zip(&self.scratch_paint) {
-                    *d = s.to_bits();
-                }
-                Ok(([0.0; 4], idx))
-            }
-        }
-    }
-
-    fn slot_style(
-        &mut self,
-        cmd: &AssetCommand,
-        slot: &TextSlotDef,
-        inv: &Affine2,
-        w: &mut FrameWriter,
-    ) -> Result<TextStyle, LowerError> {
-        let t = cmd.transform;
-        let m = &cmd.mapping;
-        let [bx0, by0] = slot.bx.min;
-        let [bx1, by1] = slot.bx.max;
-        let ms = m.scale_at([(bx0 + bx1) / 2.0, (by0 + by1) / 2.0]);
-        let s = ms * (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
-        let mut shadows = Vec::new();
-        for e in &slot.effects {
-            match e {
-                Effect::DropShadow {
-                    offset,
-                    blur,
-                    spread,
-                    color,
-                    opacity,
-                } => {
-                    let (dx, dy) = (offset[0] * ms, -offset[1] * ms);
-                    let off = [t[0] * dx + t[2] * dy, t[1] * dx + t[3] * dy];
-                    shadows.push((
-                        linear_color(color, *opacity),
-                        [off[0], off[1], blur * s, spread * s],
-                    ));
-                }
-                Effect::Glow {
-                    radius,
-                    color,
-                    opacity,
-                } => {
-                    shadows.push((
-                        linear_color(color, *opacity),
-                        [0.0, 0.0, radius * s, (radius * s) / 2.0],
-                    ));
-                }
-                _ => {}
-            }
-        }
-        let q0 = m.to_px([bx0, by0]);
-        let q1 = m.to_px([bx1, by1]);
-        let sx = if bx1 > bx0 {
-            (q1[0] - q0[0]) / (bx1 - bx0)
-        } else {
-            ms
-        };
-        let sy = if by1 > by0 {
-            (q1[1] - q0[1]) / (by1 - by0)
-        } else {
-            -ms
-        };
-        let to_art: Affine2 = [
-            1.0 / sx,
-            0.0,
-            0.0,
-            1.0 / sy,
-            bx0 - q0[0] / sx,
-            by0 - q0[1] / sy,
-        ];
-        let (fill, paint) = self.fill_of(&slot.fill, w)?;
-        Ok(TextStyle {
-            fill,
-            paint,
-            xf: compose_affine(to_art, *inv),
-            outline: slot
-                .outline
-                .as_ref()
-                .map(|o| (linear_color(&o.color, o.opacity), o.width * s)),
-            shadows,
-            opacity: cmd.opacity,
-        })
-    }
-
-    fn label_style(
-        &mut self,
-        cmd: &TextCommand,
-        inv: &Affine2,
-        w: &mut FrameWriter,
-    ) -> Result<TextStyle, LowerError> {
-        let t = cmd.transform;
-        let ts = (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
-        let mut shadows = Vec::new();
-        if let Some(sh) = &cmd.shadow {
-            let off = [
-                t[0] * sh.offset[0] + t[2] * sh.offset[1],
-                t[1] * sh.offset[0] + t[3] * sh.offset[1],
-            ];
-            shadows.push((
-                linear_color(&sh.color, sh.opacity),
-                [off[0], off[1], sh.blur * ts, 0.0],
-            ));
-        }
-        let (fill, paint) = self.fill_of(&cmd.fill, w)?;
-        Ok(TextStyle {
-            fill,
-            paint,
-            xf: *inv,
-            outline: cmd
-                .outline
-                .as_ref()
-                .map(|o| (linear_color(&o.color, o.opacity), o.width_px * ts)),
-            shadows,
-            opacity: cmd.opacity,
-        })
-    }
-
-    fn glyph_quads(
-        &mut self,
-        placed: &PlacedRun,
-        t: &Affine2,
-        pr: f64,
-    ) -> Result<Vec<GlyphQuad>, LowerError> {
-        let run = &placed.run;
-        let g = (run.size_px / run.font.units_per_em()) * placed.scale;
-        let ts = (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
+    /// Generates the glyphs of `text` for `font` (warm-up) and uploads the new atlas rects. Characters the font lacks are skipped.
+    pub fn warm_glyphs(&mut self, font: &dyn UiFont, text: &str) -> Result<(), LowerError> {
         self.glyph_id.clear();
-        self.glyph_id.push_str(run.font.id());
+        self.glyph_id.push_str(font.id());
         self.glyph_id.push_str("#glyph");
-        let mut out = Vec::with_capacity(run.glyphs.len());
-        for rg in &run.glyphs {
-            let gl = rg.glyph;
-            if gl.contours.is_empty() {
-                continue;
+        for ch in text.chars() {
+            if let Some(gl) = font.glyph(ch as u32)
+                && !gl.contours.is_empty()
+            {
+                self.atlas.ensure(&self.glyph_id, font.units_per_em(), gl)?;
             }
-            let a = self
-                .atlas
-                .ensure(&self.glyph_id, run.font.units_per_em(), gl)?;
-            let b = &a.glyph;
-            if b.width == 0 || b.height == 0 {
-                continue;
-            }
-            let f = g / b.px_per_unit;
-            let x0 = placed.origin_x + rg.x * placed.scale - b.origin_x * f;
-            let y0 = placed.baseline_y - b.origin_y * f;
-            let p0 = apply(t, [x0, y0]);
-            let p1 = apply(t, [x0 + b.width as f64 * f, y0 + b.height as f64 * f]);
-            let mut q = [p0[0], p0[1], p1[0], p1[1]];
-            let mut uv = [a.u0, a.v0, a.u1, a.v1];
-            for k in 0..2 {
-                if q[k] > q[k + 2] {
-                    q.swap(k, k + 2);
-                    uv.swap(k, k + 2);
-                }
-            }
-            out.push(GlyphQuad {
-                page: a.page,
-                q,
-                uv,
-                range: self.atlas_range * f * ts * pr,
-            });
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// The next retained run slot, cleared.
+    fn next_run(runs: &mut Vec<Run>, n: &mut usize) -> usize {
+        if runs.len() <= *n {
+            runs.push(Run::default());
+        }
+        let i = *n;
+        *n += 1;
+        runs[i].style.shadows.clear();
+        runs[i].style.outline = None;
+        i
     }
 
     fn write_glyph(
-        &mut self,
         w: &mut FrameWriter,
+        glyph_count: &mut usize,
         q: &GlyphQuad,
         style: &TextStyle,
         sh: Option<&([f64; 4], [f64; 4])>,
         pass: u32,
     ) -> Result<(), LowerError> {
         let (_, r) = w.glyph()?;
-        self.glyph_count += 1;
+        *glyph_count += 1;
         put(r, L::G_QUAD, &q.q);
         put(r, L::G_UV, &q.uv);
         put(r, L::G_FILL, &style.fill);
@@ -525,26 +491,27 @@ impl Lowerer {
         Ok(())
     }
 
-    fn emit_text(
-        &mut self,
-        runs: &[Run],
-        scissor: [u32; 4],
-        w: &mut FrameWriter,
-    ) -> Result<(), LowerError> {
-        self.pages.clear();
+    fn emit_text(&mut self, scissor: [u32; 4], w: &mut FrameWriter) -> Result<(), LowerError> {
+        let Lowerer {
+            runs,
+            n_runs,
+            pages,
+            glyph_count,
+            ..
+        } = self;
+        let runs = &runs[..*n_runs];
+        pages.clear();
         for r in runs {
             for q in &r.quads {
-                if !self.pages.contains(&q.page) {
-                    self.pages.push(q.page);
+                if !pages.contains(&q.page) {
+                    pages.push(q.page);
                 }
             }
         }
-        self.pages.sort_unstable();
-        let pages = std::mem::take(&mut self.pages);
-        let mut result = Ok(());
-        'out: for pass in 0..3u32 {
-            for &page in &pages {
-                let first = self.glyph_count;
+        pages.sort_unstable();
+        for pass in 0..3u32 {
+            for &page in pages.iter() {
+                let first = *glyph_count;
                 for r in runs {
                     if pass == 1 && r.style.outline.is_none() {
                         continue;
@@ -557,34 +524,27 @@ impl Lowerer {
                             None
                         };
                         for q in r.quads.iter().filter(|q| q.page == page) {
-                            if let Err(e) = self.write_glyph(w, q, &r.style, sh, pass) {
-                                result = Err(e);
-                                break 'out;
-                            }
+                            Self::write_glyph(w, glyph_count, q, &r.style, sh, pass)?;
                         }
                     }
                 }
-                if self.glyph_count > first
-                    && let Err(e) = w.batch(
+                if *glyph_count > first {
+                    w.batch(
                         L::BATCH_TEXT,
                         page as u32,
                         first as u32,
-                        (self.glyph_count - first) as u32,
+                        (*glyph_count - first) as u32,
                         scissor,
-                    )
-                {
-                    result = Err(e.into());
-                    break 'out;
+                    )?;
                 }
             }
         }
-        self.pages = pages;
-        result
+        Ok(())
     }
 
     fn push_items(
         &mut self,
-        cmd: &AssetCommand,
+        cmd: &AssetCommand<'_, '_>,
         handle: u32,
         pr: f64,
         w_px: f64,
@@ -627,22 +587,8 @@ impl Lowerer {
         Ok(())
     }
 
-    /// Re-sends every resident asset block and every atlas page to a fresh sink (a new brick after a GPU device loss or a
-    /// canvas recreation); the CPU mirrors here are the source, nothing is regenerated. The next frame must be lowered again.
-    pub fn replay(&mut self, sink: &mut dyn LowerSink) {
-        let mut blocks: Vec<&Resident> = self.resident.values().collect();
-        blocks.sort_by_key(|r| r.handle);
-        for r in blocks {
-            sink.set_asset(&r.block);
-        }
-        for i in 0..self.atlas.page_count() {
-            self.atlas.take_dirty_page(i);
-            let px = self.atlas.page_pixels(i);
-            sink.atlas_rect([i as u32, 0, 0, ATLAS_SIZE as u32, ATLAS_SIZE as u32], px);
-        }
-    }
-
-    fn upload_pages(&mut self, sink: &mut dyn LowerSink) {
+    /// Uploads the dirty atlas rects through the sink.
+    pub fn upload_pages(&mut self, sink: &mut dyn LowerSink) {
         for i in 0..self.atlas.page_count() {
             for r in self.atlas.take_dirty_page(i) {
                 let px = self.atlas.page_pixels(i);
@@ -660,11 +606,212 @@ impl Lowerer {
         }
     }
 
-    /// Lowers the draw list into the writer (already begun with the viewport) and uploads the new assets and atlas rects.
+    /// Re-sends every resident asset block and every atlas page to a fresh sink (a new brick after a GPU device loss or a
+    /// canvas recreation); the CPU mirrors here are the source, nothing is regenerated. The next frame must be lowered again.
+    pub fn replay(&mut self, sink: &mut dyn LowerSink) {
+        let mut blocks: Vec<&Resident> = self.resident.values().collect();
+        blocks.sort_by_key(|r| r.handle);
+        for r in blocks {
+            sink.set_asset(&r.block);
+        }
+        for i in 0..self.atlas.page_count() {
+            self.atlas.take_dirty_page(i);
+            let px = self.atlas.page_pixels(i);
+            sink.atlas_rect([i as u32, 0, 0, ATLAS_SIZE as u32, ATLAS_SIZE as u32], px);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn command(
+        &mut self,
+        cmd: &DrawCommand<'_, '_>,
+        pr: f64,
+        w_px: f64,
+        h_px: f64,
+        w: &mut FrameWriter,
+        sink: &mut dyn LowerSink,
+        fonts: &dyn FontLookup,
+    ) -> Result<(), LowerError> {
+        let (clip, transform) = match cmd {
+            DrawCommand::Asset(c) => (c.clip.as_ref(), c.transform),
+            DrawCommand::Text(c) => (c.clip.as_ref(), c.transform),
+        };
+        if let DrawCommand::Asset(c) = cmd {
+            let handle = self.ensure_asset(c.asset, sink);
+            self.push_items(c, handle, pr, w_px, h_px, w)?;
+        }
+        let (Some(scissor), Some(inv)) = (scissor_of(clip, pr, w_px, h_px), invert(&transform))
+        else {
+            return Ok(());
+        };
+        self.n_runs = 0;
+        let has_budget = self.glyph_budget.is_some();
+        let Lowerer {
+            atlas,
+            atlas_range,
+            glyph_id,
+            glyph_budget: _,
+            glyph_left,
+            deferred,
+            runs,
+            n_runs,
+            scratch_paint,
+            ..
+        } = self;
+        let mut budget = Some(*glyph_left).filter(|_| has_budget);
+        match cmd {
+            DrawCommand::Asset(c) => {
+                for line in c.lines {
+                    let slot = c.slot(line);
+                    let font = fonts
+                        .get(&slot.font.family, slot.font.weight)
+                        .expect("font checked by the walk");
+                    let ri = Self::next_run(runs, n_runs);
+                    let run = &mut runs[ri];
+                    let complete = glyph_quads(
+                        atlas,
+                        *atlas_range,
+                        glyph_id,
+                        &mut budget,
+                        font,
+                        line,
+                        &c.transform,
+                        pr,
+                        &mut run.quads,
+                    )?;
+                    *deferred |= !complete;
+                    Self::slot_style(scratch_paint, c, slot, &inv, w, &mut run.style)?;
+                }
+            }
+            DrawCommand::Text(c) => {
+                let ri = Self::next_run(runs, n_runs);
+                let run = &mut runs[ri];
+                let complete = glyph_quads(
+                    atlas,
+                    *atlas_range,
+                    glyph_id,
+                    &mut budget,
+                    c.font,
+                    c.line,
+                    &c.transform,
+                    pr,
+                    &mut run.quads,
+                )?;
+                *deferred |= !complete;
+                Self::label_style(c, &inv, &mut run.style);
+            }
+        }
+        if let Some(b) = budget {
+            *glyph_left = b;
+        }
+        self.emit_text(scissor, w)
+    }
+
+    fn slot_style(
+        scratch_paint: &mut [f32],
+        cmd: &AssetCommand<'_, '_>,
+        slot: &TextSlotDef,
+        inv: &Affine2,
+        w: &mut FrameWriter,
+        style: &mut TextStyle,
+    ) -> Result<(), LowerError> {
+        let t = cmd.transform;
+        let m = &cmd.mapping;
+        let [bx0, by0] = slot.bx.min;
+        let [bx1, by1] = slot.bx.max;
+        let ms = m.scale_at([(bx0 + bx1) / 2.0, (by0 + by1) / 2.0]);
+        let s = ms * (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
+        style.shadows.clear();
+        for e in &slot.effects {
+            match e {
+                Effect::DropShadow {
+                    offset,
+                    blur,
+                    spread,
+                    color,
+                    opacity,
+                } => {
+                    let (dx, dy) = (offset[0] * ms, -offset[1] * ms);
+                    let off = [t[0] * dx + t[2] * dy, t[1] * dx + t[3] * dy];
+                    style.shadows.push((
+                        linear_color(color, *opacity),
+                        [off[0], off[1], blur * s, spread * s],
+                    ));
+                }
+                Effect::Glow {
+                    radius,
+                    color,
+                    opacity,
+                } => {
+                    style.shadows.push((
+                        linear_color(color, *opacity),
+                        [0.0, 0.0, radius * s, (radius * s) / 2.0],
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let q0 = m.to_px([bx0, by0]);
+        let q1 = m.to_px([bx1, by1]);
+        let sx = if bx1 > bx0 {
+            (q1[0] - q0[0]) / (bx1 - bx0)
+        } else {
+            ms
+        };
+        let sy = if by1 > by0 {
+            (q1[1] - q0[1]) / (by1 - by0)
+        } else {
+            -ms
+        };
+        let to_art: Affine2 = [
+            1.0 / sx,
+            0.0,
+            0.0,
+            1.0 / sy,
+            bx0 - q0[0] / sx,
+            by0 - q0[1] / sy,
+        ];
+        let (fill, paint) = fill_of(scratch_paint, &slot.fill, w)?;
+        style.fill = fill;
+        style.paint = paint;
+        style.xf = compose_affine(to_art, *inv);
+        style.outline = slot
+            .outline
+            .as_ref()
+            .map(|o| (linear_color(&o.color, o.opacity), o.width * s));
+        style.opacity = cmd.opacity;
+        Ok(())
+    }
+
+    fn label_style(cmd: &TextCommand<'_, '_>, inv: &Affine2, style: &mut TextStyle) {
+        let t = cmd.transform;
+        let ts = (t[0] * t[3] - t[1] * t[2]).abs().sqrt();
+        style.shadows.clear();
+        if let Some(sh) = &cmd.shadow {
+            let off = [
+                t[0] * sh.offset[0] + t[2] * sh.offset[1],
+                t[1] * sh.offset[0] + t[3] * sh.offset[1],
+            ];
+            style.shadows.push((
+                linear_color(sh.color, sh.opacity),
+                [off[0], off[1], sh.blur * ts, 0.0],
+            ));
+        }
+        style.fill = linear_color(cmd.fill_color, 1.0);
+        style.paint = NO_PAINT;
+        style.xf = *inv;
+        style.outline = cmd
+            .outline
+            .map(|(width, color)| (linear_color(color, 1.0), width * ts));
+        style.opacity = cmd.opacity;
+    }
+
+    /// Lowers the screen into the writer (already begun with the viewport) and uploads the new assets and atlas rects.
     pub fn lower(
         &mut self,
-        list: &DrawList,
-        view: &crate::layout::Viewport,
+        input: &DrawListInput<'_>,
+        scratch: &mut DrawScratch,
+        view: &Viewport,
         w: &mut FrameWriter,
         sink: &mut dyn LowerSink,
     ) -> Result<(), LowerError> {
@@ -673,50 +820,12 @@ impl Lowerer {
         let h_px = (view.height * pr).round().max(1.0);
         self.inst_count = 0;
         self.glyph_count = 0;
-        for cmd in &list.commands {
-            let (clip, transform) = match cmd {
-                DrawCommand::Asset(c) => (c.clip.as_ref(), c.transform),
-                DrawCommand::Text(c) => (c.clip.as_ref(), c.transform),
-            };
-            if let DrawCommand::Asset(c) = cmd {
-                let handle = self.ensure_asset(c.asset, sink);
-                self.push_items(c, handle, pr, w_px, h_px, w)?;
-            }
-            let (Some(scissor), Some(inv)) = (scissor_of(clip, pr, w_px, h_px), invert(&transform))
-            else {
-                continue;
-            };
-            let mut runs = Vec::new();
-            match cmd {
-                DrawCommand::Asset(c) => {
-                    for s in &c.slots {
-                        let quads = self.glyph_quads(&s.placed, &c.transform, pr)?;
-                        runs.push(Run {
-                            quads,
-                            style: self.slot_style(c, s.slot, &inv, w)?,
-                        });
-                    }
-                }
-                DrawCommand::Text(c) => {
-                    let quads = self.glyph_quads(&c.placed, &c.transform, pr)?;
-                    runs.push(Run {
-                        quads,
-                        style: self.label_style(c, &inv, w)?,
-                    });
-                }
-            }
-            self.emit_text(&runs, scissor, w)?;
-        }
+        self.glyph_left = self.glyph_budget.unwrap_or(0);
+        let fonts = input.fonts;
+        for_each_command(input, scratch, &mut |cmd| {
+            self.command(cmd, pr, w_px, h_px, w, sink, fonts)
+        })?;
         self.upload_pages(sink);
         Ok(())
     }
 }
-
-fn put(rec: &mut [u32], at: usize, v: &[f64]) {
-    for (i, x) in v.iter().enumerate() {
-        rec[at + i] = (*x as f32).to_bits();
-    }
-}
-
-#[allow(dead_code)]
-const _: u32 = FRAME_PAINT_BIT;

@@ -30,12 +30,16 @@ fn b64(s: &str) -> Vec<u8> {
 }
 
 fn words(s: &str) -> Vec<u32> {
-    b64(s).chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b64(s)
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 #[test]
 fn ts_stream_output_is_accepted_and_rebases_inside_the_pools() {
-    let golden: serde_json::Value = serde_json::from_str(include_str!("stream_basic.json")).unwrap();
+    let golden: serde_json::Value =
+        serde_json::from_str(include_str!("stream_basic.json")).unwrap();
     let mut pools = Pools::default();
     let mut counts = std::collections::HashMap::new();
     let full: Option<Vec<String>> = std::env::var("RAA_UI_FULL_ASSETS")
@@ -52,7 +56,12 @@ fn ts_stream_output_is_accepted_and_rebases_inside_the_pools() {
         assert_eq!(view.handle, handle);
         counts.insert(handle, view.counts());
         pools.insert(&block).unwrap();
-        let lens: Vec<u64> = a["lens"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        let lens: Vec<u64> = a["lens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
         assert_eq!(lens[0] as usize, view.segs.len());
     }
     assert!(!counts.is_empty(), "at least the small assets are stored");
@@ -62,16 +71,25 @@ fn ts_stream_output_is_accepted_and_rebases_inside_the_pools() {
         let starts = &pools.cells[h[l::GRID_CELL_START_OFF] as usize..][..n];
         assert!(starts.windows(2).all(|w| w[0] <= w[1]));
         assert!(*starts.last().unwrap() as usize <= pools.cells.len());
-        let segs = &pools.cells[h[l::GRID_CELL_SEGS_OFF] as usize..h[l::GRID_SEG_PART_OFF] as usize];
+        let segs =
+            &pools.cells[h[l::GRID_CELL_SEGS_OFF] as usize..h[l::GRID_SEG_PART_OFF] as usize];
         assert!(segs.iter().all(|s| (*s as usize) < pools.segs.len() / 4));
     }
     let frames = golden["frames"].as_array().unwrap();
-    assert_eq!(frames[0], frames[1], "an unchanged draw list gives the same frame");
+    assert_eq!(
+        frames[0], frames[1],
+        "an unchanged draw list gives the same frame"
+    );
     let frame = words(frames[0].as_str().unwrap());
     let v = FrameView::parse(&frame).expect("frame parses");
     assert_eq!(v.pixel_ratio, 2.0);
     assert!(!v.batches.is_empty() && !v.instances.is_empty() && !v.glyphs.is_empty());
-    let pages: Vec<u64> = golden["atlas"].as_array().unwrap().iter().map(|r| r["rect"][0].as_u64().unwrap()).collect();
+    let pages: Vec<u64> = golden["atlas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["rect"][0].as_u64().unwrap())
+        .collect();
     for g in v.glyphs.chunks_exact(l::GLYPH_U32) {
         assert!(pages.contains(&0) && g[l::G_PASS] <= 2);
     }
@@ -84,7 +102,10 @@ fn ts_stream_output_is_accepted_and_rebases_inside_the_pools() {
     for inst in v.instances.chunks_exact(l::INSTANCE_U32) {
         let handle = inst[l::I_ASSET];
         let Some(bases) = pools.bases(handle) else {
-            assert!(full.is_none() || counts.contains_key(&handle), "handle {handle} resident when all blocks are known");
+            assert!(
+                full.is_none() || counts.contains_key(&handle),
+                "handle {handle} resident when all blocks are known"
+            );
             continue;
         };
         let mut i = inst.to_vec();
@@ -93,7 +114,10 @@ fn ts_stream_output_is_accepted_and_rebases_inside_the_pools() {
         assert!((inst[l::I_GRID] as usize) < grids && (i[l::I_GRID] as usize) < total_grids);
         assert!(inst[l::I_PAINT] as usize + inst[l::I_PARTS] as usize <= paints);
         assert!((inst[l::I_EFFECT] as usize) < effects);
-        let quad: Vec<f32> = i[l::I_QUAD..l::I_QUAD + 4].iter().map(|w| f32::from_bits(*w)).collect();
+        let quad: Vec<f32> = i[l::I_QUAD..l::I_QUAD + 4]
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
         assert!(quad[0] <= quad[2] && quad[1] <= quad[3]);
     }
 }

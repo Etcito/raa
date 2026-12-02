@@ -170,6 +170,12 @@ impl Engine {
         if let Some(r) = get(&config, "atlasRangePx").as_f64() {
             opts.atlas_range_px = r;
         }
+        if let Some(b) = get(&config, "glyphBudget").as_f64() {
+            opts.glyph_budget = if b.is_finite() { Some(b.max(0.0) as usize) } else { None };
+        }
+        if let Some(c) = get(&config, "warmCharset").as_string() {
+            opts.warm_charset = c;
+        }
         self.ui_core = Some(UiCore::new(&doc, assets, fonts, viewport, num(&config, "nowMs", 0.0), opts).map_err(|e| uaa(&e))?);
         Ok(())
     }
@@ -212,6 +218,27 @@ impl Engine {
     pub fn ui_core_invalidate(&mut self) -> Result<(), JsValue> {
         self.ui_core.as_mut().ok_or_else(not_created)?.invalidate();
         Ok(())
+    }
+
+    /// Load-time warm-up, to await before the first frame: every asset of the document is prepared and uploaded, every
+    /// MSDF glyph of the document's texts (plus `warmCharset` for every font) is generated and uploaded. Returns
+    /// `{assets, glyphs, pages}`. The host then waits for `uiPipelinesReady()` (async pipeline mode) before it starts drawing.
+    #[wasm_bindgen(js_name = uiCoreWarmup)]
+    pub fn ui_core_warmup(&mut self) -> Result<JsValue, JsValue> {
+        self.live_runtime()?;
+        let core = self.ui_core.as_mut().ok_or_else(not_created)?;
+        let ui = self.ui.as_ref().ok_or_else(not_created)?;
+        let mut brick = ui.borrow_mut();
+        let mut sink = BrickSink { brick: &mut brick, error: None };
+        let r = core.warmup(&mut sink).map_err(|e| lower(&e))?;
+        if let Some(e) = sink.error {
+            return Err(bad(format!("ui stream: {e}")));
+        }
+        let o = Object::new();
+        for (k, v) in [("assets", r.assets), ("glyphs", r.glyphs), ("pages", r.pages)] {
+            Reflect::set(&o, &k.into(), &(v as f64).into()).expect("fresh object");
+        }
+        Ok(o.into())
     }
 
     /// Lowers the current screen and hands the frame to the brick (drawn at every present from now on). Allocation-light:

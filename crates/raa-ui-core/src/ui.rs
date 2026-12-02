@@ -8,7 +8,7 @@ use crate::asset_types::{UiAsset, UiStateName};
 use crate::bind::{BIND_RELAYOUT, BindSource, Binder, WidgetProps, create_binder};
 use crate::common::{UaaError, UaaErrorCode};
 use crate::doc_types::{AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json};
-use crate::draw_list::{DrawListInput, FontLookup, build_draw_list};
+use crate::draw_list::{DrawListInput, DrawScratch, FontLookup, ScreenTables};
 use crate::focus::{WidgetFlags, initial_focus, is_focusable, next_focus};
 use crate::fonts::{Font, UiFont};
 use crate::layout::{LayoutResult, Rect, Viewport, layout_screen};
@@ -19,16 +19,18 @@ use std::collections::{HashMap, HashSet};
 /// The registry of loaded fonts (uaa `FontRegistry.get`).
 #[derive(Default)]
 pub struct Fonts {
-    fonts: HashMap<(String, u32), Font>,
+    /// family -> (weight, font): a lookup by `&str` allocates nothing.
+    fonts: HashMap<String, Vec<(u32, Font)>>,
 }
 
 impl Fonts {
     pub fn insert(&mut self, font: Font) {
-        self.fonts
-            .insert((font.family().to_string(), font.weight()), font);
+        let list = self.fonts.entry(font.family().to_string()).or_default();
+        list.retain(|(w, _)| *w != font.weight());
+        list.push((font.weight(), font));
     }
     pub fn len(&self) -> usize {
-        self.fonts.len()
+        self.fonts.values().map(Vec::len).sum()
     }
     pub fn is_empty(&self) -> bool {
         self.fonts.is_empty()
@@ -38,9 +40,19 @@ impl Fonts {
 impl FontLookup for Fonts {
     fn get(&self, family: &str, weight: u32) -> Option<&dyn UiFont> {
         self.fonts
-            .get(&(family.to_string(), weight))
-            .map(|f| f as &dyn UiFont)
+            .get(family)?
+            .iter()
+            .find(|(w, _)| *w == weight)
+            .map(|(_, f)| f as &dyn UiFont)
     }
+}
+
+/// What [`UiCore::warmup`] prepared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WarmupReport {
+    pub assets: usize,
+    pub glyphs: usize,
+    pub pages: usize,
 }
 
 /// Events the host drains with [`UiCore::take_events`].
@@ -93,19 +105,27 @@ pub struct PropsPatch {
 }
 
 /// The documented options of the UI core: one place for every setting the hosts expose.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UiOptions {
     /// The MSDF atlas distance range in px of the 48 px em bitmaps (8 or 16). 16 keeps outlines of up to about 3 px clear of the
     /// shader's range / 2 clamp (a clamped outline fills the whole glyph quad); 8 is the old renderer's value.
     pub atlas_range_px: f64,
     /// The frame buffer capacities (the fixed size of the zero-copy buffer).
     pub frame: FrameLayout,
+    /// New MSDF glyphs generated per frame at most (None = unlimited). A glyph met over the budget is drawn by a following frame, so
+    /// text the warm-up did not cover never costs one big block (a generation is about 1 to 4 ms).
+    pub glyph_budget: Option<usize>,
+    /// Characters generated at warm-up for every font of the document besides the texts of the document itself: the digits and
+    /// symbols of bound labels. Extend it for text a game sets at runtime.
+    pub warm_charset: String,
 }
 
 impl Default for UiOptions {
     fn default() -> Self {
         Self {
             atlas_range_px: ATLAS_RANGE_PX,
+            glyph_budget: Some(2),
+            warm_charset: "0123456789 .,:;!?/%+-x()".to_string(),
             frame: FrameLayout {
                 max_batches: 1024,
                 max_instances: 4096,
@@ -156,6 +176,12 @@ pub struct UiCore {
     frame_used: usize,
     /// Something the frame shows changed since the last render.
     dirty: bool,
+    tables: ScreenTables,
+    own_flags: Vec<WidgetFlags>,
+    states: HashMap<String, UiStateName>,
+    sample_map: HashMap<String, Option<AnimSample>>,
+    scratch: DrawScratch,
+    warm_charset: String,
 }
 
 fn walk<'a>(ws: &'a [Widget], out: &mut Vec<&'a Widget>) {
@@ -250,7 +276,14 @@ impl UiCore {
             frame_layout,
             frame_used: 0,
             dirty: true,
+            tables: ScreenTables::default(),
+            own_flags: Vec::new(),
+            states: HashMap::new(),
+            sample_map: HashMap::new(),
+            scratch: DrawScratch::default(),
+            warm_charset: opts.warm_charset.clone(),
         };
+        ui.lowerer.set_glyph_budget(opts.glyph_budget);
         ui.enter_screen(current, true);
         Ok(ui)
     }
@@ -285,10 +318,11 @@ impl UiCore {
 
     /// Flags from props or the doc; relayout = the visibility changed (or the screen or viewport did).
     fn refresh(&mut self, relayout: bool) {
-        let mut own: Vec<(String, WidgetFlags)> = Vec::new();
-        let mut hidden = Vec::new();
+        // The own flags per widget, in `widget_ids` order, into a retained vector (no allocation unless the screen is new).
+        self.own_flags.clear();
+        let mut any_hidden = false;
         {
-            let props = self.props_map();
+            let props = self.binder.as_ref().map_or(&self.own_props, |b| b.props());
             for id in &self.widget_ids {
                 let w = self.widget(id).expect("widget");
                 let p = props.get(id);
@@ -298,13 +332,21 @@ impl UiCore {
                         .and_then(|p| p.disabled)
                         .unwrap_or(w.kind == WidgetType::Button && w.disabled == Some(true)),
                 };
-                if !f.visible {
-                    hidden.push(id.clone());
-                }
-                own.push((id.clone(), f));
+                any_hidden |= !f.visible;
+                self.own_flags.push(f);
             }
         }
         if relayout {
+            let hidden: Vec<String> = if any_hidden {
+                self.widget_ids
+                    .iter()
+                    .zip(&self.own_flags)
+                    .filter(|(_, f)| !f.visible)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             self.layout = layout_screen(
                 &self.doc,
                 &self.doc.screens[self.current],
@@ -312,16 +354,17 @@ impl UiCore {
                 &hidden,
             );
         }
-        self.flags.clear();
-        for (id, f) in own {
-            let visible = f.visible && self.layout.rects.has(&id);
-            self.flags.insert(
-                id,
-                WidgetFlags {
-                    visible,
-                    disabled: f.disabled,
-                },
-            );
+        for (id, f) in self.widget_ids.iter().zip(&self.own_flags) {
+            let flags = WidgetFlags {
+                visible: f.visible && self.layout.rects.has(id),
+                disabled: f.disabled,
+            };
+            match self.flags.get_mut(id.as_str()) {
+                Some(slot) => *slot = flags,
+                None => {
+                    self.flags.insert(id.clone(), flags);
+                }
+            }
         }
         if self
             .hovered
@@ -393,8 +436,11 @@ impl UiCore {
         }
     }
 
-    fn samples(&self) -> HashMap<String, AnimSample> {
-        let mut out: HashMap<String, AnimSample> = HashMap::new();
+    /// Fills `sample_map` with the combined sample of every widget with an active animation (None for the others).
+    fn fill_samples(&mut self) {
+        for v in self.sample_map.values_mut() {
+            *v = None;
+        }
         for a in &self.anims {
             let Some(rect) = self.layout.rects.get(&a.widget) else {
                 continue;
@@ -407,10 +453,11 @@ impl UiCore {
                 },
             };
             let s = sample_anim(&a.spec, self.now - a.start_ms, &ctx, a.direction);
-            let prev = out.get(&a.widget).copied().unwrap_or(IDENTITY_SAMPLE);
-            out.insert(a.widget.clone(), combine_samples(prev, s));
+            if let Some(slot) = self.sample_map.get_mut(&a.widget) {
+                let prev = slot.unwrap_or(IDENTITY_SAMPLE);
+                *slot = Some(combine_samples(prev, s));
+            }
         }
-        out
     }
 
     fn exits_done(&self) -> bool {
@@ -428,6 +475,14 @@ impl UiCore {
         let mut all = Vec::new();
         walk(&self.doc.screens[to].widgets, &mut all);
         self.widget_ids = all.iter().map(|w| w.id.clone()).collect();
+        self.tables = ScreenTables::new(&self.doc.screens[to]);
+        self.flags.clear();
+        self.states.clear();
+        self.sample_map.clear();
+        for id in &self.widget_ids {
+            self.states.insert(id.clone(), UiStateName::Normal);
+            self.sample_map.insert(id.clone(), None);
+        }
         self.refresh(true);
         self.focused = initial_focus(&self.doc.screens[to], &self.flags);
         if animate {
@@ -761,6 +816,79 @@ impl UiCore {
         self.dirty = true;
     }
 
+    /// Load-time warm-up: makes every asset of the document resident (grid preparation and upload), generates the MSDF glyphs of
+    /// every text the document shows plus the `warm_charset` for every font it uses, and uploads the atlas rects. Call it once
+    /// at load (awaited by the host, together with the pipeline readiness); afterwards a frame only generates a glyph the
+    /// warm-up did not cover, within the per-frame budget.
+    pub fn warmup(&mut self, sink: &mut dyn LowerSink) -> Result<WarmupReport, LowerError> {
+        let mut report = WarmupReport::default();
+        for id in &self.doc.assets {
+            if let Some(asset) = self.assets.get(id) {
+                self.lowerer.ensure_asset(asset, sink);
+                report.assets += 1;
+            }
+        }
+        // Texts per (family, weight): document labels and slot texts, the slot fonts of every asset state, and the charset.
+        let mut texts: Vec<((String, u32), String)> = Vec::new();
+        fn add(texts: &mut Vec<((String, u32), String)>, family: &str, weight: u32, text: &str) {
+            if let Some((_, t)) = texts
+                .iter_mut()
+                .find(|((f, w), _)| f == family && *w == weight)
+            {
+                t.push_str(text);
+            } else {
+                texts.push(((family.to_string(), weight), text.to_string()));
+            }
+        }
+        for screen in &self.doc.screens {
+            let mut all = Vec::new();
+            walk(&screen.widgets, &mut all);
+            for w in all {
+                if let Some(f) = &w.font {
+                    // The label's own text and the literal characters of its binding format.
+                    add(
+                        &mut texts,
+                        &f.family,
+                        f.weight as u32,
+                        w.text.as_deref().unwrap_or(""),
+                    );
+                    if let Some(fmt) = w.bind.as_ref().and_then(|b| b.format.as_deref()) {
+                        add(&mut texts, &f.family, f.weight as u32, fmt);
+                    }
+                }
+                let asset_ids = [w.asset.as_deref(), w.track.as_deref(), w.fill.as_deref()];
+                for id in asset_ids.into_iter().flatten() {
+                    let Some(asset) = self.assets.get(id) else {
+                        continue;
+                    };
+                    for list in &asset.states {
+                        for slot in &list.text_slots {
+                            let doc_text = w
+                                .slot_text
+                                .iter()
+                                .find(|(k, _)| *k == slot.id)
+                                .map_or("", |(_, t)| t.as_str());
+                            add(&mut texts, &slot.font.family, slot.font.weight, doc_text);
+                        }
+                    }
+                }
+            }
+        }
+        for ((family, weight), text) in &mut texts {
+            text.push_str(&self.warm_charset);
+            let Some(font) = self.fonts.get(family, *weight) else {
+                continue;
+            };
+            let before = self.lowerer.atlas().glyph_count();
+            self.lowerer.warm_glyphs(font, text)?;
+            report.glyphs += self.lowerer.atlas().glyph_count() - before;
+        }
+        self.lowerer.upload_pages(sink);
+        report.pages = self.lowerer.atlas().page_count();
+        self.dirty = true;
+        Ok(report)
+    }
+
     /// Forces the next [`Self::render`] to lower again (after the host cleared the brick).
     pub fn invalidate(&mut self) {
         self.dirty = true;
@@ -778,22 +906,13 @@ impl UiCore {
         if !self.dirty && self.frame_used > 0 {
             return Ok(false);
         }
-        let mut states = HashMap::new();
-        for id in &self.widget_ids {
-            states.insert(id.clone(), self.display_state(id));
+        for i in 0..self.widget_ids.len() {
+            let st = self.display_state(&self.widget_ids[i]);
+            if let Some(slot) = self.states.get_mut(self.widget_ids[i].as_str()) {
+                *slot = st;
+            }
         }
-        let anims = self.samples();
-        let list = build_draw_list(&DrawListInput {
-            doc: &self.doc,
-            screen: &self.doc.screens[self.current],
-            layout: &self.layout,
-            assets: &self.assets,
-            fonts: &self.fonts,
-            states: &states,
-            props: self.binder.as_ref().map_or(&self.own_props, |b| b.props()),
-            anims: &anims,
-            viewport: self.viewport,
-        })?;
+        self.fill_samples();
         let v = self.viewport;
         let mut w = FrameWriter::begin(
             &mut self.frame,
@@ -801,9 +920,23 @@ impl UiCore {
             [v.width as f32, v.height as f32],
             v.pixel_ratio as f32,
         )?;
-        self.lowerer.lower(&list, &v, &mut w, sink)?;
+        let input = DrawListInput {
+            doc: &self.doc,
+            screen: &self.doc.screens[self.current],
+            tables: &self.tables,
+            layout: &self.layout,
+            assets: &self.assets,
+            fonts: &self.fonts,
+            states: &self.states,
+            props: self.binder.as_ref().map_or(&self.own_props, |b| b.props()),
+            anims: &self.sample_map,
+            viewport: v,
+        };
+        self.lowerer
+            .lower(&input, &mut self.scratch, &v, &mut w, sink)?;
         self.frame_used = w.finish();
-        self.dirty = false;
+        // Glyphs over the per-frame budget were skipped: the next render draws more of them.
+        self.dirty = self.lowerer.take_deferred();
         Ok(true)
     }
 

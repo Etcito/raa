@@ -1,9 +1,8 @@
 //! The GPU side of the UI brick. See the crate docs.
 use crate::pools::Pools;
+use crate::stage::FrameStage;
 use crate::wgsl;
-use raa_ui_stream::{
-    AtlasRect, FRAME_PAINT_BIT, FrameView, NO_PAINT, StreamError, layout as l, rebase_instance,
-};
+use raa_ui_stream::{AtlasRect, StreamError, layout as l};
 
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const MIN_BYTES: u64 = 256;
@@ -143,10 +142,7 @@ pub struct UiBrick {
     pages: Vec<Option<Page>>,
     target: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
     // The staged frame (CPU copies, reused every frame).
-    inst_cpu: Vec<u32>,
-    glyph_cpu: Vec<u32>,
-    paint_cpu: Vec<u32>,
-    batches: Vec<u32>,
+    stage: FrameStage,
     pixel_ratio: f32,
     staged: bool,
     stats: UiStats,
@@ -358,10 +354,7 @@ impl UiBrick {
             item_group: None,
             pages: Vec::new(),
             target: None,
-            inst_cpu: Vec::new(),
-            glyph_cpu: Vec::new(),
-            paint_cpu: Vec::new(),
-            batches: Vec::new(),
+            stage: FrameStage::default(),
             pixel_ratio: 1.0,
             staged: false,
             stats: UiStats::default(),
@@ -453,36 +446,9 @@ impl UiBrick {
     /// copies the records into reused CPU vectors. Nothing is allocated once the vectors have
     /// grown to the frame's size. On error the previously staged frame is kept.
     pub fn submit_frame(&mut self, words: &[u32]) -> Result<(), StreamError> {
-        let v = FrameView::parse(words)?;
-        self.inst_cpu.clear();
-        self.inst_cpu.extend_from_slice(v.instances);
-        let mut missing = 0;
-        for inst in self.inst_cpu.chunks_exact_mut(l::INSTANCE_U32) {
-            match self.pools.bases(inst[l::I_ASSET]) {
-                Some(b) => rebase_instance(inst, b),
-                None => {
-                    // An empty quad draws nothing; the item loop is skipped with zero parts.
-                    inst[l::I_PARTS] = 0;
-                    inst[l::I_QUAD..l::I_QUAD + 4].fill(0);
-                    missing += 1;
-                }
-            }
-        }
-        let paint_base = self.pools.paint_records();
-        self.glyph_cpu.clear();
-        self.glyph_cpu.extend_from_slice(v.glyphs);
-        for g in self.glyph_cpu.chunks_exact_mut(l::GLYPH_U32) {
-            let p = g[l::G_PAINT];
-            if p != NO_PAINT && p & FRAME_PAINT_BIT != 0 {
-                g[l::G_PAINT] = paint_base + (p & !FRAME_PAINT_BIT);
-            }
-        }
-        self.paint_cpu.clear();
-        self.paint_cpu.extend_from_slice(v.paints);
-        self.batches.clear();
-        self.batches.extend_from_slice(v.batches);
-        self.pixel_ratio = v.pixel_ratio;
-        self.stats.missing_assets = missing;
+        self.stage.stage(&self.pools, words)?;
+        self.pixel_ratio = self.stage.pixel_ratio;
+        self.stats.missing_assets = self.stage.missing;
         self.stats.frames_submitted += 1;
         self.staged = true;
         Ok(())
@@ -538,10 +504,10 @@ impl UiBrick {
         stale |= self.cells.sync(d, q, &p.cells, &[], full);
         stale |= self.windings.sync(d, q, &p.windings, &[], full);
         stale |= self.grid_headers.sync(d, q, &p.grid_headers, &[], full);
-        stale |= self.paints.sync(d, q, &p.paints, &self.paint_cpu, full);
+        stale |= self.paints.sync(d, q, &p.paints, &self.stage.paint, full);
         stale |= self.effects.sync(d, q, &p.effects, &[], full);
-        stale |= self.instances.sync(d, q, &self.inst_cpu, &[], true);
-        stale |= self.glyphs.sync(d, q, &self.glyph_cpu, &[], true);
+        stale |= self.instances.sync(d, q, &self.stage.inst, &[], true);
+        stale |= self.glyphs.sync(d, q, &self.stage.glyph, &[], true);
         if stale {
             self.stats.buffer_growths += 1;
             self.item_group = None;
@@ -605,13 +571,13 @@ impl UiBrick {
         view: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        if !self.staged || self.batches.is_empty() || size.0 == 0 || size.1 == 0 {
+        if !self.staged || self.stage.batches.is_empty() || size.0 == 0 || size.1 == 0 {
             return;
         }
         self.ensure_target(size);
         self.sync(size);
         let mut pages_used = [false; 16];
-        for b in self.batches.chunks_exact(l::BATCH_U32) {
+        for b in self.stage.batches.chunks_exact(l::BATCH_U32) {
             if b[l::B_KIND] == l::BATCH_TEXT
                 && let Some(u) = pages_used.get_mut(b[l::B_PAGE] as usize)
             {
@@ -640,7 +606,7 @@ impl UiBrick {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for b in self.batches.chunks_exact(l::BATCH_U32) {
+            for b in self.stage.batches.chunks_exact(l::BATCH_U32) {
                 let (x, y) = (b[l::B_SCISSOR].min(size.0), b[l::B_SCISSOR + 1].min(size.1));
                 let w = b[l::B_SCISSOR + 2].min(size.0 - x);
                 let h = b[l::B_SCISSOR + 3].min(size.1 - y);
@@ -697,7 +663,12 @@ impl UiBrick {
 pub struct SharedUi(pub std::rc::Rc<std::cell::RefCell<UiBrick>>);
 
 impl raa_web::PresentOverlay for SharedUi {
-    fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, size: (u32, u32)) {
+    fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
         self.0.borrow_mut().encode(encoder, view, size);
     }
 }

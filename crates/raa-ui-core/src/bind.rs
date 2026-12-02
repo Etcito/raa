@@ -173,26 +173,37 @@ fn push_fixed(out: &mut String, x: f64, f: u32) {
             (a + half) >> s
         }
     };
-    let mut digits = n.to_string();
-    if f > 0 {
-        let len = digits.len();
-        if len <= f as usize {
-            let mut padded = String::with_capacity(f as usize + 2);
-            padded.push_str("0.");
-            for _ in 0..(f as usize - len) {
-                padded.push('0');
-            }
-            padded.push_str(&digits);
-            digits = padded;
-        } else {
-            let at = len - f as usize;
-            digits.insert(at, '.');
+    // The decimal digits of n on the stack (u128 has at most 39).
+    let mut buf = [0u8; 40];
+    let mut at = buf.len();
+    let mut v = n;
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
         }
     }
+    let digits = std::str::from_utf8(&buf[at..]).expect("ascii digits");
     if x < 0.0 {
         out.push('-');
     }
-    out.push_str(&digits);
+    let f = f as usize;
+    if f == 0 {
+        out.push_str(digits);
+    } else if digits.len() <= f {
+        out.push_str("0.");
+        for _ in 0..(f - digits.len()) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else {
+        let split = digits.len() - f;
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+    }
 }
 
 /// JavaScript `Number::toString` for the |x| >= 1e21 fallback of `toFixed`.
@@ -478,7 +489,14 @@ impl Binder {
             if changed && let Some(parts) = e.parts.as_ref() {
                 format_text(parts, v, m, &mut e.text_buf);
                 if p.text.as_deref() != Some(e.text_buf.as_str()) {
-                    p.text = Some(e.text_buf.clone());
+                    // Reuse the prop's string: a changed label allocates nothing once its capacity has grown.
+                    match &mut p.text {
+                        Some(t) => {
+                            t.clear();
+                            t.push_str(&e.text_buf);
+                        }
+                        None => p.text = Some(e.text_buf.clone()),
+                    }
                     *changed_flag = true;
                 }
             }

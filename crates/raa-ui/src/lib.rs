@@ -14,6 +14,7 @@
 
 pub mod brick;
 pub mod pools;
+pub mod stage;
 
 pub use brick::{SharedUi, UiBrick, UiStats};
 pub use pools::{Pools, Resident};

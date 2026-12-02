@@ -89,6 +89,13 @@ impl Engine {
         ui.borrow_mut().submit_frame(words).map_err(stream_error)
     }
 
+    /// Whether every pipeline created so far is compiled (always true without `setAsyncPipelines`). The brick's pipelines are
+    /// created in `uiInit`; with async pipelines a draw using a still-compiling one is skipped, so a host awaits this at load.
+    #[wasm_bindgen(js_name = uiPipelinesReady)]
+    pub fn ui_pipelines_ready(&self) -> bool {
+        wgpu::webgpu::async_pipelines::stats().pending == 0
+    }
+
     /// Stops drawing the UI until the next `uiSubmitFrame`.
     #[wasm_bindgen(js_name = uiClear)]
     pub fn ui_clear(&mut self) -> Result<(), JsValue> {

@@ -26,6 +26,8 @@ export interface Engine {
   /** Stages a frame command buffer (magic `UIF1`); it is drawn at every present until `uiClear`. */
   uiSubmitFrame(words: Uint32Array): void;
   uiClear(): void;
+  /** True when every pipeline is compiled (always true without async pipelines): await it at load before drawing. */
+  uiPipelinesReady(): boolean;
   uiStats(): UiStats;
 }
 
@@ -65,6 +67,10 @@ export interface UiCoreConfig {
    * 8 is the old renderer's value.
    */
   atlasRangePx?: number;
+  /** New MSDF glyphs generated per frame at most (default 2; `Infinity` = unlimited). A glyph the warm-up did not cover is drawn by a following frame. */
+  glyphBudget?: number;
+  /** Characters generated at warm-up for every font of the document besides its own texts (default digits and common symbols). */
+  warmCharset?: string;
 }
 
 export interface UiCoreProps {
@@ -100,6 +106,8 @@ export interface Engine {
   /** Creates the runtime (and the brick when needed); replaces a previous one. Throws on an invalid document, asset or font. */
   uiCoreCreate(config: UiCoreConfig): void;
   uiCoreDestroy(): void;
+  /** Load-time warm-up, await it before the first frame: assets prepared and uploaded, glyphs generated and uploaded. */
+  uiCoreWarmup(): { assets: number; glyphs: number; pages: number };
   /** Lowers the current screen and hands it to the brick; drawn at every present until `uiClear` / `uiCoreDestroy`. Works while the 3D simulation is paused. */
   uiCoreRender(): void;
   uiCoreUpdate(nowMs: number): void;

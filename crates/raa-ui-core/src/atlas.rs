@@ -54,7 +54,8 @@ pub struct GlyphAtlas {
     pub size: usize,
     opts: MsdfOptions,
     pages: Vec<Page>,
-    cache: HashMap<String, AtlasGlyph>,
+    /// font id -> glyph index -> entry (two levels, so a hit allocates no key).
+    cache: HashMap<String, HashMap<u32, AtlasGlyph>>,
     generator: MsdfGenerator,
 }
 
@@ -106,6 +107,18 @@ impl GlyphAtlas {
 
     /// The atlas entry of a glyph, generating and packing its MSDF the first time it is asked for.
     ///
+    /// Number of glyphs generated so far (including empty ones).
+    pub fn glyph_count(&self) -> usize {
+        self.cache.values().map(HashMap::len).sum()
+    }
+
+    /// Whether `ensure` would hit (no generation, no allocation).
+    pub fn has(&self, font_id: &str, glyph_index: u32) -> bool {
+        self.cache
+            .get(font_id)
+            .is_some_and(|m| m.contains_key(&glyph_index))
+    }
+
     /// `font_id` is the font identity (for the renderer's outline view: `font.id + "#glyph"`);
     /// the cache key is `font_id \0 glyph.index`, matching uaa's renderer use.
     pub fn ensure(
@@ -114,9 +127,12 @@ impl GlyphAtlas {
         units_per_em: f64,
         glyph: &GlyphOutline,
     ) -> Result<&AtlasGlyph, UaaError> {
-        let key = format!("{}\u{0}{}", font_id, glyph.index);
-        if self.cache.contains_key(&key) {
-            return Ok(self.cache.get(&key).unwrap());
+        if self
+            .cache
+            .get(font_id)
+            .is_some_and(|m| m.contains_key(&glyph.index))
+        {
+            return Ok(&self.cache[font_id][&glyph.index]);
         }
         let msdf = self.generator.generate(glyph, units_per_em, self.opts);
         let entry = if msdf.width == 0 || msdf.height == 0 {
@@ -132,8 +148,13 @@ impl GlyphAtlas {
         } else {
             self.place(msdf)?
         };
-        self.cache.insert(key.clone(), entry);
-        Ok(self.cache.get(&key).unwrap())
+        let per_font = if let Some(m) = self.cache.get_mut(font_id) {
+            m
+        } else {
+            self.cache.entry(font_id.to_string()).or_default()
+        };
+        per_font.insert(glyph.index, entry);
+        Ok(&self.cache[font_id][&glyph.index])
     }
 
     fn place(&mut self, glyph: MsdfGlyph) -> Result<AtlasGlyph, UaaError> {
