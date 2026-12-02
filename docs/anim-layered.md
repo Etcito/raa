@@ -161,6 +161,13 @@ version compare in `doc.rs`, no unordered collections); the IK trig is in `raa-i
 `bash scripts/build-anim-brick.sh [--out dir]` builds `bricks/anim` (standalone, offline) to `raa-anim.wasm` and checks
 the ABI: no import, exactly the 19 `ae_*` functions of `bricks/anim/src/abi.rs` plus `memory`.
 
+After a change to raa-anim (layered evaluator, twist chains, retarget) the engine's copies of `raa-anim.wasm` are stale until
+refreshed: they are gitignored build outputs, never committed. The copies are `packages/game-engine/wasm/raa-anim.wasm` and
+`dist/bricks/game-engine/wasm/raa-anim.wasm` in etcito-game-engine, and `node_modules/@etcito/game-engine/wasm/raa-anim.wasm`
+in sdfm (a link to the staged package). Refresh with `bash scripts/build-bricks.sh` in etcito-game-engine (its animation step
+runs this repository's `scripts/build-anim-brick.sh --out packages/game-engine/wasm` and stages `dist/bricks/`), or build the
+brick alone into any directory with `bash scripts/build-anim-brick.sh --out <dir>`; then reload the game or editor page.
+
 ## Benchmark and pose check
 
 `cargo run --release --example bench` in `bricks/anim`: 24 characters of the 342-joint MetaHuman skeleton.
