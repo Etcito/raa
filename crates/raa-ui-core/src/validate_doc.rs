@@ -506,8 +506,12 @@ impl<'a> Checker<'a> {
                     },
                 );
                 self.color(o.get("color"), &k("color"));
-                self.num(o.get("tracking"), &k("tracking"), NumRange::default());
-                self.boolv(o.get("uppercase"), &k("uppercase"));
+                if o.get("tracking").is_some() {
+                    self.num(o.get("tracking"), &k("tracking"), NumRange::default());
+                }
+                if o.get("uppercase").is_some() {
+                    self.boolv(o.get("uppercase"), &k("uppercase"));
+                }
                 self.one_of(o.get("align"), &k("align"), ALIGNS);
                 if o.get("outline").is_some() {
                     let op = k("outline");
