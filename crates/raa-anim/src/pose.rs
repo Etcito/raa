@@ -13,7 +13,7 @@ pub struct LocalPose {
     pub s: [f32; 3],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pose {
     pub local: Vec<LocalPose>,
     pub model: Vec<Mat4>,
@@ -56,6 +56,25 @@ fn multiply(a: Mat4, b: Mat4, i: usize) -> Result<Mat4, AnimError> {
     finite(out, i)
 }
 
+/// The model matrix of bone `bone`: `parent_model * T R S` of its (unit-rotation) `local`; the root has no parent.
+/// The single-bone step of [`Rig::pose`], for solvers that update a pose bone by bone.
+pub fn bone_model(
+    parent_model: Option<&Mat4>,
+    local: LocalPose,
+    bone: usize,
+) -> Result<Mat4, AnimError> {
+    let m = matrix(local, bone)?;
+    match parent_model {
+        Some(parent) => multiply(*parent, m, bone),
+        None => Ok(m),
+    }
+}
+
+/// The skin matrix `model * inverse_bind` of bone `bone`, the single-bone step of [`Rig::pose`].
+pub fn bone_skin(model: &Mat4, inverse_bind: &Mat4, bone: usize) -> Result<Mat4, AnimError> {
+    multiply(*model, *inverse_bind, bone)
+}
+
 impl Rig {
     /// Convert source values once to runtime precision and normalize rotations.
     /// Conversion leaves canonical serialization unchanged.
@@ -84,7 +103,21 @@ impl Rig {
     /// Analytic inverse binds: inverse(local) * inverse(parent model).
     /// Each local inverse is S^-1 * R(conjugate) * T(-t). This retains
     /// hierarchy-induced shear without decomposing or inverting a model matrix.
+    /// Returns the matrices cached at load when there are some.
     pub fn inverse_bind_matrices(&self) -> Result<Vec<Mat4>, AnimError> {
+        if self.inverse_binds.len() == self.bones.len() {
+            return Ok(self.inverse_binds.clone());
+        }
+        self.compute_inverse_binds()
+    }
+
+    /// Recomputes the cached inverse binds. Call after editing `bones` of a loaded rig (a rig is otherwise
+    /// immutable: poses trust the cache).
+    pub fn refresh_inverse_binds(&mut self) {
+        self.inverse_binds = self.compute_inverse_binds().unwrap_or_default();
+    }
+
+    pub(crate) fn compute_inverse_binds(&self) -> Result<Vec<Mat4>, AnimError> {
         let rest = self.local_rest_pose()?;
         let mut inverse = Vec::with_capacity(rest.len());
         for (i, local) in rest.iter().enumerate() {
@@ -111,7 +144,15 @@ impl Rig {
 
     /// Compose parent-first models and model * inverse_bind skin matrices.
     /// Local transforms must be in S16 bone order; rotations are normalized.
+    /// The inverse binds are computed once per rig (at load), not per solve.
     pub fn pose(&self, local: &[LocalPose]) -> Result<Pose, AnimError> {
+        let mut pose = Pose::default();
+        self.pose_into(local, &mut pose)?;
+        Ok(pose)
+    }
+
+    /// [`Rig::pose`] writing into `out`, reusing its buffers: no allocation once `out` has held a pose of this rig.
+    pub fn pose_into(&self, local: &[LocalPose], out: &mut Pose) -> Result<(), AnimError> {
         if local.len() != self.bones.len() {
             return Err(AnimError::new(
                 "rig.schema",
@@ -119,24 +160,28 @@ impl Rig {
                 "pose length mismatch",
             ));
         }
-        let inverse = self.inverse_bind_matrices()?;
-        let mut pose = Pose {
-            local: Vec::with_capacity(local.len()),
-            model: Vec::with_capacity(local.len()),
-            skin: Vec::with_capacity(local.len()),
+        let computed;
+        let inverse: &[Mat4] = if self.inverse_binds.len() == self.bones.len() {
+            &self.inverse_binds
+        } else {
+            computed = self.compute_inverse_binds()?;
+            &computed
         };
+        out.local.clear();
+        out.model.clear();
+        out.skin.clear();
         for (i, &local) in local.iter().enumerate() {
             let local = normalized(local, i)?;
             let m = matrix(local, i)?;
             let m = match self.bones[i].parent {
-                Some(parent) => multiply(pose.model[parent], m, i)?,
+                Some(parent) => multiply(out.model[parent], m, i)?,
                 None => m,
             };
-            pose.local.push(local);
-            pose.model.push(m);
-            pose.skin.push(multiply(m, inverse[i], i)?);
+            out.local.push(local);
+            out.model.push(m);
+            out.skin.push(multiply(m, inverse[i], i)?);
         }
-        Ok(pose)
+        Ok(())
     }
 
     pub fn rest_pose(&self) -> Result<Pose, AnimError> {

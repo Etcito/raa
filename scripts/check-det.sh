@@ -166,7 +166,10 @@ for crate in "${crates[@]}"; do
     [[ -r $f ]] || scan_error "cannot read $f"
     files+=("$f")
     found=1
-  done < <(find "crates/$crate" -type f -name '*.rs' -not -path '*/target/*' -print | LC_ALL=C sort)
+  # The layered evaluator (src/layered/, tests/layered*.rs) is presentation, never part of the S19 tick: it is outside
+  # this guard (its own determinism statement is in the module docs of layered/mod.rs).
+  done < <(find "crates/$crate" -type f -name '*.rs' -not -path '*/target/*' -not -path '*/src/layered/*' \
+    -not -name 'layered*.rs' -print | LC_ALL=C sort)
   ((found)) || scan_error "crates/$crate contains no Rust sources"
 done
 ((${#files[@]})) || scan_error "no Rust sources found"

@@ -16,14 +16,14 @@ export interface ClipSample {
 
 /**
  * Load strict S16 raa.rig v1 JSON using raa-anim validation.
- * MAX_BONES = 256 inclusive; 257 or more bones throws rig.cap_bones,
+ * MAX_BONES = 1024 inclusive; 1025 or more bones throws rig.cap_bones,
  * never truncates. All other S16 validation rules also apply.
  * Refusals are Error objects with code, path (JSON pointer), and message.
  */
 export function loadRig(json: string): AnimationRig;
 /**
  * Load strict S17 raa.clip v2 JSON against this rig, retaining the rig internally.
- * Inclusive caps: 256 tracks, 4096 keys/track, 1024 events; excess throws clip.cap
+ * Inclusive caps: 3072 tracks (3 x MAX_BONES), 4096 keys/track, 1024 events; excess throws clip.cap
  * without truncation. No additional lengthTicks cap beyond S17 numeric rules.
  */
 export function loadClip(rig: AnimationRig, json: string): AnimationClip;

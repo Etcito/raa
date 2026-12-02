@@ -52,9 +52,9 @@ fn rig_basic() {
 
 #[test]
 fn rig_bone_count_boundaries() {
-    assert_eq!(MAX_BONES, 256);
+    assert_eq!(MAX_BONES, 1024);
     // A full-depth valid chain also exercises the largest permitted hierarchy.
-    let bones: Vec<_> = (0..257)
+    let bones: Vec<_> = (0..=MAX_BONES)
         .map(|i| {
             bone(
                 &format!("b{i}"),
@@ -66,9 +66,9 @@ fn rig_bone_count_boundaries() {
             )
         })
         .collect();
-    let rig = Rig::load(&document(&bones[..256])).unwrap();
-    assert_eq!(rig.bones.len(), 256);
-    assert_eq!(rig.bones[255].parent, Some(254));
+    let rig = Rig::load(&document(&bones[..MAX_BONES])).unwrap();
+    assert_eq!(rig.bones.len(), MAX_BONES);
+    assert_eq!(rig.bones[MAX_BONES - 1].parent, Some(MAX_BONES - 2));
     refusal(&document(&bones), "rig.cap_bones", "/bones");
 }
 
@@ -406,6 +406,7 @@ fn pose_matrices() {
     sheared.bones[2].rest.t = [0.0, 1.0, 2.0];
     sheared.bones[2].rest.r = [0.6, 0.0, 0.0, 0.8];
     sheared.bones[2].rest.s = [3.0, 1.0, 2.0];
+    sheared.refresh_inverse_binds();
     let rest = sheared.rest_pose().unwrap();
     let inverse = sheared.inverse_bind_matrices().unwrap();
     // Independently calculated S^-1 R^-1 T^-1, followed by the parent inverse.
@@ -451,10 +452,12 @@ fn pose_matrices() {
 
     // Accepted near-unit source quaternions normalize only in the runtime pose.
     sheared.bones[0].rest.r = [0.0, 0.0, 0.0, -1.0005];
+    sheared.refresh_inverse_binds();
     for skin in sheared.rest_pose().unwrap().skin {
         matrix_near(skin, IDENTITY);
     }
     assert_eq!(sheared.bones[0].rest.r[3], -1.0005);
     sheared.bones[0].rest.s[0] = 1e-100;
+    sheared.refresh_inverse_binds();
     assert!(sheared.rest_pose().is_err());
 }

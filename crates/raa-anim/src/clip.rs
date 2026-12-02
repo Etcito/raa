@@ -18,7 +18,7 @@ pub struct ClipCaps {
 /// S17 `CLIP_CAPS` exported for clip and animation-graph consumers.
 /// `lengthTicks` has no additional cap beyond its S17 integer/range rules.
 pub const CLIP_CAPS: ClipCaps = ClipCaps {
-    max_tracks: 256,
+    max_tracks: 3 * crate::MAX_BONES,
     max_keys_per_track: 4096,
     max_events: 1024,
 };

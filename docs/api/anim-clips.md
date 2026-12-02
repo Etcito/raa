@@ -21,12 +21,15 @@ intersected with `RaaAnimApi` from `types/brick.d.ts`.
 
 ## Validation and limits
 
-`MAX_BONES = 256`: exactly 256 bones is allowed if all S16 rules hold. More than
-256 is rejected with `rig.cap_bones`, never truncated. Parent ordering, one root,
+`MAX_BONES = 1024` (it was 256; a MetaHuman skeleton has 342 joints): exactly 1024
+bones is allowed if all S16 rules hold. More than 1024 is rejected with
+`rig.cap_bones`, never truncated. Cost at the cap: 64 KiB of cached inverse binds
+per loaded rig and 64 KiB of skin palette per posed instance (a 342-joint character:
+21.4 KiB each). Parent ordering, one root,
 unique names, rest transforms, roles, IK chains, limits and attachments retain
 S16 validation. No ragdoll fields are accepted.
 
-Inclusive `CLIP_CAPS` are 256 tracks per clip, 4096 keys per track and 1024 events
+Inclusive `CLIP_CAPS` are 3072 tracks per clip (3 x `MAX_BONES`: one per bone and channel), 4096 keys per track and 1024 events
 per clip. Exceeding any count gives `clip.cap`, without truncation. There is no
 additional `lengthTicks` cap; S17's numeric representation, integrality, range,
 and key/event timing constraints still apply. Rig-name matching, track targets,

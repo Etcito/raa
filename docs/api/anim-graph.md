@@ -181,7 +181,7 @@ to JavaScript.
 | `max_states_per_machine` | 256 |
 | `max_transitions_per_machine` | 1024 |
 | `max_conditions_per_transition` | 8 |
-| `max_mask_bones` | 256 (S16 `MAX_BONES`) |
+| `max_mask_bones` | 1024 (S16 `MAX_BONES`) |
 
 ## Errors
 

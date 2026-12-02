@@ -126,3 +126,8 @@ fn upload_packing_is_little_endian_u16x4_and_f32x4() {
         .collect();
     assert_eq!(wb, want);
 }
+
+#[test]
+fn the_joint_cap_is_the_rig_bone_cap() {
+    assert_eq!(MAX_JOINTS, raa_anim::MAX_BONES);
+}

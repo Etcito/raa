@@ -133,7 +133,7 @@ fn pose_lengths_are_validated() {
         assert_eq!(validate_pose(&bad).unwrap_err().code(), "skin.pose_length");
     }
     assert_eq!(
-        validate_pose(&ID.repeat(257)).unwrap_err().code(),
+        validate_pose(&ID.repeat(1025)).unwrap_err().code(),
         "skin.cap_joints"
     );
 }

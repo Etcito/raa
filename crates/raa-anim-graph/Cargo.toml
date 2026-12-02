@@ -10,3 +10,8 @@ publish = false
 [dependencies]
 raa-det = { path = "../raa-det" }
 raa-anim = { path = "../raa-anim" }
+raa-ik = { path = "../raa-ik" }
+raa-math = { path = "../raa-math" }
+
+[dev-dependencies]
+raa-alloc-count = { path = "../raa-alloc-count" }

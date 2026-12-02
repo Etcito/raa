@@ -1675,7 +1675,7 @@ mod tests {
         assert_eq!(code(vec![f32::NAN; 48]), "skin.pose_length");
         assert_eq!(code(vec![0.0; 32]), "skin.joint_range");
         assert_eq!(code(vec![0.0; 64]), "skin.pose_length");
-        assert_eq!(code(vec![0.0; 257 * 16]), "skin.cap_joints");
+        assert_eq!(code(vec![0.0; 1025 * 16]), "skin.cap_joints");
     }
 
     #[test]

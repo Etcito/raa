@@ -753,8 +753,11 @@ dependencies = [
 name = "raa-anim-graph"
 version = "0.5.0"
 dependencies = [
+ "raa-alloc-count",
  "raa-anim",
  "raa-det",
+ "raa-ik",
+ "raa-math",
 ]
 
 [[package]]
@@ -1300,6 +1303,7 @@ dependencies = [
 name = "raa-skin"
 version = "0.5.0"
 dependencies = [
+ "raa-anim",
  "raa-core",
  "raa-lit",
  "raa-math",

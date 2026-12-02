@@ -13,5 +13,6 @@ raa-mesh = { path = "../raa-mesh" }
 raa-pipeline = { path = "../raa-pipeline" }
 
 [dev-dependencies]
+raa-anim = { path = "../raa-anim" }
 raa-math = { workspace = true }
 raa-scene = { workspace = true }
