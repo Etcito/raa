@@ -73,6 +73,16 @@ export async function loadRaa(options = {}) {
   });
 }
 
+/**
+ * The Brotli stream of a WOFF2 font for the `decompressed` field of a `uiCoreCreate` font entry. Needs a loadRaa() that has
+ * resolved (the wasm is instantiated by then).
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array}
+ */
+export function uiWoff2Stream(bytes) {
+  return glue.uiWoff2Stream(bytes);
+}
+
 /** A freed bake refuses every call (S31): `vg.invalid` naming `bake`. */
 function freedError() {
   const error = new Error('bake: the bake was freed');
