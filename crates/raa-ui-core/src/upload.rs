@@ -3,7 +3,9 @@
 //! Colours are LINEAR light, stored straight (not premultiplied). The record layouts are shared
 //! with the stream crate (`raa_ui_stream::layout`); the comments there are the contract.
 use crate::asset_types::{Effect, Paint, RenderItem, RenderList, UiAsset, UiStateName};
-use crate::shape_grid::{ShapeGrid, build_shape_grid, effect_reach};
+use crate::shape_grid::{
+    GridPolicy, ShapeGrid, build_shape_grid, build_shape_grid_with, effect_reach,
+};
 use raa_ui_stream::layout as L;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -79,7 +81,7 @@ pub fn item_margin(item: &RenderItem) -> f64 {
     m + MARGIN_PAD
 }
 
-fn write_paint(out: &mut [f32], base: usize, paint: &Paint) {
+pub fn write_paint(out: &mut [f32], base: usize, paint: &Paint) {
     if let Paint::Solid { color, opacity } = paint {
         out[base + L::PAINT_KIND] = L::PAINT_SOLID as f32;
         out[base + L::PAINT_STOP_COUNT] = 1.0;
@@ -216,6 +218,13 @@ fn write_effect(out: &mut [f32], base: usize, e: &Effect) {
 
 /// The prepared GPU data of an asset: one `ShapeGrid` per item per distinct `RenderList`.
 pub fn prepare_asset(asset: &UiAsset) -> PreparedAsset {
+    prepare_asset_with(asset, false)
+}
+
+/// [`prepare_asset`] with the grid resolution policy: `bounded` cuts every grid at most 4096 cells and no finer than the item's
+/// margin ([`GridPolicy::bounded`]); the distances are the same, the asset block 20 to 400 times smaller. `false` is uaa's
+/// TypeScript behaviour, kept for the parity tests.
+pub fn prepare_asset_with(asset: &UiAsset, bounded: bool) -> PreparedAsset {
     let mut lists: Vec<&RenderList> = Vec::new();
     let mut first_item: HashMap<*const RenderList, usize> = HashMap::new();
     let mut item_count = 0usize;
@@ -242,7 +251,12 @@ pub fn prepare_asset(asset: &UiAsset) -> PreparedAsset {
     for list in lists {
         let mut grids: Vec<ShapeGrid> = Vec::with_capacity(list.items.len());
         for item in &list.items {
-            grids.push(build_shape_grid(item, item_margin(item), 8.0));
+            let margin = item_margin(item);
+            grids.push(if bounded {
+                build_shape_grid_with(item, margin, 8.0, GridPolicy::bounded(margin))
+            } else {
+                build_shape_grid(item, margin, 8.0)
+            });
             let h = i * L::ITEM_HEADER_U32;
             headers[h + L::ITEM_GRID] = i as u32;
             headers[h + L::ITEM_PAINT] = paint as u32;

@@ -1,0 +1,842 @@
+{
+ "fonts": [
+  {
+   "family": "Fredoka",
+   "weight": 700,
+   "file": "fonts/fredoka-700.ttf"
+  },
+  {
+   "family": "SDFM Rounded",
+   "weight": 700,
+   "file": "fonts/fredoka-700.ttf"
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "basic-portrait",
+   "doc": "docs/basic.ui-doc.json",
+   "assets": "ui-assets",
+   "viewport": [
+    360,
+    640,
+    2
+   ],
+   "ops": [
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 400
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "update",
+     "t": 450
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "grid",
+     "animate": true
+    },
+    {
+     "op": "update",
+     "t": 700
+    },
+    {
+     "op": "update",
+     "t": 1200
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "resize",
+     "viewport": [
+      640,
+      360,
+      1
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "resize",
+     "viewport": [
+      360,
+      640,
+      3
+     ]
+    },
+    {
+     "op": "render"
+    }
+   ]
+  },
+  {
+   "name": "basic-landscape-pointer",
+   "doc": "docs/basic.ui-doc.json",
+   "assets": "ui-assets",
+   "viewport": [
+    640,
+    360,
+    2
+   ],
+   "ops": [
+    {
+     "op": "update",
+     "t": 500
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 320,
+      "y": 180
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 320,
+      "y": 180
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 320,
+      "y": 180
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "leave",
+      "x": 0,
+      "y": 0
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "back"
+     }
+    },
+    {
+     "op": "render"
+    }
+   ]
+  },
+  {
+   "name": "hud-portrait",
+   "doc": "hud.ui-doc.json",
+   "assets": ".",
+   "viewport": [
+    390,
+    844,
+    3
+   ],
+   "ops": [
+    {
+     "op": "bind",
+     "values": [
+      0,
+      100,
+      100,
+      1,
+      20,
+      0,
+      0,
+      1,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 16
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      55,
+      100,
+      1,
+      18,
+      3,
+      0,
+      1,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 200
+    },
+    {
+     "op": "bind",
+     "values": [
+      0,
+      15,
+      100,
+      2,
+      12,
+      7,
+      4,
+      2,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 900
+    },
+    {
+     "op": "bind",
+     "values": [
+      0,
+      0,
+      100,
+      2,
+      12,
+      7,
+      0,
+      1,
+      1
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "set",
+     "widget": "round",
+     "props": {
+      "text": "Wave 9"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "resize",
+     "viewport": [
+      844,
+      390,
+      3
+     ]
+    },
+    {
+     "op": "render"
+    }
+   ]
+  },
+  {
+   "name": "hud-landscape",
+   "doc": "hud.ui-doc.json",
+   "assets": ".",
+   "viewport": [
+    844,
+    390,
+    2
+   ],
+   "ops": [
+    {
+     "op": "bind",
+     "values": [
+      0,
+      100,
+      100,
+      1,
+      20,
+      0,
+      0,
+      1,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 16
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      55,
+      100,
+      1,
+      18,
+      3,
+      0,
+      1,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 200
+    },
+    {
+     "op": "bind",
+     "values": [
+      0,
+      15,
+      100,
+      2,
+      12,
+      7,
+      4,
+      2,
+      0
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 900
+    },
+    {
+     "op": "bind",
+     "values": [
+      0,
+      0,
+      100,
+      2,
+      12,
+      7,
+      0,
+      1,
+      1
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "set",
+     "widget": "round",
+     "props": {
+      "text": "Wave 9"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "resize",
+     "viewport": [
+      844,
+      390,
+      3
+     ]
+    },
+    {
+     "op": "render"
+    }
+   ]
+  },
+  {
+   "name": "royal-portrait",
+   "doc": "royal_screens.ui-doc.json",
+   "assets": "royal",
+   "viewport": [
+    390,
+    844,
+    3
+   ],
+   "ops": [
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 50
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 600
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "error",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "credits",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "settings",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "pause",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "result",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "round",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "vote",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "endScreen",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "pause",
+     "animate": true
+    },
+    {
+     "op": "update",
+     "t": 1400
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 2500
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "set",
+     "widget": "title",
+     "props": {
+      "text": "Wrapped Title Test"
+     }
+    },
+    {
+     "op": "set",
+     "widget": "card",
+     "props": {
+      "visible": false
+     }
+    },
+    {
+     "op": "render"
+    }
+   ]
+  },
+  {
+   "name": "royal-landscape",
+   "doc": "royal_screens.ui-doc.json",
+   "assets": "royal",
+   "viewport": [
+    844,
+    390,
+    2
+   ],
+   "ops": [
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 600
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "settings",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "round",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "show",
+     "screen": "pause",
+     "animate": false
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 1000
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "update",
+     "t": 1100
+    },
+    {
+     "op": "render"
+    }
+   ]
+  }
+ ]
+}

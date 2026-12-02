@@ -1,0 +1,807 @@
+//! Port of uaa `src/runtime/ui.ts` (`createUi`): the UI host state (screens, focus, display states, events, animation time),
+//! the draw list and the lowering to the UI stream, in one object the wasm glue wraps. TypeScript keeps only the DOM events.
+use crate::anim::{
+    AnimContext, AnimDirection, AnimSample, IDENTITY_SAMPLE, ViewportSize, anim_done,
+    combine_samples, sample_anim,
+};
+use crate::asset_types::{UiAsset, UiStateName};
+use crate::bind::{BIND_RELAYOUT, BindSource, Binder, WidgetProps, create_binder};
+use crate::common::{UaaError, UaaErrorCode};
+use crate::doc_types::{AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json};
+use crate::draw_list::{DrawListInput, FontLookup, build_draw_list};
+use crate::focus::{WidgetFlags, initial_focus, is_focusable, next_focus};
+use crate::fonts::{Font, UiFont};
+use crate::layout::{LayoutResult, Rect, Viewport, layout_screen};
+use crate::lower::{ATLAS_RANGE_PX, LowerError, LowerSink, Lowerer};
+use raa_ui_stream::{FrameLayout, FrameWriter};
+use std::collections::{HashMap, HashSet};
+
+/// The registry of loaded fonts (uaa `FontRegistry.get`).
+#[derive(Default)]
+pub struct Fonts {
+    fonts: HashMap<(String, u32), Font>,
+}
+
+impl Fonts {
+    pub fn insert(&mut self, font: Font) {
+        self.fonts
+            .insert((font.family().to_string(), font.weight()), font);
+    }
+    pub fn len(&self) -> usize {
+        self.fonts.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+}
+
+impl FontLookup for Fonts {
+    fn get(&self, family: &str, weight: u32) -> Option<&dyn UiFont> {
+        self.fonts
+            .get(&(family.to_string(), weight))
+            .map(|f| f as &dyn UiFont)
+    }
+}
+
+/// Events the host drains with [`UiCore::take_events`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    Action {
+        screen: String,
+        widget: String,
+        action: String,
+    },
+    Back {
+        screen: String,
+    },
+    Focus {
+        screen: String,
+        widget: Option<String>,
+    },
+    Screen {
+        from: Option<String>,
+        to: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerPhase {
+    Move,
+    Down,
+    Up,
+    Leave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UiInput {
+    Nav(NavDir),
+    Activate { down: bool },
+    Back,
+    Pointer { phase: PointerPhase, x: f64, y: f64 },
+}
+
+/// Runtime overrides of one widget (`ui.set`): only the fields given change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PropsPatch {
+    pub text: Option<String>,
+    pub slot_text: Option<Vec<(String, String)>>,
+    pub value: Option<f64>,
+    pub disabled: Option<bool>,
+    pub visible: Option<bool>,
+    pub opacity: Option<f64>,
+    pub fill: Option<String>,
+}
+
+/// The documented options of the UI core: one place for every setting the hosts expose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiOptions {
+    /// The MSDF atlas distance range in px of the 48 px em bitmaps (8 or 16). 16 keeps outlines of up to about 3 px clear of the
+    /// shader's range / 2 clamp (a clamped outline fills the whole glyph quad); 8 is the old renderer's value.
+    pub atlas_range_px: f64,
+    /// The frame buffer capacities (the fixed size of the zero-copy buffer).
+    pub frame: FrameLayout,
+}
+
+impl Default for UiOptions {
+    fn default() -> Self {
+        Self {
+            atlas_range_px: ATLAS_RANGE_PX,
+            frame: FrameLayout {
+                max_batches: 1024,
+                max_instances: 4096,
+                max_glyphs: 8192,
+                max_paints: 256,
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ActiveAnim {
+    widget: String,
+    /// Which spec of the document it is (identity in uaa): 0 screen enter, 1 screen exit, 2..5 widget enter, exit, focus, press.
+    origin: u8,
+    spec: AnimSpec,
+    start_ms: f64,
+    direction: AnimDirection,
+}
+
+pub struct UiCore {
+    doc: UiDoc,
+    assets: HashMap<String, UiAsset>,
+    fonts: Fonts,
+    viewport: Viewport,
+    now: f64,
+    destroyed: bool,
+    /// Per screen: widget id -> child-index path.
+    index: Vec<HashMap<String, Vec<usize>>>,
+    known: HashSet<String>,
+    current: usize,
+    /// Ids of the current screen's widgets in document order.
+    widget_ids: Vec<String>,
+    flags: HashMap<String, WidgetFlags>,
+    layout: LayoutResult,
+    focused: Option<String>,
+    hovered: Option<String>,
+    pressed: Option<String>,
+    anims: Vec<ActiveAnim>,
+    pending_to: Option<usize>,
+    own_props: HashMap<String, WidgetProps>,
+    binder: Option<Binder>,
+    bind_names: Vec<String>,
+    events: Vec<UiEvent>,
+    lowerer: Lowerer,
+    frame: Vec<u32>,
+    frame_layout: FrameLayout,
+    frame_used: usize,
+}
+
+fn walk<'a>(ws: &'a [Widget], out: &mut Vec<&'a Widget>) {
+    for w in ws {
+        out.push(w);
+        walk(&w.children, out);
+    }
+}
+
+fn index_screen(ws: &[Widget], path: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
+    for (i, w) in ws.iter().enumerate() {
+        path.push(i);
+        out.insert(w.id.clone(), path.clone());
+        index_screen(&w.children, path, out);
+        path.pop();
+    }
+}
+
+fn find<'a>(screen: &'a Screen, path: &[usize]) -> &'a Widget {
+    let mut ws = &screen.widgets;
+    let mut w = &ws[path[0]];
+    for &i in &path[1..] {
+        ws = &w.children;
+        w = &ws[i];
+    }
+    w
+}
+
+fn contains(r: &Rect, x: f64, y: f64) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn err_ref(path: &str, msg: String) -> UaaError {
+    UaaError::new(UaaErrorCode::UiDocRef, path, msg)
+}
+
+impl UiCore {
+    /// `doc` must already be validated (`validate_doc::load_ui_doc`); the assets are the loaded ones the document lists.
+    pub fn new(
+        doc_json: &serde_json::Value,
+        assets: HashMap<String, UiAsset>,
+        fonts: Fonts,
+        viewport: Viewport,
+        now_ms: f64,
+        opts: UiOptions,
+    ) -> Result<Self, UaaError> {
+        let doc = from_json(doc_json);
+        let mut index = Vec::new();
+        let mut known = HashSet::new();
+        for s in &doc.screens {
+            let mut m = HashMap::new();
+            index_screen(&s.widgets, &mut Vec::new(), &mut m);
+            known.extend(m.keys().cloned());
+            index.push(m);
+        }
+        let current = doc
+            .screens
+            .iter()
+            .position(|s| s.id == doc.start)
+            .ok_or_else(|| err_ref(&doc.start, format!("unknown screen '{}'", doc.start)))?;
+        let binder = create_binder(&doc, HashMap::new());
+        let bind_names = binder
+            .as_ref()
+            .map(|b| b.names().to_vec())
+            .unwrap_or_default();
+        let layout = layout_screen(&doc, &doc.screens[current], &viewport, &[]);
+        let frame_layout = opts.frame;
+        let mut ui = Self {
+            doc,
+            assets,
+            fonts,
+            viewport,
+            now: now_ms,
+            destroyed: false,
+            index,
+            known,
+            current,
+            widget_ids: Vec::new(),
+            flags: HashMap::new(),
+            layout,
+            focused: None,
+            hovered: None,
+            pressed: None,
+            anims: Vec::new(),
+            pending_to: None,
+            own_props: HashMap::new(),
+            binder,
+            bind_names,
+            events: Vec::new(),
+            lowerer: Lowerer::new(opts.atlas_range_px),
+            frame: vec![0; frame_layout.words()],
+            frame_layout,
+            frame_used: 0,
+        };
+        ui.enter_screen(current, true);
+        Ok(ui)
+    }
+
+    fn props_map(&self) -> &HashMap<String, WidgetProps> {
+        self.binder.as_ref().map_or(&self.own_props, |b| b.props())
+    }
+
+    fn props_map_mut(&mut self) -> &mut HashMap<String, WidgetProps> {
+        match &mut self.binder {
+            Some(b) => b.props_mut(),
+            None => &mut self.own_props,
+        }
+    }
+
+    fn screen(&self) -> &Screen {
+        &self.doc.screens[self.current]
+    }
+
+    fn widget(&self, id: &str) -> Option<&Widget> {
+        let path = self.index[self.current].get(id)?;
+        Some(find(self.screen(), path))
+    }
+
+    fn require_widget(&self, id: &str) -> Result<(), UaaError> {
+        if self.known.contains(id) {
+            Ok(())
+        } else {
+            Err(err_ref(id, format!("unknown widget '{id}'")))
+        }
+    }
+
+    /// Flags from props or the doc; relayout = the visibility changed (or the screen or viewport did).
+    fn refresh(&mut self, relayout: bool) {
+        let mut own: Vec<(String, WidgetFlags)> = Vec::new();
+        let mut hidden = Vec::new();
+        {
+            let props = self.props_map();
+            for id in &self.widget_ids {
+                let w = self.widget(id).expect("widget");
+                let p = props.get(id);
+                let f = WidgetFlags {
+                    visible: p.and_then(|p| p.visible).unwrap_or(true),
+                    disabled: p
+                        .and_then(|p| p.disabled)
+                        .unwrap_or(w.kind == WidgetType::Button && w.disabled == Some(true)),
+                };
+                if !f.visible {
+                    hidden.push(id.clone());
+                }
+                own.push((id.clone(), f));
+            }
+        }
+        if relayout {
+            self.layout = layout_screen(
+                &self.doc,
+                &self.doc.screens[self.current],
+                &self.viewport,
+                &hidden,
+            );
+        }
+        self.flags.clear();
+        for (id, f) in own {
+            let visible = f.visible && self.layout.rects.has(&id);
+            self.flags.insert(
+                id,
+                WidgetFlags {
+                    visible,
+                    disabled: f.disabled,
+                },
+            );
+        }
+        if self
+            .hovered
+            .as_ref()
+            .is_some_and(|h| !self.layout.rects.has(h))
+        {
+            self.hovered = None;
+        }
+        if self
+            .pressed
+            .as_ref()
+            .is_some_and(|h| !self.layout.rects.has(h))
+        {
+            self.pressed = None;
+        }
+    }
+
+    fn focusable(&self, id: &str) -> bool {
+        match (self.widget(id), self.flags.get(id)) {
+            (Some(w), Some(f)) => is_focusable(w, *f),
+            _ => false,
+        }
+    }
+
+    fn play(
+        &mut self,
+        widget: &str,
+        origin: u8,
+        spec: Option<&AnimSpec>,
+        direction: AnimDirection,
+    ) {
+        let Some(spec) = spec else { return };
+        if !self.layout.rects.has(widget) {
+            return;
+        }
+        self.anims
+            .retain(|a| a.widget != widget || a.origin != origin);
+        self.anims.push(ActiveAnim {
+            widget: widget.to_string(),
+            origin,
+            spec: spec.clone(),
+            start_ms: self.now,
+            direction,
+        });
+    }
+
+    /// screen.enter / screen.exit on the top-level widgets, plus every widget's anim.enter / anim.exit.
+    fn play_screen(&mut self, enter: bool) {
+        let direction = if enter {
+            AnimDirection::In
+        } else {
+            AnimDirection::Out
+        };
+        let screen = self.doc.screens[self.current].clone_header();
+        let spec = if enter { screen.enter } else { screen.exit };
+        for id in &screen.top {
+            self.play(id, if enter { 0 } else { 1 }, spec.as_ref(), direction);
+        }
+        let ids = self.widget_ids.clone();
+        for id in &ids {
+            let spec = self.widget(id).and_then(|w| {
+                if enter {
+                    w.anim.enter.clone()
+                } else {
+                    w.anim.exit.clone()
+                }
+            });
+            self.play(id, if enter { 2 } else { 3 }, spec.as_ref(), direction);
+        }
+    }
+
+    fn samples(&self) -> HashMap<String, AnimSample> {
+        let mut out: HashMap<String, AnimSample> = HashMap::new();
+        for a in &self.anims {
+            let Some(rect) = self.layout.rects.get(&a.widget) else {
+                continue;
+            };
+            let ctx = AnimContext {
+                rect: *rect,
+                viewport: ViewportSize {
+                    width: self.viewport.width,
+                    height: self.viewport.height,
+                },
+            };
+            let s = sample_anim(&a.spec, self.now - a.start_ms, &ctx, a.direction);
+            let prev = out.get(&a.widget).copied().unwrap_or(IDENTITY_SAMPLE);
+            out.insert(a.widget.clone(), combine_samples(prev, s));
+        }
+        out
+    }
+
+    fn exits_done(&self) -> bool {
+        self.anims
+            .iter()
+            .all(|a| a.direction == AnimDirection::In || anim_done(&a.spec, self.now - a.start_ms))
+    }
+
+    fn enter_screen(&mut self, to: usize, animate: bool) {
+        self.current = to;
+        self.pending_to = None;
+        self.anims.clear();
+        self.hovered = None;
+        self.pressed = None;
+        let mut all = Vec::new();
+        walk(&self.doc.screens[to].widgets, &mut all);
+        self.widget_ids = all.iter().map(|w| w.id.clone()).collect();
+        self.refresh(true);
+        self.focused = initial_focus(&self.doc.screens[to], &self.flags);
+        if animate {
+            self.play_screen(true);
+        }
+    }
+
+    fn switch_to(&mut self, to: usize, animate: bool) {
+        let from = self.doc.screens[self.current].id.clone();
+        self.enter_screen(to, animate);
+        let id = self.doc.screens[to].id.clone();
+        self.events.push(UiEvent::Screen {
+            from: Some(from),
+            to: id.clone(),
+        });
+        self.events.push(UiEvent::Focus {
+            screen: id,
+            widget: self.focused.clone(),
+        });
+    }
+
+    /// The topmost widget (the last in paint order) whose rect contains the point (CSS px).
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<String> {
+        self.layout
+            .order
+            .iter()
+            .rev()
+            .find(|id| self.layout.rects.get(id).is_some_and(|r| contains(r, x, y)))
+            .cloned()
+    }
+
+    fn display_state(&self, id: &str) -> UiStateName {
+        let (Some(w), Some(f)) = (self.widget(id), self.flags.get(id)) else {
+            return UiStateName::Normal;
+        };
+        if f.disabled {
+            UiStateName::Disabled
+        } else if self.pressed.as_deref() == Some(id) {
+            UiStateName::Pressed
+        } else if self.focused.as_deref() == Some(id) && is_focusable(w, *f) {
+            UiStateName::Focus
+        } else if self.hovered.as_deref() == Some(id) {
+            UiStateName::Hover
+        } else {
+            UiStateName::Normal
+        }
+    }
+
+    fn set_focus(&mut self, id: &str) {
+        self.focused = Some(id.to_string());
+        let spec = self.widget(id).and_then(|w| w.anim.focus.clone());
+        self.play(id, 4, spec.as_ref(), AnimDirection::In);
+        self.events.push(UiEvent::Focus {
+            screen: self.screen().id.clone(),
+            widget: Some(id.to_string()),
+        });
+    }
+
+    fn fire(&mut self, id: &str) {
+        let Some(w) = self.widget(id) else { return };
+        let action = if self.focusable(id) {
+            w.action.clone()
+        } else {
+            None
+        };
+        let Some(action) = action else { return };
+        let spec = w.anim.press.clone();
+        self.play(id, 5, spec.as_ref(), AnimDirection::In);
+        self.events.push(UiEvent::Action {
+            screen: self.screen().id.clone(),
+            widget: id.to_string(),
+            action,
+        });
+    }
+
+    fn pointer(&mut self, phase: PointerPhase, x: f64, y: f64) {
+        if phase == PointerPhase::Leave {
+            self.hovered = None;
+            self.pressed = None;
+            return;
+        }
+        let hit = self.hit_test(x, y);
+        self.hovered = hit.clone();
+        match phase {
+            PointerPhase::Down => {
+                if let Some(h) = hit.filter(|h| self.focusable(h)) {
+                    self.pressed = Some(h.clone());
+                    if self.focused.as_deref() != Some(&h) {
+                        self.set_focus(&h);
+                    }
+                }
+            }
+            PointerPhase::Up => {
+                let was = self.pressed.take();
+                if let Some(w) = was
+                    && hit.as_deref() == Some(&w)
+                {
+                    self.fire(&w);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- the Ui interface ----
+
+    pub fn screen_id(&self) -> &str {
+        &self.screen().id
+    }
+
+    /// Plays the old screen's exit anims, then switches and plays the enter anims (animate: false = instant).
+    pub fn show(&mut self, screen_id: &str, animate: bool) -> Result<(), UaaError> {
+        let to = self
+            .doc
+            .screens
+            .iter()
+            .position(|s| s.id == screen_id)
+            .ok_or_else(|| err_ref(screen_id, format!("unknown screen '{screen_id}'")))?;
+        if to == self.pending_to.unwrap_or(self.current) {
+            return Ok(());
+        }
+        if !animate {
+            self.switch_to(to, false);
+            return Ok(());
+        }
+        if self.pending_to.is_some() {
+            self.pending_to = Some(to);
+            return Ok(());
+        }
+        self.pending_to = Some(to);
+        self.play_screen(false);
+        if self.exits_done() {
+            self.switch_to(to, true);
+        }
+        Ok(())
+    }
+
+    /// Merges props into the widget's runtime props (keyed by widget id, on every screen).
+    pub fn set(&mut self, widget_id: &str, p: PropsPatch) -> Result<(), UaaError> {
+        self.require_widget(widget_id)?;
+        let had = self.props_map().get(widget_id).cloned();
+        let before = had.as_ref().and_then(|h| h.visible).unwrap_or(true);
+        let mut next = had.unwrap_or_default();
+        if p.text.is_some() {
+            next.text = p.text;
+        }
+        if let Some(st) = p.slot_text {
+            next.slot_text = st;
+        }
+        if p.value.is_some() {
+            next.value = p.value;
+        }
+        if p.disabled.is_some() {
+            next.disabled = p.disabled;
+        }
+        if p.visible.is_some() {
+            next.visible = p.visible;
+        }
+        if p.opacity.is_some() {
+            next.opacity = p.opacity;
+        }
+        if p.fill.is_some() {
+            next.fill = p.fill;
+        }
+        let after = next.visible.unwrap_or(true);
+        self.props_map_mut().insert(widget_id.to_string(), next);
+        if self.widget(widget_id).is_some() {
+            self.refresh(before != after);
+        }
+        Ok(())
+    }
+
+    /// Pushes the named values the document binds to; `values[row * names.len() + slot]`.
+    pub fn bind(&mut self, values: &[f64], rows: Option<&HashMap<String, f64>>) {
+        if self.destroyed {
+            return;
+        }
+        let Some(binder) = &mut self.binder else {
+            return;
+        };
+        let src = BindSource {
+            names: &self.bind_names,
+            values,
+            rows,
+        };
+        let mask = binder.apply(&src, self.now);
+        if mask != 0 {
+            self.refresh(mask & BIND_RELAYOUT != 0);
+        }
+    }
+
+    pub fn value_names(&self) -> &[String] {
+        &self.bind_names
+    }
+
+    pub fn unbound_values(&self) -> Vec<String> {
+        self.binder
+            .as_ref()
+            .map(|b| b.missing().to_vec())
+            .unwrap_or_default()
+    }
+
+    pub fn input(&mut self, e: UiInput) {
+        if self.destroyed || self.pending_to.is_some() {
+            return;
+        }
+        match e {
+            UiInput::Nav(dir) => {
+                let from = self.focused.clone().filter(|f| self.layout.rects.has(f));
+                let next = next_focus(
+                    self.screen(),
+                    &self.layout,
+                    &self.flags,
+                    from.as_deref(),
+                    dir,
+                );
+                if let Some(n) = next
+                    && self.focused.as_deref() != Some(&n)
+                {
+                    self.set_focus(&n);
+                }
+            }
+            UiInput::Activate { down } => {
+                if down {
+                    self.pressed = self.focused.clone().filter(|f| self.focusable(f));
+                } else {
+                    let was = self.pressed.take();
+                    if let Some(w) = was
+                        && self.focused.as_deref() == Some(&w)
+                    {
+                        self.fire(&w);
+                    }
+                }
+            }
+            UiInput::Back => {
+                let screen = self.screen().id.clone();
+                self.events.push(UiEvent::Back { screen });
+            }
+            UiInput::Pointer { phase, x, y } => self.pointer(phase, x, y),
+        }
+    }
+
+    /// Advances the animation time and ends a finished screen transition.
+    pub fn update(&mut self, now_ms: f64) {
+        if self.destroyed {
+            return;
+        }
+        self.now = now_ms;
+        if let Some(to) = self.pending_to {
+            if self.exits_done() {
+                self.switch_to(to, true);
+            }
+            return;
+        }
+        let now = self.now;
+        self.anims.retain(|a| !anim_done(&a.spec, now - a.start_ms));
+    }
+
+    pub fn resize(&mut self, v: Viewport) {
+        self.viewport = v;
+        self.refresh(true);
+    }
+
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    pub fn state_of(&self, widget_id: &str) -> Result<UiStateName, UaaError> {
+        self.require_widget(widget_id)?;
+        Ok(self.display_state(widget_id))
+    }
+
+    /// The widget's rect in CSS px; None when hidden or not on the current screen.
+    pub fn rect_of(&self, widget_id: &str) -> Result<Option<Rect>, UaaError> {
+        self.require_widget(widget_id)?;
+        Ok(self.layout.rects.get(widget_id).copied())
+    }
+
+    /// The laid-out widgets of the current screen in paint order: id, widget type and rect in CSS px (the editor's Layers panel
+    /// and selection handles; multiply by the pixel ratio for canvas px).
+    pub fn elements(&self) -> Vec<(String, WidgetType, Rect)> {
+        self.layout
+            .order
+            .iter()
+            .filter_map(|id| {
+                Some((
+                    id.clone(),
+                    self.widget(id)?.kind,
+                    *self.layout.rects.get(id)?,
+                ))
+            })
+            .collect()
+    }
+
+    pub fn take_events(&mut self) -> Vec<UiEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Lowers the current draw list into the fixed frame buffer; the used words are [`Self::frame`].
+    pub fn render(&mut self, sink: &mut dyn LowerSink) -> Result<(), LowerError> {
+        if self.destroyed {
+            return Err(
+                UaaError::new(UaaErrorCode::RendererState, "", "render after destroy").into(),
+            );
+        }
+        let mut states = HashMap::new();
+        for id in &self.widget_ids {
+            states.insert(id.clone(), self.display_state(id));
+        }
+        let anims = self.samples();
+        let list = build_draw_list(&DrawListInput {
+            doc: &self.doc,
+            screen: &self.doc.screens[self.current],
+            layout: &self.layout,
+            assets: &self.assets,
+            fonts: &self.fonts,
+            states: &states,
+            props: self.binder.as_ref().map_or(&self.own_props, |b| b.props()),
+            anims: &anims,
+            viewport: self.viewport,
+        })?;
+        let v = self.viewport;
+        let mut w = FrameWriter::begin(
+            &mut self.frame,
+            self.frame_layout,
+            [v.width as f32, v.height as f32],
+            v.pixel_ratio as f32,
+        )?;
+        self.lowerer.lower(&list, &v, &mut w, sink)?;
+        self.frame_used = w.finish();
+        Ok(())
+    }
+
+    /// The frame buffer (always `frame_layout().words()` long; valid after [`Self::render`]).
+    pub fn frame(&self) -> &[u32] {
+        &self.frame[..self.frame_used]
+    }
+
+    pub fn frame_ptr(&self) -> *const u32 {
+        self.frame.as_ptr()
+    }
+
+    pub fn frame_layout(&self) -> FrameLayout {
+        self.frame_layout
+    }
+
+    pub fn lowerer(&self) -> &Lowerer {
+        &self.lowerer
+    }
+
+    pub fn destroy(&mut self) {
+        self.destroyed = true;
+        self.anims.clear();
+    }
+}
+
+/// The parts of a screen the animation start needs, without borrowing the document.
+struct ScreenHeader {
+    enter: Option<AnimSpec>,
+    exit: Option<AnimSpec>,
+    top: Vec<String>,
+}
+
+trait CloneHeader {
+    fn clone_header(&self) -> ScreenHeader;
+}
+
+impl CloneHeader for Screen {
+    fn clone_header(&self) -> ScreenHeader {
+        ScreenHeader {
+            enter: self.enter.clone(),
+            exit: self.exit.clone(),
+            top: self.widgets.iter().map(|w| w.id.clone()).collect(),
+        }
+    }
+}

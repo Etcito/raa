@@ -21,6 +21,8 @@ pub const BIND_FLAGS: u32 = 2;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WidgetProps {
     pub text: Option<String>,
+    /// Text by slot id (uaa's `text` given as a record); the string `text` applies to the first slot.
+    pub slot_text: Vec<(String, String)>,
     pub value: Option<f64>,
     pub disabled: Option<bool>,
     pub visible: Option<bool>,
