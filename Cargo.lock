@@ -1099,6 +1099,7 @@ dependencies = [
  "raa-tonemap",
  "raa-transmission",
  "raa-ui",
+ "raa-ui-core",
  "raa-ui-stream",
  "raa-vg",
  "raa-web",
