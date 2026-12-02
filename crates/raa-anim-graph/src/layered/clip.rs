@@ -27,6 +27,9 @@ pub struct BakedClip {
     pub frames: Vec<Trs>,
     /// The clip's own `loop` flag (the layers decide how they play it).
     pub looping: bool,
+    /// The load-time retarget scale of a shared `raa.clip` v3 (`H_rig / refPelvisHeight`, raa_anim::retarget);
+    /// 1 for every other clip. A character's stride and speed are the clip's `meta` values times this scale.
+    pub scale: f32,
 }
 
 impl BakedClip {
@@ -54,10 +57,12 @@ impl BakedClip {
             bones,
             frames,
             looping: false,
+            scale: 1.0,
         })
     }
 
-    /// Bakes a `raa.clip` document clip at every tick against `arm` (the armature of its rig).
+    /// Bakes a `raa.clip` document clip at every tick against `arm` (the armature of its rig). A shared v3 clip was
+    /// already retargeted to that rig by `raa_anim::Clip::load` (skeleton mode, raa_anim::retarget).
     pub fn bake(arm: &Armature, name: &str, clip: &raa_anim::Clip) -> Result<BakedClip, String> {
         let n = arm.len();
         let track_bones = clip.track_bones(&arm.rig).map_err(|e| e.to_string())?;
@@ -75,6 +80,7 @@ impl BakedClip {
         }
         let mut baked = BakedClip::new(name, TICK_HZ, clip.length_ticks, n, frames)?;
         baked.looping = clip.looping;
+        baked.scale = clip.retarget_scale;
         Ok(baked)
     }
 

@@ -17,7 +17,7 @@ export type { JiggleWorld, RaaAnimJiggleApi } from './types/jiggle.js';
 
 /** The initialised brick: metadata, selftest, clip loaders, the S19 graph loader, the visual IK namespace and the
  * visual jiggle bones. */
-export interface RaaAnimLoaded extends RaaAnimApi, Pick<RaaAnimClipsApi, 'loadRig' | 'loadClip' | 'sampleClip'>, Pick<RaaAnimGraphApi, 'loadGraph'>, RaaAnimJiggleApi {
+export interface RaaAnimLoaded extends RaaAnimApi, Pick<RaaAnimClipsApi, 'loadRig' | 'loadClip' | 'sampleClip' | 'clipRetargetScale'>, Pick<RaaAnimGraphApi, 'loadGraph'>, RaaAnimJiggleApi {
   readonly ik: RaaAnimIkApi;
 }
 

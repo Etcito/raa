@@ -40,6 +40,11 @@ pub fn load_clip(rig: &AnimationRig, json: &str) -> Result<AnimationClip, AnimEr
     })
 }
 
+/// The load-time retarget scale of a shared raa.clip v3 on the clip's rig (raa_anim::retarget), 1 otherwise.
+pub fn clip_retarget_scale(clip: &AnimationClip) -> f32 {
+    clip.clip.retarget_scale
+}
+
 pub fn sample_clip(clip: &AnimationClip, tick: u32) -> Result<(Pose, [f32; 3]), AnimError> {
     Ok((
         clip.clip.pose_at(&clip.rig, tick)?,
@@ -108,6 +113,11 @@ mod wasm {
     #[wasm_bindgen(js_name = loadClip)]
     pub fn clip(rig: &AnimationRig, json: &str) -> Result<AnimationClip, JsValue> {
         load_clip(rig, json).map_err(error)
+    }
+
+    #[wasm_bindgen(js_name = clipRetargetScale)]
+    pub fn retarget_scale(clip: &AnimationClip) -> f32 {
+        clip_retarget_scale(clip)
     }
 
     #[wasm_bindgen(js_name = sampleClip)]

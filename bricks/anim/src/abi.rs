@@ -3,7 +3,8 @@
 //!
 //! Model: `ae_model_new` (a `raa.rig` or a native `etcito.anim-skeleton` document), `ae_model_clip` (a `raa.clip` or a
 //! native `etcito.anim-clip`, baked to dense ticks; one clip per call), `ae_model_profile` (`etcito.anim-rig`),
-//! `ae_model_graph` (`etcito.anim-graph`), `ae_instance_new(model)`, then per frame `ae_evaluate`. The ABI is the one the
+//! `ae_model_graph` (`etcito.anim-graph`), `ae_instance_new(model)`, then per frame `ae_evaluate`. A shared `raa.clip`
+//! v3 is retargeted to the model's rig inside `ae_model_clip` (raa_anim::retarget); `ae_clip_scale` reads its scale. The ABI is the one the
 //! engine glue already speaks (`ae_abi() == 1`); `ae_max_bones` reports the bone cap.
 
 use raa_anim_graph::layered::{
@@ -163,6 +164,17 @@ pub extern "C" fn ae_model_clip(
                 fail(s, msg)
             }
         }
+    })
+}
+
+/// The load-time retarget scale of clip `clip` (the index `ae_model_clip` returned): `H_rig / refPelvisHeight` for a
+/// shared `raa.clip` v3 with a `retarget` block, 1 for any other clip, -1 for an unknown model or clip. A character's
+/// stride and speed are the clip's `meta` values times this scale.
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_clip_scale(model: u32, clip: u32) -> f32 {
+    with(|s| match s.models.get((model as usize).wrapping_sub(1)) {
+        Some(Some(m)) => m.clips.get(clip as usize).map_or(-1.0, |c| c.scale),
+        _ => -1.0,
     })
 }
 

@@ -1,5 +1,6 @@
 //! S17 clip documents: validation, track identity and S4 canonical writing.
 
+use crate::retarget::{ClipMeta, ClipRetarget, parse_meta, parse_retarget, retarget_tracks};
 use crate::{
     AnimError, JsonValue, Rig,
     json::{parse_clip, pointer_child},
@@ -144,9 +145,12 @@ pub struct ClipTrack {
     pub(crate) runtime: Vec<RuntimeKey>,
 }
 
-/// An S17 clip bound to the rig it names.
+/// An S17 clip bound to the rig it names. Version 3 adds the optional shared-clip blocks `retarget` and `meta`
+/// (crate::retarget); a v2 document refuses them as unknown fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Clip {
+    /// 2 or 3, as loaded (canonical writing keeps it).
+    pub version: u32,
     pub name: String,
     pub rig: String,
     pub length_ticks: u32,
@@ -154,9 +158,15 @@ pub struct Clip {
     pub root_motion: RootMotion,
     pub tracks: Vec<ClipTrack>,
     pub events: Vec<ClipEvent>,
+    /// v3: the skeleton-normalised retarget block; the runtime keys are retargeted to the load rig.
+    pub retarget: Option<ClipRetarget>,
+    /// v3: locomotion numbers at the reference scale.
+    pub meta: Option<ClipMeta>,
+    /// The load-time retarget scale `H_rig / refPelvisHeight` (1 without a retarget block).
+    pub retarget_scale: f32,
 }
 
-const TOP: [&str; 9] = [
+const TOP: [&str; 11] = [
     "format",
     "version",
     "name",
@@ -164,6 +174,8 @@ const TOP: [&str; 9] = [
     "lengthTicks",
     "loop",
     "rootMotion",
+    "retarget",
+    "meta",
     "tracks",
     "events",
 ];
@@ -176,8 +188,21 @@ impl Clip {
         if required(obj, "format", "")? != &JsonValue::String("raa.clip".into()) {
             return Err(error("clip.format", "/format", "expected raa.clip"));
         }
-        if required(obj, "version", "")? != &JsonValue::Number(2.0) {
-            return Err(error("clip.version", "/version", "expected version 2"));
+        let version = match required(obj, "version", "")? {
+            JsonValue::Number(n) if *n == 2.0 => 2,
+            JsonValue::Number(n) if *n == 3.0 => 3,
+            _ => return Err(error("clip.version", "/version", "expected version 2 or 3")),
+        };
+        if version == 2 {
+            for key in ["retarget", "meta"] {
+                if optional(obj, key).is_some() {
+                    return Err(error(
+                        "clip.schema",
+                        &pointer_child("", key),
+                        "unknown field (requires version 3)",
+                    ));
+                }
+            }
         }
         let name = string(required(obj, "name", "")?, "/name")?.to_owned();
         let rig_name = string(required(obj, "rig", "")?, "/rig")?;
@@ -209,9 +234,21 @@ impl Clip {
                 format!("clip rig `{rig_name}` does not match `{}`", rig.name),
             ));
         }
-        let tracks = tracks(track_values, rig)?;
+        let mut tracks = tracks(track_values, rig)?;
         let events = events(optional(obj, "events"))?;
+        let retarget = optional(obj, "retarget")
+            .map(|v| parse_retarget(v, rig))
+            .transpose()?;
+        let meta = optional(obj, "meta").map(parse_meta).transpose()?;
+        let retarget_scale = match &retarget {
+            Some(r) => retarget_tracks(&mut tracks, r, rig)?,
+            None => 1.0,
+        };
         Ok(Self {
+            version,
+            retarget,
+            meta,
+            retarget_scale,
             name,
             rig: rig_name.to_owned(),
             length_ticks,
@@ -246,9 +283,9 @@ impl Clip {
                 ])
             })
             .collect();
-        JsonValue::Object(vec![
+        let mut fields = vec![
             key("format", JsonValue::String("raa.clip".into())),
-            key("version", JsonValue::Number(2.0)),
+            key("version", JsonValue::Number(self.version.into())),
             key("name", JsonValue::String(self.name.clone())),
             key("rig", JsonValue::String(self.rig.clone())),
             key("lengthTicks", JsonValue::Number(self.length_ticks.into())),
@@ -257,9 +294,33 @@ impl Clip {
                 "rootMotion",
                 JsonValue::String(self.root_motion.name().into()),
             ),
-            key("tracks", JsonValue::Array(tracks)),
-            key("events", JsonValue::Array(events)),
-        ])
+        ];
+        if let Some(retarget) = &self.retarget {
+            fields.push(key("retarget", retarget.to_json()));
+        }
+        if let Some(meta) = &self.meta {
+            fields.push(key("meta", meta.to_json()));
+        }
+        fields.push(key("tracks", JsonValue::Array(tracks)));
+        fields.push(key("events", JsonValue::Array(events)));
+        JsonValue::Object(fields)
+    }
+
+    /// The character's stride, metres per cycle: `meta.stride * retarget_scale` (None without `meta.stride`).
+    pub fn stride(&self) -> Option<f32> {
+        self.meta_value(|m| m.stride.as_ref())
+    }
+
+    /// The character's speed, metres per second: `meta.speed * retarget_scale` (None without `meta.speed`).
+    pub fn speed(&self) -> Option<f32> {
+        self.meta_value(|m| m.speed.as_ref())
+    }
+
+    fn meta_value(&self, pick: impl Fn(&ClipMeta) -> Option<&JsonValue>) -> Option<f32> {
+        match self.meta.as_ref().and_then(pick) {
+            Some(JsonValue::Number(n)) => Some(*n as f32 * self.retarget_scale),
+            _ => None,
+        }
     }
 
     /// S4 canonical text, including the final LF.

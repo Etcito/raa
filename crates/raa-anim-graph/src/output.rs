@@ -67,6 +67,10 @@ fn floor(x: f32) -> i64 {
 fn translation(clip: &Clip, track: usize, tick: u32) -> Result<[f32; 3], GraphError> {
     let v = if clip.looping && tick > 0 && tick == clip.length_ticks {
         let once = Clip {
+            version: 2,
+            retarget: None,
+            meta: None,
+            retarget_scale: 1.0,
             name: String::new(),
             rig: String::new(),
             length_ticks: tick,

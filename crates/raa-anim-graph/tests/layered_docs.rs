@@ -119,3 +119,71 @@ fn profile_and_graph_refusals_keep_a_pointer() {
     let e = Graph::from_json("{", &arm, &[]).unwrap_err();
     assert!(e.starts_with("/:"), "{e}");
 }
+
+/// A leg skeleton `humanoid` whose joint positions scale by `k` (equal rest rotations), Z-up root like the game rigs.
+fn leg_rig(k: f64) -> Rig {
+    Rig::load(&format!(
+        r#"{{"format":"raa.rig","version":1,"name":"humanoid","bones":[
+  {{"name":"root","parent":null,"rest":{{"t":[0,0,0],"r":[-0.7071067811865476,0,0,0.7071067811865476],"s":[1,1,1]}}}},
+  {{"name":"pelvis","parent":"root","rest":{{"t":[0,{y},{z}],"r":[0,0,0,1],"s":[1,1,1]}}}},
+  {{"name":"thigh_l","parent":"pelvis","rest":{{"t":[{x},0,0],"r":[0,0,0,1],"s":[1,1,1]}}}},
+  {{"name":"calf_l","parent":"thigh_l","rest":{{"t":[0,0,{c}],"r":[0,0,0,1],"s":[1,1,1]}}}},
+  {{"name":"foot_l","parent":"calf_l","rest":{{"t":[0,0,{f}],"r":[0,0,0,1],"s":[1,1,1]}}}}]}}"#,
+        y = 0.02 * k,
+        z = k,
+        x = 0.1 * k,
+        c = -0.5 * k,
+        f = -0.45 * k
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_shared_clip_drives_two_rigs_of_different_pelvis_height() {
+    let rot = r#"[{"tick":0,"v":[0,0,0,1],"interp":"LINEAR"},{"tick":6,"v":[0.3826834,0,0,0.9238795],"interp":"LINEAR"},{"tick":12,"v":[0,0,0,1],"interp":"LINEAR"}]"#;
+    let text = format!(
+        r#"{{"format":"raa.clip","version":3,"name":"walk","rig":"humanoid","lengthTicks":12,"loop":true,"rootMotion":"none",
+"retarget":{{"mode":"skeleton","refPelvisHeight":1}},"meta":{{"stride":1.4}},
+"tracks":[{{"bone":"pelvis","channel":"translation","keys":[{{"tick":0,"v":[0,0.02,1],"interp":"LINEAR"}},{{"tick":6,"v":[0,0.02,0.9],"interp":"LINEAR"}},{{"tick":12,"v":[0,0.02,1],"interp":"LINEAR"}}]}},
+{{"bone":"thigh_l","channel":"rotation","keys":{rot}}},{{"bone":"calf_l","channel":"rotation","keys":{rot}}}],"events":[]}}"#
+    );
+    let mut feet = Vec::new();
+    let mut rotations = Vec::new();
+    for k in [1.0, 0.75] {
+        let rig = leg_rig(k);
+        let clip = Clip::load(&text, &rig).unwrap();
+        let arm = Armature::from_raa(rig).unwrap();
+        let baked = BakedClip::bake(&arm, "walk", &clip).unwrap();
+        assert!((baked.scale - k as f32).abs() < 1e-6);
+        let graph = Graph::from_json(
+            r#"{"format":"etcito.anim-graph","version":1,"layers":[{"source":{"kind":"clip","clip":"walk"}}]}"#,
+            &arm,
+            &["walk".to_string()],
+        )
+        .unwrap();
+        let mut inst = Instance::new(&arm, &graph);
+        let mut f = Vec::new();
+        let mut r = Vec::new();
+        for _ in 0..10 {
+            inst.evaluate(&graph, &arm, std::slice::from_ref(&baked), &[], &[], 0.05)
+                .unwrap();
+            let m = inst.model()[4];
+            f.push([m[12], m[13], m[14]]);
+            r.push(inst.local().iter().map(|l| l.r).collect::<Vec<_>>());
+        }
+        feet.push(f);
+        rotations.push(r);
+    }
+    for (a, b) in feet[0].iter().zip(&feet[1]) {
+        for c in 0..3 {
+            assert!((a[c] * 0.75 - b[c]).abs() < 1e-5, "{a:?} {b:?}");
+        }
+    }
+    for (a, b) in rotations[0].iter().zip(&rotations[1]) {
+        for (qa, qb) in a.iter().zip(b) {
+            for c in 0..4 {
+                assert!((qa[c] - qb[c]).abs() < 1e-6);
+            }
+        }
+    }
+}

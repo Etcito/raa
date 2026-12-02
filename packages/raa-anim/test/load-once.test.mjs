@@ -26,6 +26,7 @@ test('overlapping callers share animation initialization and can retry a failure
         if (clip.instance !== instance) throw new Error('stale clip');
         return instance;
       };
+      export const clipRetargetScale = () => 1;
       export const selftest = () => null;
       export const loadGraph = () => null;
       export const ik = {};

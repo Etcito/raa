@@ -22,7 +22,9 @@ export interface ClipSample {
  */
 export function loadRig(json: string): AnimationRig;
 /**
- * Load strict S17 raa.clip v2 JSON against this rig, retaining the rig internally.
+ * Load strict S17 raa.clip v2 or v3 JSON against this rig, retaining the rig internally. A v3 clip with a
+ * `retarget` block (shared clip, skeleton mode) is retargeted to this rig at load: translation of the pelvis and
+ * root scaled by H_rig / refPelvisHeight, refBones by their rest length ratio, other translations from the rig rest.
  * Inclusive caps: 3072 tracks (3 x MAX_BONES), 4096 keys/track, 1024 events; excess throws clip.cap
  * without truncation. No additional lengthTicks cap beyond S17 numeric rules.
  */
@@ -38,12 +40,16 @@ export function loadClip(rig: AnimationRig, json: string): AnimationClip;
  * clamped adjacent ticks and are zero after completion. See anim-clips.md.
  */
 export function sampleClip(clip: AnimationClip, tick: number): ClipSample;
+/** The load-time retarget scale H_rig / refPelvisHeight of a shared v3 clip on its rig; 1 without a retarget block. */
+export function clipRetargetScale(clip: AnimationClip): number;
 
 /** Additive surface to intersect with the brick's RaaAnimApi. */
 export interface RaaAnimClipsApi {
   loadRig: typeof loadRig;
   loadClip: typeof loadClip;
   sampleClip: typeof sampleClip;
+  /** Absent from bricks built before raa.clip v3. */
+  clipRetargetScale?: typeof clipRetargetScale;
   selftest(testCase: 'clip-sample', seed: number, ticks: number): {
     case: 'clip-sample'; seed: number; ticks: number; hash: string;
   };

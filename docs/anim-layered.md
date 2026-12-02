@@ -29,7 +29,7 @@ longer recomputes them per solve.
 
 | Format | Meaning |
 |---|---|
-| `raa.rig` v1, `raa.clip` v2 | the modeler's rig and clip documents (S16/S17), baked to dense 30 Hz ticks at load |
+| `raa.rig` v1, `raa.clip` v2 / v3 | the modeler's rig and clip documents (S16/S17), baked to dense 30 Hz ticks at load; v3 = v2 + the optional shared-clip blocks `retarget` and `meta` (below) |
 | `etcito.anim-skeleton` v1, `etcito.anim-clip` v1 | native skeleton and clip, any bone names, up to `MAX_BONES` bones |
 | `etcito.anim-rig` v1 (`Profile`) | named masks (per-bone weights, `base`, `subtree`, `feather`) and named chains (`twoBone`, `aim` with `aimBone`, `axis`, per-bone `weight` and `limitDeg`) |
 | `etcito.anim-graph` v1 (`Graph`) | `params` (16), `goals` (4), `masks`, `layers` (16), `ik` (16); refers to masks and chains by name |
@@ -41,6 +41,40 @@ with a JSON pointer.
 
 Coordinates: metres, quaternions `[x, y, z, w]`, right-handed, column-major matrices. Goals (`weight`, `flags`
 `GOAL_DIRECTION` = 1 / `GOAL_HAS_POLE` = 2, `pos`, `pole`) are in model space.
+
+## Shared clips (`raa.clip` v3, load-time retarget)
+
+A shared clip is one file per animation, authored once for a skeleton (the clip's `rig`, e.g. `humanoid`) and bound
+to every character on it; the characters share bone names and local rest rotations and differ only in joint
+positions. `raa_anim::Clip::load(text, rig)` (crate `raa-anim`, module `retarget`, the single implementation; the
+brick's `ae_model_clip` and raa-anim-js `loadClip` go through it) retargets the prepared runtime keys to `rig`; the
+stored source keys and canonical writing are unchanged.
+
+```json
+"version": 3,
+"retarget": { "mode": "skeleton", "refRig": "soldier", "pelvis": "pelvis", "refPelvisHeight": 0.97,
+              "refBones": { "ik_foot_l": [0, 0.2, 0] } },
+"meta": { "stride": 1.42, "speed": 1.6 }
+```
+
+`mode` is `skeleton` (required); `refRig` (informational) and `pelvis` (default `pelvis`) are optional strings;
+`refPelvisHeight` (> 0, metres) is the model-space rest height (Y) of the pelvis on the reference character;
+`refBones` (optional, bone names of the rig) holds the reference rest local translations of the extra bones whose
+translation the clip animates (IK helpers). `meta.stride` (metres per cycle) and `meta.speed` (m/s), both optional and
+>= 0, are measured at the reference scale. Load-time rule (Unreal's `skeleton` translation mode):
+
+* `s = H_rig / refPelvisHeight`, `H_rig` = model-space Y of the pelvis bone in the rig's rest pose;
+* translation track of a `refBones` bone: values and BEZIER handle offsets times `|rest_rig(bone).t| / |refBones[bone]|`
+  (`s` when either length is below 1e-6);
+* translation track of the pelvis bone or of the rig root: times `s`;
+* translation track of any other bone: ignored, the bone keeps the rig's rest translation (its own bone length);
+* rotation and scale tracks: untouched.
+
+`Clip::retarget_scale` is `s` (1 without `retarget`); `Clip::stride()` / `speed()` are `meta * s`; `BakedClip::scale`
+and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to hosts. Refusals: `clip.retarget`
+(mode, non-positive height, pelvis bone absent from the rig, negative meta), `clip.bone_unknown` (`refBones`),
+`clip.schema` (unknown fields; `retarget`/`meta` in a v2 document). Test: `crates/raa-anim/tests/retarget.rs`,
+`crates/raa-anim-graph/tests/layered_docs.rs` (one clip, two rigs: feet scale, rotations identical).
 
 ## Limits and cost
 
@@ -67,7 +101,7 @@ version compare in `doc.rs`, no unordered collections); the IK trig is in `raa-i
 ## Brick
 
 `bash scripts/build-anim-brick.sh [--out dir]` builds `bricks/anim` (standalone, offline) to `raa-anim.wasm` and checks
-the ABI: no import, exactly the 18 `ae_*` functions of `bricks/anim/src/abi.rs` plus `memory`.
+the ABI: no import, exactly the 19 `ae_*` functions of `bricks/anim/src/abi.rs` plus `memory`.
 
 ## Benchmark and pose check
 

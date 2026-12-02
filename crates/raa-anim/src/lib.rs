@@ -46,5 +46,8 @@ pub use clip::{
     CLIP_CAPS, Channel, Clip, ClipCaps, ClipEvent, ClipKey, ClipTrack, Interp, RootMotion,
 };
 
+pub mod retarget;
+pub use retarget::{ClipMeta, ClipRetarget, rest_height, retarget_scale};
+
 pub mod sample;
 pub use sample::address_tick;
