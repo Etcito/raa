@@ -106,11 +106,12 @@ fn parse_format(format: &str) -> Vec<FormatPart> {
                 };
                 if let Some(which) = which {
                     let digit = token.as_bytes()[prefix];
-                    if token.len() == prefix + 1 && digit.is_ascii_digit() {
+                    if token.len() == prefix + 1 && (digit.is_ascii_digit() || digit == b'm') {
                         if i > at {
                             parts.push(FormatPart::Literal(format[at..i].to_string()));
                         }
-                        let decimals = digit - b'0';
+                        // `m` is the minutes:seconds form (decimals code 255).
+                        let decimals = if digit == b'm' { 255 } else { digit - b'0' };
                         parts.push(if which == b'v' {
                             FormatPart::Value(decimals)
                         } else {
@@ -231,13 +232,28 @@ fn js_number_string(x: f64) -> String {
     format!("{mant}e{sign}{}", exp.abs())
 }
 
+/// A number with `d` decimals, or (d = 255) whole minutes, a colon and two-digit seconds (a negative or non-finite value reads 0:00).
+fn push_number(out: &mut String, x: f64, d: u8) {
+    if d != 255 {
+        push_fixed(out, x, d as u32);
+        return;
+    }
+    let total = if x.is_finite() && x > 0.0 { x.floor() as u64 } else { 0 };
+    push_fixed(out, (total / 60) as f64, 0);
+    out.push(':');
+    if total % 60 < 10 {
+        out.push('0');
+    }
+    push_fixed(out, (total % 60) as f64, 0);
+}
+
 fn format_text(parts: &[FormatPart], v: f64, m: f64, out: &mut String) {
     out.clear();
     for p in parts {
         match p {
             FormatPart::Literal(s) => out.push_str(s),
-            FormatPart::Value(d) => push_fixed(out, v, *d as u32),
-            FormatPart::Max(d) => push_fixed(out, m, *d as u32),
+            FormatPart::Value(d) => push_number(out, v, *d),
+            FormatPart::Max(d) => push_number(out, m, *d),
         }
     }
 }

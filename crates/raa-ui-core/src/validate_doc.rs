@@ -113,10 +113,10 @@ fn re_widget_id(s: &str) -> bool {
 }
 fn re_format_token(s: &str) -> bool {
     if let Some(rest) = s.strip_prefix("value:") {
-        return rest.len() == 1 && (b'0'..=b'6').contains(&rest.as_bytes()[0]);
+        return rest.len() == 1 && ((b'0'..=b'6').contains(&rest.as_bytes()[0]) || rest == "m");
     }
     if let Some(rest) = s.strip_prefix("max:") {
-        return rest.len() == 1 && (b'0'..=b'6').contains(&rest.as_bytes()[0]);
+        return rest.len() == 1 && ((b'0'..=b'6').contains(&rest.as_bytes()[0]) || rest == "m");
     }
     false
 }
