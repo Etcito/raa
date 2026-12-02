@@ -41,6 +41,7 @@ fn bounded_grids_are_exact_and_much_smaller() {
     let dirs = [
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ui-assets"),
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/royal"),
     ];
     let mut report = Vec::new();
     for dir in dirs {
@@ -94,7 +95,7 @@ fn bounded_grids_are_exact_and_much_smaller() {
             report.push((name, before, after));
         }
     }
-    assert!(report.len() >= 10);
+    assert!(report.len() >= 20);
     for (name, before, after) in &report {
         println!("{name}: {before} -> {after} bytes");
         assert!(
