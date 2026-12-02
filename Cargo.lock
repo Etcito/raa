@@ -1384,6 +1384,7 @@ dependencies = [
  "naga",
  "raa-ui-stream",
  "raa-web",
+ "serde_json",
  "wgpu",
 ]
 
