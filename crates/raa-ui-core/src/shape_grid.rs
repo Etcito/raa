@@ -213,24 +213,24 @@ fn average_load(segs: &[f32], w: f64, h: f64, cell: f64, margin: f64, target: f6
 }
 
 /// The smallest cell size with `cols * rows <= MAX_CELLS`.
-fn min_cell(w: f64, h: f64) -> f64 {
-    let mut cell = ((w * h) / MAX_CELLS as f64)
+fn min_cell(w: f64, h: f64, max_cells: usize) -> f64 {
+    let mut cell = ((w * h) / max_cells as f64)
         .sqrt()
-        .max(w / MAX_CELLS as f64)
-        .max(h / MAX_CELLS as f64);
-    while cell_count(w, cell) * cell_count(h, cell) > MAX_CELLS {
+        .max(w / max_cells as f64)
+        .max(h / max_cells as f64);
+    while cell_count(w, cell) * cell_count(h, cell) > max_cells {
         cell *= 1.001;
     }
     cell
 }
 
 /// The cell size whose average load per non-empty cell is closest to target (log bisection).
-fn choose_cell(segs: &[f32], w: f64, h: f64, margin: f64, target: f64) -> f64 {
+fn choose_cell(segs: &[f32], w: f64, h: f64, margin: f64, target: f64, policy: GridPolicy) -> f64 {
     let big = w.max(h);
     if !(big > 0.0) || segs.is_empty() {
         return if big > 0.0 { big } else { 1.0 };
     }
-    let mut lo = min_cell(w, h);
+    let mut lo = min_cell(w, h, policy.max_cells).max(policy.min_cell);
     let mut hi = big;
     let mut best = hi;
     let mut best_err = f64::INFINITY;
@@ -330,6 +330,43 @@ fn centre_winding(
 
 /// The shape grid of an item: every loop edge (closing edge included) of every part.
 pub fn build_shape_grid(item: &RenderItem, margin: f64, target_segs_per_cell: f64) -> ShapeGrid {
+    build_shape_grid_with(item, margin, target_segs_per_cell, GridPolicy::EXACT_PARITY)
+}
+
+/// How finely a grid may be cut. The distance a grid answers is exact for any cell size (a cell lists every
+/// segment within `margin` plus its half-diagonal), so the policy only trades GPU memory against segments per cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridPolicy {
+    /// Upper bound of `cols * rows`.
+    pub max_cells: usize,
+    /// Lower bound of the cell size, in art units. Below about the margin a finer grid cannot shrink the cell lists any
+    /// more (every segment within the margin is in every nearby cell), it only multiplies them.
+    pub min_cell: f64,
+}
+
+impl GridPolicy {
+    /// uaa's TypeScript behaviour (65536 cells, no floor): kept for the parity tests.
+    pub const EXACT_PARITY: GridPolicy = GridPolicy {
+        max_cells: MAX_CELLS,
+        min_cell: 0.0,
+    };
+
+    /// The bounded policy of the game path: at most 4096 cells and cells no finer than the item's margin.
+    pub fn bounded(margin: f64) -> GridPolicy {
+        GridPolicy {
+            max_cells: 4096,
+            min_cell: margin,
+        }
+    }
+}
+
+/// [`build_shape_grid`] with an explicit [`GridPolicy`].
+pub fn build_shape_grid_with(
+    item: &RenderItem,
+    margin: f64,
+    target_segs_per_cell: f64,
+    policy: GridPolicy,
+) -> ShapeGrid {
     let bounds = Box2 {
         min: [item.bounds.min[0] - margin, item.bounds.min[1] - margin],
         max: [item.bounds.max[0] + margin, item.bounds.max[1] + margin],
@@ -367,7 +404,7 @@ pub fn build_shape_grid(item: &RenderItem, margin: f64, target_segs_per_cell: f6
     }
     let w = bounds.max[0] - bounds.min[0];
     let h = bounds.max[1] - bounds.min[1];
-    let cell = choose_cell(&segs, w, h, margin, target_segs_per_cell);
+    let cell = choose_cell(&segs, w, h, margin, target_segs_per_cell, policy);
     let cols = cell_count(w, cell);
     let rows = cell_count(h, cell);
     let reach = reach_of(margin, cell);

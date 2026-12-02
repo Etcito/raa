@@ -125,20 +125,20 @@ fn format_tokens(s: &str) -> Vec<&str> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'{'
-            && let Some(end) = b[i + 1..].iter().position(|c| *c == b'}') {
-                let start = i + 1;
-                let e = start + end;
-                out.push(&s[start..e]);
-                i = e + 1;
-                continue;
-            }
+            && let Some(end) = b[i + 1..].iter().position(|c| *c == b'}')
+        {
+            let start = i + 1;
+            let e = start + end;
+            out.push(&s[start..e]);
+            i = e + 1;
+            continue;
+        }
         i += 1;
     }
     out
 }
 
-#[derive(Clone, Copy)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct NumRange {
     min: Option<f64>,
     max: Option<f64>,
@@ -285,10 +285,11 @@ impl<'a> Checker<'a> {
                 }
                 Some(s) => {
                     if let Some(re) = re
-                        && !re(s) {
-                            self.schema(path, format!("{path} must be {what}"));
-                            return false;
-                        }
+                        && !re(s)
+                    {
+                        self.schema(path, format!("{path} must be {what}"));
+                        return false;
+                    }
                     true
                 }
             },
@@ -310,9 +311,10 @@ impl<'a> Checker<'a> {
     fn one_of(&mut self, v: Option<&J>, path: &str, list: &[&str]) -> bool {
         if let Some(x) = v
             && let Some(s) = x.as_str()
-                && list.contains(&s) {
-                    return true;
-                }
+            && list.contains(&s)
+        {
+            return true;
+        }
         let msg = if v.is_none() {
             format!("{path} is missing")
         } else {
@@ -641,14 +643,15 @@ impl<'a> Checker<'a> {
             return false;
         }
         if let Some(t) = typev.and_then(J::as_str)
-            && !types.contains(&t) {
-                let pp = key(p, k);
-                self.schema(
-                    &pp,
-                    format!("{pp} applies only to {} widgets, not {t}", types.join(", ")),
-                );
-                return false;
-            }
+            && !types.contains(&t)
+        {
+            let pp = key(p, k);
+            self.schema(
+                &pp,
+                format!("{pp} applies only to {} widgets, not {t}", types.join(", ")),
+            );
+            return false;
+        }
         true
     }
 
@@ -1049,9 +1052,10 @@ pub(crate) fn validate_doc_ordered(
             }
             c.listed.insert(id.to_string());
             if let Some(map) = c.assets
-                && !map.contains_key(id) {
-                    c.reff(&p, format!("{p}: the asset \"{id}\" is not loaded"));
-                }
+                && !map.contains_key(id)
+            {
+                c.reff(&p, format!("{p}: the asset \"{id}\" is not loaded"));
+            }
         }
     }
     let mut value_names: HashSet<String> = HashSet::new();
@@ -1109,12 +1113,14 @@ pub(crate) fn validate_doc_ordered(
         }
     }
     if let Some(start) = v.get("start").and_then(J::as_str)
-        && v.get("screens").map(J::is_arr).unwrap_or(false) && !screen_ids.contains(start) {
-            c.schema(
-                "start",
-                format!("start must name a screen, and there is no screen \"{start}\""),
-            );
-        }
+        && v.get("screens").map(J::is_arr).unwrap_or(false)
+        && !screen_ids.contains(start)
+    {
+        c.schema(
+            "start",
+            format!("start must name a screen, and there is no screen \"{start}\""),
+        );
+    }
     c.asset_refs();
     let names = std::mem::take(&mut c.names);
     for n in names {

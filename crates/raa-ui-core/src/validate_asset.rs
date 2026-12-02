@@ -759,10 +759,11 @@ impl Checker {
                 }
                 Some(s) => {
                     if let Some(re) = re
-                        && !re(s) {
-                            self.schema(path, format!("{path} must be {what}"));
-                            return false;
-                        }
+                        && !re(s)
+                    {
+                        self.schema(path, format!("{path} must be {what}"));
+                        return false;
+                    }
                     true
                 }
             },
@@ -776,9 +777,10 @@ impl Checker {
     fn one_of(&mut self, v: Option<&J>, path: &str, list: &[&str]) -> bool {
         if let Some(x) = v
             && let Some(s) = x.as_str()
-                && list.contains(&s) {
-                    return true;
-                }
+            && list.contains(&s)
+        {
+            return true;
+        }
         let msg = if v.is_none() {
             format!("{path} is missing")
         } else {
@@ -1174,10 +1176,10 @@ impl Checker {
                             || b.min[1] < f.min[1]
                             || b.max[0] > f.max[0]
                             || b.max[1] > f.max[1])
-                        {
-                            let pp = key(&p, "box");
-                            c.schema(&pp, format!("{pp} must lie inside the frame"));
-                        }
+                    {
+                        let pp = key(&p, "box");
+                        c.schema(&pp, format!("{pp} must lie inside the frame"));
+                    }
                     let fp = key(&p, "font");
                     c.fields(o.get("font"), &fp, &["family", "weight"], |c, f| {
                         let fam = key(&fp, "family");
@@ -1351,10 +1353,11 @@ impl Checker {
                 }
                 let frame = c.boxv(o.get("frame"), &key(path, "frame"), true);
                 if let Some(f) = frame.as_ref()
-                    && (f.w <= 0.0 || f.h <= 0.0) {
-                        let pp = key(path, "frame");
-                        c.schema(&pp, format!("{pp} must have a positive width and height"));
-                    }
+                    && (f.w <= 0.0 || f.h <= 0.0)
+                {
+                    let pp = key(path, "frame");
+                    c.schema(&pp, format!("{pp} must have a positive width and height"));
+                }
                 c.num(
                     o.get("tolerance"),
                     &key(path, "tolerance"),
@@ -1514,9 +1517,11 @@ fn read_frame(v: &J) -> Option<Frame> {
         let mut c = Checker::new();
         let f = c.boxv(b, "", true);
         if let (Some(f), true) = (f, c.issues.is_empty())
-            && f.w > 0.0 && f.h > 0.0 {
-                return Some(f);
-            }
+            && f.w > 0.0
+            && f.h > 0.0
+        {
+            return Some(f);
+        }
     }
     None
 }
@@ -1524,13 +1529,16 @@ fn read_frame(v: &J) -> Option<Frame> {
 pub(crate) fn validate_ordered(json: &J, byte_length: Option<usize>) -> Vec<UaaIssue> {
     let mut c = Checker::new();
     if let Some(n) = byte_length
-        && n > MAX_BYTES {
-            c.add(
-                UaaErrorCode::UiAssetLimit,
-                "",
-                format!("The UI asset file is {n} bytes, more than the limit of {MAX_BYTES} bytes (2 MB)"),
-            );
-        }
+        && n > MAX_BYTES
+    {
+        c.add(
+            UaaErrorCode::UiAssetLimit,
+            "",
+            format!(
+                "The UI asset file is {n} bytes, more than the limit of {MAX_BYTES} bytes (2 MB)"
+            ),
+        );
+    }
     if !json.is_obj() {
         c.schema("", "The UI asset file must be a JSON object");
         return c.issues;
