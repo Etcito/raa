@@ -53,6 +53,18 @@ pub trait WebApp {
     fn resize(&mut self, _gpu: &GpuContext, _size: (u32, u32)) {}
 }
 
+/// A pass that draws over the presented frame, after the graph and after the retained-frame copy
+/// (so retained and predicted frames stay free of it). Implemented by the UI brick (`raa-ui`).
+pub trait PresentOverlay {
+    /// Records the overlay draws onto `view`, the frame about to be presented (`size` in px).
+    fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    );
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use js::{error_to_js, stats_to_js};
 #[cfg(target_arch = "wasm32")]

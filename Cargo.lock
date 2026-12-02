@@ -1095,6 +1095,8 @@ dependencies = [
  "raa-taa",
  "raa-tonemap",
  "raa-transmission",
+ "raa-ui",
+ "raa-ui-stream",
  "raa-vg",
  "raa-web",
  "serde_json",
@@ -1377,6 +1379,7 @@ dependencies = [
  "bytemuck",
  "naga",
  "raa-ui-stream",
+ "raa-web",
  "wgpu",
 ]
 

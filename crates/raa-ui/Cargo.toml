@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 raa-ui-stream = { path = "../raa-ui-stream" }
+raa-web = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = "1"
 

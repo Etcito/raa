@@ -691,3 +691,13 @@ impl UiBrick {
         self.stats.frames_drawn += 1;
     }
 }
+
+/// The brick shared between the engine (which feeds it) and the runtime (which draws it).
+#[derive(Clone)]
+pub struct SharedUi(pub std::rc::Rc<std::cell::RefCell<UiBrick>>);
+
+impl raa_web::PresentOverlay for SharedUi {
+    fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, size: (u32, u32)) {
+        self.0.borrow_mut().encode(encoder, view, size);
+    }
+}

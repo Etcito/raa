@@ -138,7 +138,7 @@ impl EngineState {
 
 type Shared = Rc<RefCell<Option<EngineState>>>;
 
-fn js_err(e: &RaaError) -> JsValue {
+pub(crate) fn js_err(e: &RaaError) -> JsValue {
     error_to_js(e)
 }
 
@@ -411,11 +411,18 @@ pub struct Engine {
     browser_prediction: Option<crate::prediction_browser::BrowserPrediction>,
     state: Shared,
     pub(crate) viewport: (u32, u32),
+    /// The UI brick (api/m40_ui.rs), created by `uiInit`.
+    pub(crate) ui: Option<std::rc::Rc<std::cell::RefCell<raa_ui::UiBrick>>>,
 }
 
 impl Engine {
     pub(crate) fn capture_runtime(&self) -> Result<&WebRuntime, JsValue> {
         self.runtime.as_ref().ok_or_else(disposed)
+    }
+
+    /// The live runtime for api files outside this module (same refusals as `runtime`).
+    pub(crate) fn live_runtime(&mut self) -> Result<&mut WebRuntime, JsValue> {
+        self.runtime()
     }
 
     fn runtime(&mut self) -> Result<&mut WebRuntime, JsValue> {
@@ -825,6 +832,7 @@ impl Engine {
             camera_prediction: None,
             camera_submission: None,
             camera_recorded: 0,
+            ui: None,
             camera_presented: 0,
             prediction_source_tick: None,
             learned_prediction: None,

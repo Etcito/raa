@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 raa-impostor = { path = "../raa-impostor" }
 raa-core = { workspace = true }
 raa-web = { workspace = true }
+raa-ui = { path = "../raa-ui" }
+raa-ui-stream = { path = "../raa-ui-stream" }
 raa-math = { workspace = true }
 raa-geom = { workspace = true }
 raa-material = { workspace = true }

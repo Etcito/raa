@@ -171,6 +171,7 @@ pub struct WebRuntime {
     ready_real: Option<RetainedReal>,
     prediction: Option<RetainedPrediction>,
     prediction_timing: Option<PredictionTiming>,
+    overlay: Option<Box<dyn crate::PresentOverlay>>,
 }
 
 impl WebRuntime {
@@ -230,6 +231,7 @@ impl WebRuntime {
             ready_real: None,
             prediction: None,
             prediction_timing: None,
+            overlay: None,
         })
     }
 
@@ -281,7 +283,11 @@ impl WebRuntime {
         let commands = self
             .graph
             .execute(&self.gpu, &frame.view, self.surface.size())?;
-        self.submit([commands], timing.as_deref_mut());
+        let overlay = self.encode_overlay(&frame.view);
+        self.submit(
+            std::iter::once(commands).chain(overlay),
+            timing.as_deref_mut(),
+        );
         if let Some(timing) = &mut timing {
             timing.present_selected_ms = Some(self.performance.now());
         }
@@ -295,6 +301,29 @@ impl WebRuntime {
             self.allocs_last_frame = Some(probe().saturating_sub(before));
         }
         Ok(())
+    }
+
+    /// Installs (or removes) the overlay drawn over every presented frame.
+    pub fn set_present_overlay(&mut self, overlay: Option<Box<dyn crate::PresentOverlay>>) {
+        self.overlay = overlay;
+    }
+
+    /// The surface's texture format (the overlay's present pass targets it).
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface.format()
+    }
+
+    /// The overlay draws of this frame, recorded into their own command buffer.
+    fn encode_overlay(&mut self, view: &wgpu::TextureView) -> Option<wgpu::CommandBuffer> {
+        let overlay = self.overlay.as_mut()?;
+        let mut encoder =
+            self.gpu
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("raa-ui-overlay"),
+                });
+        overlay.encode(&mut encoder, view, self.surface.size());
+        Some(encoder.finish())
     }
 
     pub fn supports_split_presentation(&self) -> bool {
@@ -650,6 +679,9 @@ impl WebRuntime {
                 frame.texture().as_image_copy(),
                 texture.size(),
             );
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.encode(&mut encoder, &frame.view, self.surface.size());
         }
         self.gpu.queue().submit([encoder.finish()]);
         frame.present();
