@@ -28,3 +28,96 @@ export interface Engine {
   uiClear(): void;
   uiStats(): UiStats;
 }
+
+// ---- The UI runtime in wasm (crates/raa-ui-core, bindings crates/raa-js/src/api/m41_ui_core.rs) ----
+// uaa's createUi in Rust: the document, layout, focus, bindings, animations, draw list and the lowering to the stream run
+// inside the wasm and feed the brick directly (no command buffer crosses the JS boundary). The host keeps the DOM events,
+// the fetches of the asset / document / font files, and (for WOFF2) the Brotli inflate.
+
+export interface UiViewport {
+  /** CSS px. */
+  width: number;
+  height: number;
+  pixelRatio: number;
+  safeArea?: { top: number; right: number; bottom: number; left: number };
+}
+
+export interface UiFontEntry {
+  family: string;
+  weight: number;
+  /** TrueType/OpenType bytes, or a WOFF2 file (then `decompressed` is required). */
+  bytes: Uint8Array;
+  /** WOFF2 only: the inflated Brotli stream of `uiWoff2Stream(bytes)` (`new Response(new Blob([s]).stream().pipeThrough(new DecompressionStream('brotli')))`). */
+  decompressed?: Uint8Array;
+}
+
+export interface UiCoreConfig {
+  /** Text of the `.ui-doc.json`. */
+  doc: string;
+  /** Texts of the `.ui.json` assets the document lists. */
+  assets: string[];
+  fonts: UiFontEntry[];
+  viewport: UiViewport;
+  nowMs?: number;
+  /**
+   * MSDF atlas distance range in px of the 48 px em glyph bitmaps. The one documented text-quality setting: 16 (default)
+   * keeps outlines of up to about 3 px clear of the shader's range / 2 clamp (a clamped outline fills the whole glyph quad);
+   * 8 is the old renderer's value.
+   */
+  atlasRangePx?: number;
+}
+
+export interface UiCoreProps {
+  /** A string applies to the first text slot (or a label); a record goes by slot id. */
+  text?: string | Record<string, string>;
+  value?: number;
+  disabled?: boolean;
+  visible?: boolean;
+  opacity?: number;
+  fill?: string;
+}
+
+export type UiCoreEvent =
+  | { kind: 'action'; screen: string; widget: string; action: string }
+  | { kind: 'back'; screen: string }
+  | { kind: 'focus'; screen: string; widget: string | null }
+  | { kind: 'screen'; from: string | null; to: string };
+
+/** One laid-out widget of the current screen, CSS px (multiply by the pixel ratio for canvas px). */
+export interface UiCoreElement {
+  id: string;
+  type: 'button' | 'panel' | 'badge' | 'icon' | 'label' | 'progress' | 'list' | 'group';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The compressed table stream of a WOFF2 file, for the host to inflate. */
+export function uiWoff2Stream(bytes: Uint8Array): Uint8Array;
+
+export interface Engine {
+  /** Creates the runtime (and the brick when needed); replaces a previous one. Throws on an invalid document, asset or font. */
+  uiCoreCreate(config: UiCoreConfig): void;
+  uiCoreDestroy(): void;
+  /** Lowers the current screen and hands it to the brick; drawn at every present until `uiClear` / `uiCoreDestroy`. Works while the 3D simulation is paused. */
+  uiCoreRender(): void;
+  uiCoreUpdate(nowMs: number): void;
+  uiCoreResize(viewport: UiViewport): void;
+  uiCoreShow(screen: string, animate: boolean): void;
+  uiCoreSet(widget: string, props: UiCoreProps): void;
+  /** Values in `uiCoreValueNames()` order (row 0). */
+  uiCoreBind(values: Float64Array): void;
+  uiCoreValueNames(): string[];
+  uiCoreInput(kind: 'nav' | 'activate' | 'back' | 'pointer', arg: string, x: number, y: number): void;
+  uiCoreEvents(): UiCoreEvent[];
+  uiCoreScreen(): string;
+  uiCoreFocused(): string | undefined;
+  uiCoreStateOf(widget: string): 'normal' | 'hover' | 'pressed' | 'disabled' | 'focus';
+  /** `[x, y, w, h]` CSS px, undefined when hidden or not on the current screen. */
+  uiCoreRect(widget: string): [number, number, number, number] | undefined;
+  /** Topmost widget at a CSS px point (the editor's picking). */
+  uiCoreHit(x: number, y: number): string | undefined;
+  /** The laid-out widgets in paint order: the Layers panel list and the selection handles of the editor's gameUI mode. */
+  uiCoreElements(): UiCoreElement[];
+}

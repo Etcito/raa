@@ -413,6 +413,8 @@ pub struct Engine {
     pub(crate) viewport: (u32, u32),
     /// The UI brick (api/m40_ui.rs), created by `uiInit`.
     pub(crate) ui: Option<std::rc::Rc<std::cell::RefCell<raa_ui::UiBrick>>>,
+    /// The UI runtime (api/m41_ui_core.rs), created by `uiCoreCreate`.
+    pub(crate) ui_core: Option<raa_ui_core::ui::UiCore>,
 }
 
 impl Engine {
@@ -833,6 +835,7 @@ impl Engine {
             camera_submission: None,
             camera_recorded: 0,
             ui: None,
+            ui_core: None,
             camera_presented: 0,
             prediction_source_tick: None,
             learned_prediction: None,

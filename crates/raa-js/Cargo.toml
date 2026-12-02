@@ -17,6 +17,7 @@ raa-core = { workspace = true }
 raa-web = { workspace = true }
 raa-ui = { path = "../raa-ui" }
 raa-ui-stream = { path = "../raa-ui-stream" }
+raa-ui-core = { path = "../raa-ui-core" }
 raa-math = { workspace = true }
 raa-geom = { workspace = true }
 raa-material = { workspace = true }

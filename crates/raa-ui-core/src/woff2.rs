@@ -394,3 +394,17 @@ pub fn decode_woff2(bytes: &[u8], decompress: &BrotliDecompress<'_>) -> Result<V
     // Keep the decompressed stream alive only through the table copies.
     Ok(build_sfnt(flavor, &tables))
 }
+
+/// The Brotli-compressed table stream of a WOFF2 file: hosts inflate it themselves (the platform's `DecompressionStream` is
+/// asynchronous) and hand the result back, so no Brotli decoder is linked into the wasm.
+pub fn woff2_compressed_stream(bytes: &[u8]) -> Result<Vec<u8>, UaaError> {
+    let captured = std::cell::RefCell::new(None);
+    let r = decode_woff2(bytes, &|s| {
+        *captured.borrow_mut() = Some(s.to_vec());
+        Err("captured".to_string())
+    });
+    match captured.into_inner() {
+        Some(s) => Ok(s),
+        None => Err(r.err().expect("no stream means a header error")),
+    }
+}
