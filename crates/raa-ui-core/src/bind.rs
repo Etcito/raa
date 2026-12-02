@@ -45,6 +45,7 @@ enum FormatPart {
 struct Cond {
     spec: BindCondition,
     slot: i32,
+    of_slot: i32,
     base: f64,
 }
 
@@ -313,6 +314,7 @@ pub fn create_binder(doc: &UiDoc, props: HashMap<String, WidgetProps>) -> Option
                 cond: spec.visible_when.clone().map(|c| Cond {
                     spec: c,
                     slot: -1,
+                    of_slot: -1,
                     base: 0.0,
                 }),
                 seen: false,
@@ -405,6 +407,7 @@ impl Binder {
             e.base = row_base(e.spec.scope.as_deref());
             if let Some(cond) = &mut e.cond {
                 cond.slot = find(cond.spec.value.as_ref(), missing);
+                cond.of_slot = find(cond.spec.of.as_ref(), missing);
                 cond.base = row_base(cond.spec.scope.as_deref().or(e.spec.scope.as_deref()));
             }
             e.seen = false;
@@ -457,7 +460,11 @@ impl Binder {
             }
             if let Some(cond) = &e.cond {
                 let c = &cond.spec;
-                let cv = read(values, cond.base, cond.slot);
+                let mut cv = read(values, cond.base, cond.slot);
+                if c.of.is_some() {
+                    let of = read(values, cond.base, cond.of_slot);
+                    cv = if of > 0.0 { cv / of } else { 0.0 };
+                }
                 if (c.equals.is_some() && cv != c.equals.unwrap())
                     || (c.min.is_some() && cv < c.min.unwrap())
                     || (c.max.is_some() && cv > c.max.unwrap())

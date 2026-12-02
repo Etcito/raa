@@ -40,9 +40,11 @@ fn layout_place(
     size_px: f64,
     bx: &Rect,
     align: Align3,
+    spacing_em: f64,
     line: &mut PlacedLine,
 ) -> Result<(), UaaError> {
     let k = size_px / font.units_per_em();
+    let spacing = spacing_em * size_px;
     line.glyphs.clear();
     let mut pen = 0.0;
     let mut prev: Option<u32> = None;
@@ -62,10 +64,14 @@ fn layout_place(
         };
         line.glyphs.push(LineGlyph { cp, x: pen });
         let pair = prev.map_or(0.0, |p| font.kerning(p, glyph.index));
-        pen += (glyph.advance + pair) * k;
+        pen += (glyph.advance + pair) * k + spacing;
         prev = Some(glyph.index);
     }
-    let width = if line.glyphs.is_empty() { 0.0 } else { pen };
+    let width = if line.glyphs.is_empty() {
+        0.0
+    } else {
+        pen - spacing
+    };
     let scale = if width > 0.0 {
         (bx.w / width).min(1.0)
     } else {
@@ -376,6 +382,7 @@ fn asset_command<'c, 'a>(
             slot.size * mapping.scale_at(centre),
             &slot_box_px_rect(&mapping, slot),
             slot_align(slot.align),
+            0.0,
             line,
         )?;
         line.slot = i;
@@ -514,6 +521,13 @@ pub fn for_each_command<'a>(
                 if text.is_empty() {
                     continue;
                 }
+                let upper;
+                let text = if widget.uppercase == Some(true) {
+                    upper = text.to_uppercase();
+                    upper.as_str()
+                } else {
+                    text
+                };
                 let spec = widget.font.as_ref().expect("label font");
                 let font = require_font(input.fonts, &spec.family, spec.weight as u32, id)?;
                 if lines.is_empty() {
@@ -526,6 +540,7 @@ pub fn for_each_command<'a>(
                     widget.size.unwrap_or(0.0) * dp_to_px,
                     &rect,
                     align,
+                    widget.tracking.unwrap_or(0.0),
                     &mut lines[0],
                 )?;
                 visit(&DrawCommand::Text(TextCommand {

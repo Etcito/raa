@@ -846,14 +846,21 @@ impl UiCore {
             for w in all {
                 if let Some(f) = &w.font {
                     // The label's own text and the literal characters of its binding format.
+                    let up = |s: &str| {
+                        if w.uppercase == Some(true) {
+                            s.to_uppercase()
+                        } else {
+                            s.to_string()
+                        }
+                    };
                     add(
                         &mut texts,
                         &f.family,
                         f.weight as u32,
-                        w.text.as_deref().unwrap_or(""),
+                        &up(w.text.as_deref().unwrap_or("")),
                     );
                     if let Some(fmt) = w.bind.as_ref().and_then(|b| b.format.as_deref()) {
-                        add(&mut texts, &f.family, f.weight as u32, fmt);
+                        add(&mut texts, &f.family, f.weight as u32, &up(fmt));
                     }
                 }
                 let asset_ids = [w.asset.as_deref(), w.track.as_deref(), w.fill.as_deref()];

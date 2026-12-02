@@ -34,7 +34,7 @@ const BIND_KEYS: &[&str] = &[
     "timed",
     "transform",
 ];
-const COND_KEYS: &[&str] = &["value", "scope", "equals", "min", "max"];
+const COND_KEYS: &[&str] = &["value", "scope", "of", "equals", "min", "max"];
 const TEXT_TYPES: &[&str] = &["label", "button", "badge", "panel"];
 const SCREEN_KEYS: &[&str] = &["id", "initialFocus", "enter", "exit", "widgets"];
 const RECT_KEYS: &[&str] = &["anchorMin", "anchorMax", "offsetMin", "offsetMax", "pivot"];
@@ -70,7 +70,7 @@ fn type_keys(t: &str) -> &'static [&'static str] {
         "badge" => &["asset", "text"],
         "icon" => &["asset"],
         "label" => &[
-            "text", "font", "size", "color", "align", "outline", "shadow",
+            "text", "font", "size", "color", "align", "outline", "shadow", "tracking", "uppercase",
         ],
         "progress" => &["track", "fill", "value"],
         "list" => &["direction", "spacing", "itemSize", "columns", "wrap"],
@@ -506,6 +506,8 @@ impl<'a> Checker<'a> {
                     },
                 );
                 self.color(o.get("color"), &k("color"));
+                self.num(o.get("tracking"), &k("tracking"), NumRange::default());
+                self.boolv(o.get("uppercase"), &k("uppercase"));
                 self.one_of(o.get("align"), &k("align"), ALIGNS);
                 if o.get("outline").is_some() {
                     let op = k("outline");
@@ -615,6 +617,9 @@ impl<'a> Checker<'a> {
     fn condition(&mut self, v: Option<&'a J>, path: &str) {
         self.fields(v, path, COND_KEYS, |c, o| {
             c.value_name(o.get("value"), &key(path, "value"));
+            if o.get("of").is_some() {
+                c.value_name(o.get("of"), &key(path, "of"));
+            }
             if o.get("scope").is_some() {
                 c.strv(
                     o.get("scope"),

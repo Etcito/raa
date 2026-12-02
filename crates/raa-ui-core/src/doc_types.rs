@@ -102,6 +102,8 @@ pub struct FontSpec {
 pub struct BindCondition {
     pub value: Option<String>,
     pub scope: Option<String>,
+    /// Another value: the tests then read value / of (0 when `of` is not positive).
+    pub of: Option<String>,
     pub equals: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -246,6 +248,10 @@ pub struct Widget {
     pub align: Option<DocAlign>,
     pub outline: Option<LabelOutline>,
     pub shadow: Option<LabelShadow>,
+    /// Letter-spacing in em (added after every glyph advance).
+    pub tracking: Option<f64>,
+    /// Draw the text in upper case.
+    pub uppercase: Option<bool>,
 
     // progress
     pub track: Option<String>,
@@ -390,6 +396,7 @@ fn bind_condition(v: &Value) -> BindCondition {
     BindCondition {
         value: opt_s(&v["value"]),
         scope: opt_s(&v["scope"]),
+        of: opt_s(&v["of"]),
         equals: opt_f(&v["equals"]),
         min: opt_f(&v["min"]),
         max: opt_f(&v["max"]),
@@ -556,6 +563,8 @@ fn widget(v: &Value) -> Widget {
         },
         outline,
         shadow,
+        tracking: opt_f(&v["tracking"]),
+        uppercase: v["uppercase"].as_bool(),
         track: opt_s(&v["track"]),
         fill: opt_s(&v["fill"]),
         value: opt_f(&v["value"]),
