@@ -5,7 +5,7 @@ use crate::anim::AnimSample;
 use crate::asset_types::{RenderList, TextSlotDef, UiAsset, UiStateName};
 use crate::bind::WidgetProps;
 use crate::common::{Affine2, UaaError, UaaErrorCode};
-use crate::doc_types::{DocAlign, Screen, UiDoc, Widget, WidgetType};
+use crate::doc_types::{DocAlign, ImageFit, Screen, UiDoc, Widget, WidgetType};
 use crate::fonts::UiFont;
 use crate::layout::{LayoutResult, Orientation, Rect, Viewport};
 use crate::lower::LowerError;
@@ -138,9 +138,24 @@ pub struct TextCommand<'c, 'a> {
     pub clip: Option<Rect>,
 }
 
+/// An image widget: the decoded file placed in `rect` (CSS px) by `fit` and `anchor`.
+pub struct ImageCommand<'a> {
+    pub widget: &'a str,
+    pub file: &'a str,
+    pub rect: Rect,
+    pub fit: ImageFit,
+    pub anchor: [f64; 2],
+    /// `#rrggbb` multiplied into the image colour.
+    pub tint: &'a str,
+    pub opacity: f64,
+    pub transform: Affine2,
+    pub clip: Option<Rect>,
+}
+
 pub enum DrawCommand<'c, 'a> {
     Asset(AssetCommand<'c, 'a>),
     Text(TextCommand<'c, 'a>),
+    Image(ImageCommand<'a>),
 }
 
 /// The font lookup of the draw list (uaa `FontRegistry.get`).
@@ -211,6 +226,7 @@ pub struct DrawListInput<'a> {
     pub layout: &'a LayoutResult,
     pub assets: &'a HashMap<String, UiAsset>,
     pub fonts: &'a dyn FontLookup,
+    pub images: &'a HashMap<String, crate::common::ImageData>,
     pub states: &'a HashMap<String, UiStateName>,
     pub props: &'a HashMap<String, WidgetProps>,
     /// A sample per widget with an active animation (None otherwise).
@@ -559,6 +575,22 @@ pub fn for_each_command<'a>(
                         opacity: s.opacity,
                     }),
                     opacity: ctx.opacity,
+                    transform: ctx.transform,
+                    clip: None,
+                }))?;
+            }
+            WidgetType::Image => {
+                let Some(file) = widget.file.as_deref() else {
+                    continue;
+                };
+                visit(&DrawCommand::Image(ImageCommand {
+                    widget: &widget.id,
+                    file,
+                    rect,
+                    fit: widget.fit.unwrap_or(ImageFit::Cover),
+                    anchor: widget.anchor.unwrap_or([0.5, 0.5]),
+                    tint: widget.tint.as_deref().unwrap_or("#ffffff"),
+                    opacity: ctx.opacity * widget.opacity.unwrap_or(1.0),
                     transform: ctx.transform,
                     clip: None,
                 }))?;

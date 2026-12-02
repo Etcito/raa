@@ -30,7 +30,8 @@ pub(crate) struct RenderGraphState {
     pub(crate) area_model: Option<String>,
     models: std::collections::BTreeMap<String, raa_graph::learned::AreaPilotPackage>,
     real_models: std::collections::BTreeMap<String, raa_graph::exec::RealModelPackage>,
-    generated_models: std::collections::BTreeMap<String, std::rc::Rc<crate::prediction_model::GeneratedModel>>,
+    generated_models:
+        std::collections::BTreeMap<String, std::rc::Rc<crate::prediction_model::GeneratedModel>>,
     presentation_epoch: u64,
     selected_real_model: Option<(String, raa_graph::exec::RealModelPackage)>,
     /// The issues of the latest `setRenderGraph` that did not throw: a parse refusal, the executor's
@@ -276,7 +277,10 @@ pub(crate) mod web {
             bloom: st.features.get::<BloomHandle>().cloned(),
             oit: st.features.get::<OitHandle>().cloned(),
             ssr: st.features.get::<SsrHandle>().cloned(),
-            mesh_trace: st.features.get::<raa_sdf_trace::mesh::MeshTraceHandle>().cloned(),
+            mesh_trace: st
+                .features
+                .get::<raa_sdf_trace::mesh::MeshTraceHandle>()
+                .cloned(),
             fog: st.features.get::<FogHandle>().cloned(),
             shafts: st.features.get::<ShaftsHandle>().cloned(),
             dof: st.features.get::<DofHandle>().cloned(),
@@ -284,8 +288,14 @@ pub(crate) mod web {
             cel: st.features.get::<CelHandle>().cloned(),
             vg: st.features.get::<VgHandle>().cloned(),
             gi: st.features.get::<GiHandle>().cloned(),
-            spherical: st.features.get::<raa_sdf_trace::mesh::SphericalGiHandle>().cloned(),
-            ddgi: st.features.get::<raa_sdf_trace::mesh::DdgiHandle>().cloned(),
+            spherical: st
+                .features
+                .get::<raa_sdf_trace::mesh::SphericalGiHandle>()
+                .cloned(),
+            ddgi: st
+                .features
+                .get::<raa_sdf_trace::mesh::DdgiHandle>()
+                .cloned(),
             nrc: st.features.get::<raa_sdf_trace::mesh::NrcHandle>().cloned(),
             taa: st.features.get::<TaaHandle>().cloned(),
             sky: st.features.get::<raa_sky::SkyHandle>().cloned(),
@@ -327,14 +337,27 @@ pub(crate) mod web {
     impl Engine {
         /// Register the fitted frame-generation package referenced by a graph's model parameter.
         #[wasm_bindgen(js_name = registerGeneratedFrameModel)]
-        pub fn register_generated_frame_model(&self, id: String, manifest: String, weights: Vec<u8>) -> Result<(), JsValue> {
+        pub fn register_generated_frame_model(
+            &self,
+            id: String,
+            manifest: String,
+            weights: Vec<u8>,
+        ) -> Result<(), JsValue> {
             self.with_state(|gpu, st| {
                 if id.is_empty() || id.len() > 64 || !gpu.summary().is_hardware() {
-                    return Err(api_error(INVALID_ARGUMENT, "expected a model ID of 1 to 64 bytes on hardware WebGPU"));
+                    return Err(api_error(
+                        INVALID_ARGUMENT,
+                        "expected a model ID of 1 to 64 bytes on hardware WebGPU",
+                    ));
                 }
-                let state = st.features.require_mut::<RenderGraphState>("render graph")?;
+                let state = st
+                    .features
+                    .require_mut::<RenderGraphState>("render graph")?;
                 if state.generated_models.contains_key(&id) {
-                    return Err(api_error(INVALID_ARGUMENT, "generated frame model ID is already registered"));
+                    return Err(api_error(
+                        INVALID_ARGUMENT,
+                        "generated frame model ID is already registered",
+                    ));
                 }
                 let model = crate::prediction_model::GeneratedModel::new(gpu, &manifest, &weights)?;
                 state.generated_models.insert(id, std::rc::Rc::new(model));
@@ -344,15 +367,28 @@ pub(crate) mod web {
 
         /// Validate an explicit, versioned experimental model without changing the live graph.
         #[wasm_bindgen(js_name = registerNeuralModel)]
-        pub fn register_neural_model(&self, id: String, manifest: String, weights: Vec<u8>) -> Result<(), JsValue> {
+        pub fn register_neural_model(
+            &self,
+            id: String,
+            manifest: String,
+            weights: Vec<u8>,
+        ) -> Result<(), JsValue> {
             self.with_state(|_, st| {
                 if id.is_empty() || id.len() > 64 {
-                    return Err(api_error(INVALID_ARGUMENT, "expected a model ID of 1 to 64 bytes"));
+                    return Err(api_error(
+                        INVALID_ARGUMENT,
+                        "expected a model ID of 1 to 64 bytes",
+                    ));
                 }
                 let model = raa_graph::exec::RealModelPackage::validate(&manifest, weights)?;
-                let state = st.features.require_mut::<RenderGraphState>("render graph")?;
+                let state = st
+                    .features
+                    .require_mut::<RenderGraphState>("render graph")?;
                 if state.real_models.contains_key(&id) {
-                    return Err(api_error(INVALID_ARGUMENT, "neural model ID is already registered"));
+                    return Err(api_error(
+                        INVALID_ARGUMENT,
+                        "neural model ID is already registered",
+                    ));
                 }
                 state.real_models.insert(id, model);
                 Ok(())
@@ -369,40 +405,78 @@ pub(crate) mod web {
                     None
                 } else {
                     if !options.is_object() || js_sys::Array::is_array(&options) {
-                        return Err(api_error(INVALID_ARGUMENT, "expected neural reconstruction options or null"));
+                        return Err(api_error(
+                            INVALID_ARGUMENT,
+                            "expected neural reconstruction options or null",
+                        ));
                     }
-                    let field = |key: &str| js_sys::Reflect::get(&options, &JsValue::from_str(key))
-                        .map_err(|_| api_error(INVALID_ARGUMENT, format!("cannot read neural option {key}")));
+                    let field = |key: &str| {
+                        js_sys::Reflect::get(&options, &JsValue::from_str(key)).map_err(|_| {
+                            api_error(INVALID_ARGUMENT, format!("cannot read neural option {key}"))
+                        })
+                    };
                     let boolean = |key: &str| {
                         let value = field(key)?;
-                        if value.is_undefined() { return Ok(false); }
-                        value.as_bool().ok_or_else(|| api_error(INVALID_ARGUMENT, format!("{key} must be boolean")))
+                        if value.is_undefined() {
+                            return Ok(false);
+                        }
+                        value.as_bool().ok_or_else(|| {
+                            api_error(INVALID_ARGUMENT, format!("{key} must be boolean"))
+                        })
                     };
                     let heads = RealModelHeads {
-                        area: boolean("area")?, reflection: boolean("reflection")?, sr: boolean("sr")?,
+                        area: boolean("area")?,
+                        reflection: boolean("reflection")?,
+                        sr: boolean("sr")?,
                     };
                     if !heads.any() {
-                        return Err(api_error(INVALID_ARGUMENT, "select one or more neural heads, or use null"));
+                        return Err(api_error(
+                            INVALID_ARGUMENT,
+                            "select one or more neural heads, or use null",
+                        ));
                     }
-                    let id = field("model")?.as_string().ok_or_else(|| api_error(INVALID_ARGUMENT, "expected a registered model ID"))?;
-                    if st.features.get::<ViewsState>().is_some_and(|v| v.viewports() != [ViewRect::FULL]) {
-                        return Err(api_error("graph.multi_view", "real-frame reconstruction requires a full-canvas view"));
+                    let id = field("model")?.as_string().ok_or_else(|| {
+                        api_error(INVALID_ARGUMENT, "expected a registered model ID")
+                    })?;
+                    if st
+                        .features
+                        .get::<ViewsState>()
+                        .is_some_and(|v| v.viewports() != [ViewRect::FULL])
+                    {
+                        return Err(api_error(
+                            "graph.multi_view",
+                            "real-frame reconstruction requires a full-canvas view",
+                        ));
                     }
-                    let graph = st.features.require_mut::<RenderGraphState>("render graph")?;
-                    let model = graph.real_models.get(&id).cloned()
-                        .ok_or_else(|| api_error("graph.neural_package", "unknown real-frame model"))?;
+                    let graph = st
+                        .features
+                        .require_mut::<RenderGraphState>("render graph")?;
+                    let model = graph.real_models.get(&id).cloned().ok_or_else(|| {
+                        api_error("graph.neural_package", "unknown real-frame model")
+                    })?;
                     if !model.supports_heads(heads) {
-                        return Err(api_error("graph.neural_package", "the package has no trained weights for a selected head"));
+                        return Err(api_error(
+                            "graph.neural_package",
+                            "the package has no trained weights for a selected head",
+                        ));
                     }
                     let size = graph.explicit_scene_size.unwrap_or(self.viewport);
                     Some((id, model, heads, size))
                 };
-                let candidate = selection.as_ref().map(|(_, package, heads, size)| RealModelSelection {
-                    package: package.clone(), heads: *heads, scene_size: *size,
-                });
-                with_handles(st, gpu, |executor, _, h, _| executor.select_real_model(h, candidate))??;
-                st.features.require_mut::<RenderGraphState>("render graph")?.selected_real_model =
-                    selection.map(|(id, model, _, _)| (id, model));
+                let candidate =
+                    selection
+                        .as_ref()
+                        .map(|(_, package, heads, size)| RealModelSelection {
+                            package: package.clone(),
+                            heads: *heads,
+                            scene_size: *size,
+                        });
+                with_handles(st, gpu, |executor, _, h, _| {
+                    executor.select_real_model(h, candidate)
+                })??;
+                st.features
+                    .require_mut::<RenderGraphState>("render graph")?
+                    .selected_real_model = selection.map(|(id, model, _, _)| (id, model));
                 Ok(())
             })
         }
@@ -411,28 +485,66 @@ pub(crate) mod web {
         #[wasm_bindgen(js_name = neuralReconstructionStats)]
         pub fn neural_reconstruction_stats(&self) -> Result<JsValue, JsValue> {
             self.with_state(|_, st| {
-                let graph = st.features.require_mut::<RenderGraphState>("render graph")?;
-                let Some((selected, stats)) = graph.executor.real_model_stats() else { return Ok(JsValue::NULL); };
-                let (id, package) = graph.selected_real_model.as_ref().expect("active model registration");
-                let heads = |h: raa_graph::exec::RealModelHeads| JsonValue::Object(vec![
-                    ("area".into(), JsonValue::Bool(h.area)),
-                    ("reflection".into(), JsonValue::Bool(h.reflection)),
-                    ("sr".into(), JsonValue::Bool(h.sr)),
-                ]);
-                let size = |(x, y)| JsonValue::Array(vec![JsonValue::Number(f64::from(x)), JsonValue::Number(f64::from(y))]);
+                let graph = st
+                    .features
+                    .require_mut::<RenderGraphState>("render graph")?;
+                let Some((selected, stats)) = graph.executor.real_model_stats() else {
+                    return Ok(JsValue::NULL);
+                };
+                let (id, package) = graph
+                    .selected_real_model
+                    .as_ref()
+                    .expect("active model registration");
+                let heads = |h: raa_graph::exec::RealModelHeads| {
+                    JsonValue::Object(vec![
+                        ("area".into(), JsonValue::Bool(h.area)),
+                        ("reflection".into(), JsonValue::Bool(h.reflection)),
+                        ("sr".into(), JsonValue::Bool(h.sr)),
+                    ])
+                };
+                let size = |(x, y)| {
+                    JsonValue::Array(vec![
+                        JsonValue::Number(f64::from(x)),
+                        JsonValue::Number(f64::from(y)),
+                    ])
+                };
                 Ok(json_to_js(&JsonValue::Object(vec![
                     ("model".into(), JsonValue::String(id.clone())),
-                    ("weightsSha256".into(), JsonValue::String(package.digest().to_owned())),
+                    (
+                        "weightsSha256".into(),
+                        JsonValue::String(package.digest().to_owned()),
+                    ),
                     ("kind".into(), JsonValue::String(package.kind().to_owned())),
-                    ("trainedHeads".into(), JsonValue::Array(package.trained_heads().iter().cloned().map(JsonValue::String).collect())),
+                    (
+                        "trainedHeads".into(),
+                        JsonValue::Array(
+                            package
+                                .trained_heads()
+                                .iter()
+                                .cloned()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
                     ("selected".into(), heads(selected)),
                     ("ran".into(), heads(stats.ran)),
-                    ("realFrame".into(), stats.submitted_frame.map_or(JsonValue::Null, |i| JsonValue::Number(i as f64))),
+                    (
+                        "realFrame".into(),
+                        stats
+                            .submitted_frame
+                            .map_or(JsonValue::Null, |i| JsonValue::Number(i as f64)),
+                    ),
                     ("sceneSize".into(), size(stats.scene_size)),
                     ("displaySize".into(), size(stats.display_size)),
                     ("gpuBytes".into(), JsonValue::Number(stats.bytes as f64)),
-                    ("dispatches".into(), JsonValue::Number(f64::from(stats.dispatches))),
-                    ("historyFrames".into(), JsonValue::Number(f64::from(stats.history_frames))),
+                    (
+                        "dispatches".into(),
+                        JsonValue::Number(f64::from(stats.dispatches)),
+                    ),
+                    (
+                        "historyFrames".into(),
+                        JsonValue::Number(f64::from(stats.history_frames)),
+                    ),
                 ])))
             })
         }
@@ -446,8 +558,15 @@ pub(crate) mod web {
     impl Engine {
         pub(crate) fn camera_graph_selection(st: &EngineState) -> Option<CameraGraph> {
             let graph = graph_state(st).ok()?;
-            if graph.explicit_scene_size.is_some() { return None; }
-            let node = graph.executor.active_plan()?.nodes.iter().find(|node| node.type_id == "neural.frame-generation")?;
+            if graph.explicit_scene_size.is_some() {
+                return None;
+            }
+            let node = graph
+                .executor
+                .active_plan()?
+                .nodes
+                .iter()
+                .find(|node| node.type_id == "neural.frame-generation")?;
             let id = node.params.iter().find_map(|(key, value)| match value {
                 ParamValue::String(id) if key == "model" && !id.is_empty() => Some(id),
                 _ => None,
@@ -456,7 +575,10 @@ pub(crate) mod web {
                 Some(id) => Some((id.clone(), graph.generated_models.get(id)?.clone())),
                 None => None,
             };
-            Some(CameraGraph { epoch: graph.presentation_epoch, model })
+            Some(CameraGraph {
+                epoch: graph.presentation_epoch,
+                model,
+            })
         }
     }
 
@@ -557,38 +679,73 @@ pub(crate) mod web {
     /// Computes execution membership before engine creation (MSAA selection and asset loading).
     #[wasm_bindgen(js_name = activeRenderGraphNodes)]
     pub fn active_render_graph_nodes(graph: &JsValue) -> Vec<String> {
-        let Ok(GraphArgument::Document(doc)) = graph_argument(graph) else { return Vec::new() };
-        let Some(live) = raa_graph::plan::active_nodes(&doc, &Catalog::build()) else { return Vec::new() };
-        doc.nodes.into_iter().zip(live).filter_map(|(node, live)| live.then_some(node.id)).collect()
+        let Ok(GraphArgument::Document(doc)) = graph_argument(graph) else {
+            return Vec::new();
+        };
+        let Some(live) = raa_graph::plan::active_nodes(&doc, &Catalog::build()) else {
+            return Vec::new();
+        };
+        doc.nodes
+            .into_iter()
+            .zip(live)
+            .filter_map(|(node, live)| live.then_some(node.id))
+            .collect()
     }
 
-    pub(crate) fn model_nodes<'a>(doc: &'a GraphDoc, catalog: &Catalog) -> Vec<&'a raa_graph::format::NodeDoc> {
+    pub(crate) fn model_nodes<'a>(
+        doc: &'a GraphDoc,
+        catalog: &Catalog,
+    ) -> Vec<&'a raa_graph::format::NodeDoc> {
         let live = raa_graph::plan::active_nodes(doc, catalog).unwrap_or_default();
-        doc.nodes.iter().zip(live).filter_map(|(node, live)| live.then_some(node)).collect()
+        doc.nodes
+            .iter()
+            .zip(live)
+            .filter_map(|(node, live)| live.then_some(node))
+            .collect()
     }
 
     pub(crate) type SelectedRealModel = (String, raa_graph::exec::RealModelPackage);
 
-    pub(crate) fn validate_generated_graph(st: &EngineState, nodes: &[&raa_graph::format::NodeDoc]) -> Result<(), SetResult> {
-        let id = nodes.iter().filter(|node| node.type_id == "neural.frame-generation")
-            .find_map(|node| node.params.iter().find_map(|(key, value)| match value {
-                JsonValue::String(id) if key == "model" && !id.is_empty() => Some(id),
-                _ => None,
-            }));
-        if let Some(id) = id && !graph_state(st).is_ok_and(|graph| graph.generated_models.contains_key(id)) {
-            return Err(refusal("graph.generated_model_package", "the frame-generation model ID is not registered",
-                "Register a compatible generated-frame package, or clear the model ID for analytic reprojection."));
+    pub(crate) fn validate_generated_graph(
+        st: &EngineState,
+        nodes: &[&raa_graph::format::NodeDoc],
+    ) -> Result<(), SetResult> {
+        let id = nodes
+            .iter()
+            .filter(|node| node.type_id == "neural.frame-generation")
+            .find_map(|node| {
+                node.params.iter().find_map(|(key, value)| match value {
+                    JsonValue::String(id) if key == "model" && !id.is_empty() => Some(id),
+                    _ => None,
+                })
+            });
+        if let Some(id) = id
+            && !graph_state(st).is_ok_and(|graph| graph.generated_models.contains_key(id))
+        {
+            return Err(refusal(
+                "graph.generated_model_package",
+                "the frame-generation model ID is not registered",
+                "Register a compatible generated-frame package, or clear the model ID for analytic reprojection.",
+            ));
         }
         Ok(())
     }
 
     pub(crate) fn graph_model(
-        st: &EngineState, nodes: &[&raa_graph::format::NodeDoc], size: (u32, u32),
+        st: &EngineState,
+        nodes: &[&raa_graph::format::NodeDoc],
+        size: (u32, u32),
     ) -> Result<Option<(SelectedRealModel, raa_graph::exec::RealModelSelection)>, SetResult> {
         use raa_graph::exec::{RealModelHeads, RealModelSelection};
         let mut name: Option<&str> = None;
         let mut heads = RealModelHeads::default();
-        let issue = |message| refusal("graph.neural_package", message, "Register one compatible real-frame package for the selected heads, or clear the model fields for native processing.");
+        let issue = |message| {
+            refusal(
+                "graph.neural_package",
+                message,
+                "Register one compatible real-frame package for the selected heads, or clear the model fields for native processing.",
+            )
+        };
         for node in nodes {
             let head = match node.type_id.as_str() {
                 "neural.area-reconstruction" => &mut heads.area,
@@ -596,28 +753,62 @@ pub(crate) mod web {
                 "neural.super-resolution" => &mut heads.sr,
                 _ => continue,
             };
-            let Some((_, JsonValue::String(id))) = node.params.iter().find(|param| param.0 == "model") else { continue; };
-            if id.is_empty() { continue; }
+            let Some((_, JsonValue::String(id))) =
+                node.params.iter().find(|param| param.0 == "model")
+            else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
             if name.is_some_and(|old| old != id) {
-                return Err(issue("the joint real-frame nodes require the same registered model ID"));
+                return Err(issue(
+                    "the joint real-frame nodes require the same registered model ID",
+                ));
             }
             name = Some(id);
             *head = true;
         }
-        let Some(name) = name else { return Ok(None); };
+        let Some(name) = name else {
+            return Ok(None);
+        };
         let graph = graph_state(st).map_err(|_| issue("render graph state is missing"))?;
-        let package = graph.real_models.get(name).cloned().ok_or_else(|| issue("a named neural package is not registered"))?;
+        let package = graph
+            .real_models
+            .get(name)
+            .cloned()
+            .ok_or_else(|| issue("a named neural package is not registered"))?;
         if !package.supports_heads(heads) {
-            return Err(issue("the package has no trained weights for a selected head"));
+            return Err(issue(
+                "the package has no trained weights for a selected head",
+            ));
         }
-        if st.features.get::<ViewsState>().is_some_and(|v| v.viewports() != [ViewRect::FULL]) {
-            return Err(issue("real-frame model selection requires a full-canvas viewport"));
+        if st
+            .features
+            .get::<ViewsState>()
+            .is_some_and(|v| v.viewports() != [ViewRect::FULL])
+        {
+            return Err(issue(
+                "real-frame model selection requires a full-canvas viewport",
+            ));
         }
-        Ok(Some(((name.to_owned(), package.clone()), RealModelSelection { package, heads, scene_size: size })))
+        Ok(Some((
+            (name.to_owned(), package.clone()),
+            RealModelSelection {
+                package,
+                heads,
+                scene_size: size,
+            },
+        )))
     }
 
-    pub(crate) fn remember_graph_model(st: &mut EngineState, selected: Option<SelectedRealModel>) -> Result<(), RaaError> {
-        st.features.require_mut::<RenderGraphState>("render graph")?.selected_real_model = selected;
+    pub(crate) fn remember_graph_model(
+        st: &mut EngineState,
+        selected: Option<SelectedRealModel>,
+    ) -> Result<(), RaaError> {
+        st.features
+            .require_mut::<RenderGraphState>("render graph")?
+            .selected_real_model = selected;
         Ok(())
     }
 
@@ -646,7 +837,9 @@ pub(crate) mod web {
             },
             GraphArgument::Document(doc) => {
                 let nodes = model_nodes(&doc, &graph_state(st)?.catalog);
-                if let Err(result) = validate_generated_graph(st, &nodes) { return Ok(result); }
+                if let Err(result) = validate_generated_graph(st, &nodes) {
+                    return Ok(result);
+                }
                 let (selected, real_model) = match graph_model(st, &nodes, scene_size) {
                     Ok(Some((selected, model))) => (Some(selected), Some(model)),
                     Ok(None) => (None, None),
@@ -666,7 +859,9 @@ pub(crate) mod web {
                     };
                     executor.set_graph_with_models(doc, &ctx, h, area_model, real_model)
                 })?;
-                if result.ok { remember_graph_model(st, selected)?; }
+                if result.ok {
+                    remember_graph_model(st, selected)?;
+                }
                 result
             }
         })
@@ -694,7 +889,9 @@ pub(crate) mod web {
             }
             state.frozen_name = frozen_name;
             state.area_model = area_model;
-            if state.executor.real_model_stats().is_none() { state.selected_real_model = None; }
+            if state.executor.real_model_stats().is_none() {
+                state.selected_real_model = None;
+            }
         }
         state.last_set_issues = result.issues;
         Ok(json_to_js(&json))

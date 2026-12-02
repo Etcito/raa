@@ -155,6 +155,7 @@ pub enum WidgetType {
     Progress,
     List,
     Group,
+    Image,
 }
 impl WidgetType {
     pub fn as_str(self) -> &'static str {
@@ -167,8 +168,16 @@ impl WidgetType {
             Self::Progress => "progress",
             Self::List => "list",
             Self::Group => "group",
+            Self::Image => "image",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFit {
+    Cover,
+    Contain,
+    Stretch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +261,13 @@ pub struct Widget {
     pub tracking: Option<f64>,
     /// Draw the text in upper case.
     pub uppercase: Option<bool>,
+
+    // image (version 3)
+    pub file: Option<String>,
+    pub fit: Option<ImageFit>,
+    pub anchor: Option<Vec2>,
+    pub tint: Option<String>,
+    pub opacity: Option<f64>,
 
     // progress
     pub track: Option<String>,
@@ -467,6 +483,7 @@ fn widget(v: &Value) -> Widget {
         "label" => WidgetType::Label,
         "progress" => WidgetType::Progress,
         "list" => WidgetType::List,
+        "image" => WidgetType::Image,
         _ => WidgetType::Group,
     };
     let mut nav: [Option<String>; 4] = std::array::from_fn(|_| None);
@@ -565,6 +582,19 @@ fn widget(v: &Value) -> Widget {
         shadow,
         tracking: opt_f(&v["tracking"]),
         uppercase: v["uppercase"].as_bool(),
+        file: opt_s(&v["file"]),
+        fit: v["fit"].as_str().map(|s| match s {
+            "contain" => ImageFit::Contain,
+            "stretch" => ImageFit::Stretch,
+            _ => ImageFit::Cover,
+        }),
+        anchor: if v["anchor"].is_null() {
+            None
+        } else {
+            Some([f(&v["anchor"][0]), f(&v["anchor"][1])])
+        },
+        tint: opt_s(&v["tint"]),
+        opacity: opt_f(&v["opacity"]),
         track: opt_s(&v["track"]),
         fill: opt_s(&v["fill"]),
         value: opt_f(&v["value"]),

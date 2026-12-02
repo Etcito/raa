@@ -49,3 +49,18 @@ fn minutes_seconds_format() {
         assert_eq!(binder.props()["l"].text.as_deref(), Some(text));
     }
 }
+
+#[test]
+fn image_widget_validates_and_needs_version_3() {
+    let img = json!({"id": "bg", "type": "image", "rect": RECT(), "file": "ui/art/a.webp", "fit": "cover", "anchor": [0.5, 0.0], "tint": "#ffffff", "opacity": 0.5});
+    let mut d = doc(img.clone());
+    assert!(validate_ui_doc(&d, None).iter().any(|i| i.message.contains("needs \"version\": 3")));
+    d["version"] = json!(3);
+    assert!(validate_ui_doc(&d, None).is_empty(), "{:?}", validate_ui_doc(&d, None));
+    let mut bad = img;
+    bad["fit"] = json!("zoom");
+    bad["anchor"] = json!([2, 0]);
+    let mut d = doc(bad);
+    d["version"] = json!(3);
+    assert!(validate_ui_doc(&d, None).len() >= 2);
+}

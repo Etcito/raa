@@ -3,9 +3,11 @@
 //! records written in place through a [`FrameWriter`].
 use crate::asset_types::{Effect, Paint, RenderItem, TextSlotDef, UiAsset};
 use crate::atlas::GlyphAtlas;
-use crate::common::{Affine2, UaaError};
+use crate::common::{Affine2, ImageData, UaaError};
+use crate::doc_types::ImageFit;
 use crate::draw_list::{
-    AssetCommand, DrawCommand, DrawListInput, DrawScratch, FontLookup, PlacedLine, TextCommand,
+    AssetCommand, DrawCommand, DrawListInput, DrawScratch, FontLookup, ImageCommand, PlacedLine,
+    TextCommand,
     compose_affine, for_each_command,
 };
 use crate::fonts::UiFont;
@@ -435,6 +437,12 @@ impl Lowerer {
         handle
     }
 
+    /// Places an image in the atlas at warm-up.
+    pub fn warm_image(&mut self, file: &str, img: &ImageData) -> Result<(), LowerError> {
+        self.atlas.ensure_image(file, img.width, img.height, &img.rgba)?;
+        Ok(())
+    }
+
     /// Generates the glyphs of `text` for `font` (warm-up) and uploads the new atlas rects. Characters the font lacks are skipped.
     pub fn warm_glyphs(&mut self, font: &dyn UiFont, text: &str) -> Result<(), LowerError> {
         self.glyph_id.clear();
@@ -631,10 +639,15 @@ impl Lowerer {
         w: &mut FrameWriter,
         sink: &mut dyn LowerSink,
         fonts: &dyn FontLookup,
+        images: &HashMap<String, ImageData>,
     ) -> Result<(), LowerError> {
+        if let DrawCommand::Image(c) = cmd {
+            return self.emit_image(c, pr, w_px, h_px, w, images);
+        }
         let (clip, transform) = match cmd {
             DrawCommand::Asset(c) => (c.clip.as_ref(), c.transform),
             DrawCommand::Text(c) => (c.clip.as_ref(), c.transform),
+            DrawCommand::Image(_) => unreachable!("handled above"),
         };
         if let DrawCommand::Asset(c) = cmd {
             let handle = self.ensure_asset(c.asset, sink);
@@ -660,6 +673,7 @@ impl Lowerer {
         } = self;
         let mut budget = Some(*glyph_left).filter(|_| has_budget);
         match cmd {
+            DrawCommand::Image(_) => unreachable!("handled above"),
             DrawCommand::Asset(c) => {
                 for line in c.lines {
                     let slot = c.slot(line);
@@ -705,6 +719,95 @@ impl Lowerer {
             *glyph_left = b;
         }
         self.emit_text(scissor, w)
+    }
+
+    /// One textured quad of an `image` widget: `fit` and `anchor` give the quad and the visible part of the image, drawn by the
+    /// text pipeline's pass 3 from the atlas page (sRGB decoded in the shader, tinted, with the widget opacity).
+    fn emit_image(
+        &mut self,
+        c: &ImageCommand<'_>,
+        pr: f64,
+        w_px: f64,
+        h_px: f64,
+        w: &mut FrameWriter,
+        images: &HashMap<String, ImageData>,
+    ) -> Result<(), LowerError> {
+        let (Some(scissor), Some(inv)) = (
+            scissor_of(c.clip.as_ref(), pr, w_px, h_px),
+            invert(&c.transform),
+        ) else {
+            return Ok(());
+        };
+        let Some(img) = images.get(c.file) else {
+            return Ok(());
+        };
+        if img.width == 0 || img.height == 0 || c.rect.w <= 0.0 || c.rect.h <= 0.0 {
+            return Ok(());
+        }
+        let at = self
+            .atlas
+            .ensure_image(c.file, img.width, img.height, &img.rgba)
+            .map_err(LowerError::from)?;
+        let (iw, ih) = (img.width as f64, img.height as f64);
+        let r = &c.rect;
+        let (mut q, mut vis) = ([r.x, r.y, r.x + r.w, r.y + r.h], [0.0, 0.0, 1.0, 1.0]);
+        match c.fit {
+            ImageFit::Stretch => {}
+            ImageFit::Contain => {
+                let s = (r.w / iw).min(r.h / ih);
+                let (qw, qh) = (iw * s, ih * s);
+                let qx = r.x + (r.w - qw) * c.anchor[0];
+                let qy = r.y + (r.h - qh) * c.anchor[1];
+                q = [qx, qy, qx + qw, qy + qh];
+            }
+            ImageFit::Cover => {
+                let s = (r.w / iw).max(r.h / ih);
+                let (fw, fh) = (r.w / (iw * s), r.h / (ih * s));
+                let (u0, v0) = ((1.0 - fw) * c.anchor[0], (1.0 - fh) * c.anchor[1]);
+                vis = [u0, v0, u0 + fw, v0 + fh];
+            }
+        }
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let mut uv = [
+            lerp(at.u0, at.u1, vis[0]),
+            lerp(at.v0, at.v1, vis[1]),
+            lerp(at.u0, at.u1, vis[2]),
+            lerp(at.v0, at.v1, vis[3]),
+        ];
+        // Keep the bilinear taps of the edge texels inside the image.
+        uv[0] = uv[0].max(at.u0 + at.texel_u);
+        uv[1] = uv[1].max(at.v0 + at.texel_v);
+        uv[2] = uv[2].min(at.u1 - at.texel_u);
+        uv[3] = uv[3].min(at.v1 - at.texel_v);
+        let p0 = apply(&c.transform, [q[0], q[1]]);
+        let p1 = apply(&c.transform, [q[2], q[3]]);
+        let mut quad = [p0[0], p0[1], p1[0], p1[1]];
+        for k in 0..2 {
+            if quad[k] > quad[k + 2] {
+                quad.swap(k, k + 2);
+                uv.swap(k, k + 2);
+            }
+        }
+        let first = self.glyph_count;
+        let (_, rec) = w.glyph()?;
+        self.glyph_count += 1;
+        put(rec, L::G_QUAD, &quad);
+        put(rec, L::G_UV, &uv);
+        let tint = linear_color(c.tint, 1.0);
+        put(rec, L::G_FILL, &tint);
+        put(rec, L::G_XF, &inv);
+        rec[L::G_RANGE] = 1.0f32.to_bits();
+        rec[L::G_PASS] = 3;
+        rec[L::G_PAINT] = NO_PAINT;
+        rec[L::G_OPACITY] = (c.opacity as f32).to_bits();
+        w.batch(
+            L::BATCH_TEXT,
+            at.page as u32,
+            first as u32,
+            1,
+            scissor,
+        )?;
+        Ok(())
     }
 
     fn slot_style(
@@ -822,8 +925,9 @@ impl Lowerer {
         self.glyph_count = 0;
         self.glyph_left = self.glyph_budget.unwrap_or(0);
         let fonts = input.fonts;
+        let images = input.images;
         for_each_command(input, scratch, &mut |cmd| {
-            self.command(cmd, pr, w_px, h_px, w, sink, fonts)
+            self.command(cmd, pr, w_px, h_px, w, sink, fonts, images)
         })?;
         self.upload_pages(sink);
         Ok(())

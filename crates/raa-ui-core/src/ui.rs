@@ -118,6 +118,8 @@ pub struct UiOptions {
     /// Characters generated at warm-up for every font of the document besides the texts of the document itself: the digits and
     /// symbols of bound labels. Extend it for text a game sets at runtime.
     pub warm_charset: String,
+    /// The decoded images of the document's `image` widgets by their `file`.
+    pub images: HashMap<String, crate::common::ImageData>,
 }
 
 impl Default for UiOptions {
@@ -126,6 +128,7 @@ impl Default for UiOptions {
             atlas_range_px: ATLAS_RANGE_PX,
             glyph_budget: Some(2),
             warm_charset: "0123456789 .,:;!?/%+-x()".to_string(),
+            images: HashMap::new(),
             frame: FrameLayout {
                 max_batches: 1024,
                 max_instances: 4096,
@@ -150,6 +153,7 @@ pub struct UiCore {
     doc: UiDoc,
     assets: HashMap<String, UiAsset>,
     fonts: Fonts,
+    images: HashMap<String, crate::common::ImageData>,
     viewport: Viewport,
     now: f64,
     destroyed: bool,
@@ -242,6 +246,26 @@ impl UiCore {
             .iter()
             .position(|s| s.id == doc.start)
             .ok_or_else(|| err_ref(&doc.start, format!("unknown screen '{}'", doc.start)))?;
+        for s in &doc.screens {
+            let mut all = Vec::new();
+            fn collect<'a>(ws: &'a [crate::doc_types::Widget], out: &mut Vec<&'a crate::doc_types::Widget>) {
+                for w in ws {
+                    out.push(w);
+                    collect(&w.children, out);
+                }
+            }
+            collect(&s.widgets, &mut all);
+            for w in all {
+                if let (WidgetType::Image, Some(file)) = (w.kind, &w.file)
+                    && !opts.images.contains_key(file)
+                {
+                    return Err(err_ref(
+                        &w.id,
+                        format!("the image widget '{}' needs the file '{file}' in `images`", w.id),
+                    ));
+                }
+            }
+        }
         let binder = create_binder(&doc, HashMap::new());
         let bind_names = binder
             .as_ref()
@@ -253,6 +277,7 @@ impl UiCore {
             doc,
             assets,
             fonts,
+            images: opts.images.clone(),
             viewport,
             now: now_ms,
             destroyed: false,
@@ -890,6 +915,25 @@ impl UiCore {
             self.lowerer.warm_glyphs(font, text)?;
             report.glyphs += self.lowerer.atlas().glyph_count() - before;
         }
+        // The images of the `image` widgets are uploaded at load with the glyphs.
+        let mut files: Vec<String> = Vec::new();
+        for screen in &self.doc.screens {
+            let mut all = Vec::new();
+            walk(&screen.widgets, &mut all);
+            for w in all {
+                if let Some(f) = &w.file
+                    && w.kind == WidgetType::Image
+                    && !files.contains(f)
+                {
+                    files.push(f.clone());
+                }
+            }
+        }
+        for f in files {
+            if let Some(img) = self.images.get(&f) {
+                self.lowerer.warm_image(&f, img)?;
+            }
+        }
         self.lowerer.upload_pages(sink);
         report.pages = self.lowerer.atlas().page_count();
         self.dirty = true;
@@ -934,6 +978,7 @@ impl UiCore {
             layout: &self.layout,
             assets: &self.assets,
             fonts: &self.fonts,
+            images: &self.images,
             states: &self.states,
             props: self.binder.as_ref().map_or(&self.own_props, |b| b.props()),
             anims: &self.sample_map,

@@ -526,7 +526,11 @@ pub(crate) mod web {
     /// Re-derives the registry's cutoff after the tone mapping changed.
     pub(crate) fn sync_light_cutoff(st: &mut crate::state::EngineState) {
         let current = st.lit.local_lights().cutoff();
-        let cutoff = light_cutoff_for(&st.tonemap.get(), current.threshold, current.forward_threshold);
+        let cutoff = light_cutoff_for(
+            &st.tonemap.get(),
+            current.threshold,
+            current.forward_threshold,
+        );
         st.lit.local_lights_mut().set_cutoff(cutoff);
     }
 
@@ -852,7 +856,8 @@ pub(crate) mod web {
                         message: format!("threshold must be in [0, 1], got {threshold}"),
                     });
                 }
-                let forward = forward_threshold.unwrap_or(f64::from(raa_lit::DEFAULT_FORWARD_THRESHOLD));
+                let forward =
+                    forward_threshold.unwrap_or(f64::from(raa_lit::DEFAULT_FORWARD_THRESHOLD));
                 if !(forward.is_finite() && (0.0..=1.0).contains(&forward)) {
                     return Err(RaaError::FrameGraph {
                         code: "light.invalid_cutoff",

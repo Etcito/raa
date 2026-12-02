@@ -76,11 +76,16 @@ impl Engine {
             }
             // Denoiser outputs (`denoise.<kind>#<id>` / `signal`); the first instance of each kind.
             let entries = resources.entries();
-            for (name, prefix) in [("reflectionDenoised", "denoise.relax#"), ("areaDenoised", "denoise.sigma#")] {
+            for (name, prefix) in [
+                ("reflectionDenoised", "denoise.relax#"),
+                ("areaDenoised", "denoise.sigma#"),
+            ] {
                 if name == "areaDenoised" && !include_area.unwrap_or(false) {
                     continue;
                 }
-                if let Some((pass, port, _)) = entries.iter().find(|(pass, port, _)| pass.starts_with(prefix) && port == "signal")
+                if let Some((pass, port, _)) = entries
+                    .iter()
+                    .find(|(pass, port, _)| pass.starts_with(prefix) && port == "signal")
                     && let Some(image) = resources.get(pass, port)
                 {
                     textures.push((name, image.view.texture().clone()));
@@ -101,7 +106,8 @@ impl Engine {
                 if let Some(image) = resources.get("area.mask#mask", "areaShadow") {
                     textures.push(("areaMask", image.view.texture().clone()));
                 }
-                if let Some(image) = resources.get("neural.area-reconstruction#areaModel", "pairs") {
+                if let Some(image) = resources.get("neural.area-reconstruction#areaModel", "pairs")
+                {
                     textures.push(("areaReconstruction", image.view.texture().clone()));
                 }
             }
@@ -167,7 +173,9 @@ impl Engine {
         handle
             .borrow_mut()
             .set_reference_sample(Some((seed, samples)));
-        let result = self.capture_mesh_lighting(time_ms, true, Some(true), None).await;
+        let result = self
+            .capture_mesh_lighting(time_ms, true, Some(true), None)
+            .await;
         handle.borrow_mut().set_reference_sample(None);
         result
     }

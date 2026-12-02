@@ -22,19 +22,19 @@ pub(crate) mod feature_map;
 #[allow(dead_code)]
 pub(crate) mod state;
 
-mod trace;
-#[cfg(target_arch = "wasm32")]
-mod mesh_trace;
-#[cfg(target_arch = "wasm32")]
-mod spherical_gi;
 #[cfg(target_arch = "wasm32")]
 mod ddgi_gi;
 #[cfg(target_arch = "wasm32")]
-mod pipelines_async;
+mod local_shadow;
+#[cfg(target_arch = "wasm32")]
+mod mesh_trace;
 #[cfg(target_arch = "wasm32")]
 mod nrc_gi;
 #[cfg(target_arch = "wasm32")]
-mod local_shadow;
+mod pipelines_async;
+#[cfg(target_arch = "wasm32")]
+mod spherical_gi;
+mod trace;
 #[cfg(target_arch = "wasm32")]
 mod training_capture;
 
@@ -44,16 +44,17 @@ mod engine;
 pub use engine::Engine;
 
 #[cfg(target_arch = "wasm32")]
-mod prediction_warp;
-#[cfg(target_arch = "wasm32")]
 mod prediction_browser;
 #[cfg(target_arch = "wasm32")]
 mod prediction_camera;
 #[cfg(target_arch = "wasm32")]
 mod prediction_model;
 #[cfg(target_arch = "wasm32")]
+mod prediction_warp;
+#[cfg(target_arch = "wasm32")]
 pub use prediction_warp::{
-    PREDICTION_REFRESH_WGSL, PredictionGuides, PredictionRefresh, PredictionRenderer, PredictionResolve,
+    PREDICTION_REFRESH_WGSL, PredictionGuides, PredictionRefresh, PredictionRenderer,
+    PredictionResolve,
 };
 
 /// The api files `src/api/*.rs`, discovered by build.rs: `install_all` and `frame_all`
@@ -68,9 +69,9 @@ pub(crate) mod api {
     use raa_web::FrameInput;
 
     include!(concat!(env!("OUT_DIR"), "/api_registry.rs"));
-    pub(crate) use m21_views::ViewsState;
     pub(crate) use m07_mesh_cloth::MeshCloth;
     pub(crate) use m07_mesh_debris::MeshDebris;
+    pub(crate) use m21_views::ViewsState;
 }
 
 /// Module init: routes every wasm panic message to `console.error`, followed by the wasm call

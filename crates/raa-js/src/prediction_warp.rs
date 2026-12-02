@@ -316,11 +316,24 @@ impl PredictionWarp {
                 (10, R::TextureView(&resolved)),
             ],
         );
-        let refined = renderer.refine(gpu, &mut encoder, PredictionResolve {
-            warped: &warped, refreshed: &refreshed, resolved: &resolved,
-            depth: &depth, motion: &motion, lighting: &change,
-        });
-        renderer.display(gpu, &mut encoder, refined.as_ref().unwrap_or(&resolved), &view(output))?;
+        let refined = renderer.refine(
+            gpu,
+            &mut encoder,
+            PredictionResolve {
+                warped: &warped,
+                refreshed: &refreshed,
+                resolved: &resolved,
+                depth: &depth,
+                motion: &motion,
+                lighting: &change,
+            },
+        );
+        renderer.display(
+            gpu,
+            &mut encoder,
+            refined.as_ref().unwrap_or(&resolved),
+            &view(output),
+        )?;
         encoder.copy_buffer_to_buffer(&work, INCOMPLETE_OFFSET, &validation, 0, 4);
         Ok((encoder.finish(), validation))
     }

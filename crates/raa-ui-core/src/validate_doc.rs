@@ -18,7 +18,8 @@ const MAX_DEPTH: usize = 16;
 const TOP_KEYS: &[&str] = &[
     "format", "version", "id", "design", "assets", "start", "values", "screens",
 ];
-const MAX_VERSION: f64 = 2.0;
+const MAX_VERSION: f64 = 3.0;
+const FITS: &[&str] = &["cover", "contain", "stretch"];
 const MAX_VALUES: usize = 256;
 const BIND_KEYS: &[&str] = &[
     "value",
@@ -53,7 +54,7 @@ const BASE_KEYS: &[&str] = &[
     "children",
 ];
 const WIDGET_TYPES: &[&str] = &[
-    "button", "panel", "badge", "icon", "label", "progress", "list", "group",
+    "button", "panel", "badge", "icon", "label", "progress", "list", "group", "image",
 ];
 const ANIM_KEYS: &[&str] = &["kind", "duration", "delay", "from"];
 const ANIM_KINDS: &[&str] = &["pop", "bounce", "slide", "fade"];
@@ -75,6 +76,7 @@ fn type_keys(t: &str) -> &'static [&'static str] {
         "progress" => &["track", "fill", "value"],
         "list" => &["direction", "spacing", "itemSize", "columns", "wrap"],
         "group" => &[],
+        "image" => &["file", "fit", "anchor", "tint", "opacity"],
         _ => &[],
     }
 }
@@ -172,6 +174,7 @@ struct Checker<'a> {
     uses: Vec<AssetUse<'a>>,
     names: Vec<NameUse>,
     version_is_2: bool,
+    version: Option<f64>,
     assets: Option<&'a HashMap<String, UiAsset>>,
 }
 
@@ -183,6 +186,7 @@ impl<'a> Checker<'a> {
             uses: Vec::new(),
             names: Vec::new(),
             version_is_2: false,
+            version: None,
             assets,
         }
     }
@@ -555,6 +559,24 @@ impl<'a> Checker<'a> {
                             );
                         },
                     );
+                }
+            }
+            "image" => {
+                if !matches!(self.version, Some(n) if n == 3.0) {
+                    self.schema(path, format!("{path}: an image widget needs \"version\": 3"));
+                }
+                self.non_empty(o.get("file"), &k("file"));
+                if o.get("fit").is_some() {
+                    self.one_of(o.get("fit"), &k("fit"), FITS);
+                }
+                if o.get("anchor").is_some() {
+                    self.vec2(o.get("anchor"), &k("anchor"), NumRange { min: Some(0.0), max: Some(1.0), ..NumRange::default() });
+                }
+                if o.get("tint").is_some() {
+                    self.color(o.get("tint"), &k("tint"));
+                }
+                if o.get("opacity").is_some() {
+                    self.num(o.get("opacity"), &k("opacity"), NumRange { min: Some(0.0), max: Some(1.0), ..NumRange::default() });
                 }
             }
             "progress" => {
@@ -1032,16 +1054,17 @@ pub(crate) fn validate_doc_ordered(
         return c.issues;
     }
     let v = json;
-    c.version_is_2 = matches!(v.get("version").and_then(J::as_num), Some(n) if n == 2.0);
+    c.version = v.get("version").and_then(J::as_num);
+    c.version_is_2 = matches!(v.get("version").and_then(J::as_num), Some(n) if n == 2.0 || n == 3.0);
     if !matches!(v.get("format"), Some(J::Str(s)) if s == FORMAT) {
         c.schema("format", format!("format must be \"{FORMAT}\""));
     }
     let version = v.get("version").and_then(J::as_num);
-    if !(version == Some(1.0) || version == Some(MAX_VERSION)) {
+    if !(version == Some(1.0) || version == Some(2.0) || version == Some(MAX_VERSION)) {
         c.schema(
             "version",
             format!(
-                "version must be 1 or 2, not {}",
+                "version must be 1, 2 or 3, not {}",
                 js_stringify(v.get("version"))
             ),
         );

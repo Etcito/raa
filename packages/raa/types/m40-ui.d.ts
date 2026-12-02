@@ -53,12 +53,23 @@ export interface UiFontEntry {
   decompressed?: Uint8Array;
 }
 
+/** A decoded image for the `image` widgets (version 3 documents): RGBA8, straight alpha, row 0 = top. Images wider or taller than 1020 px are box-filtered down to fit one atlas page. */
+export interface UiImageEntry {
+  /** The widget's `file`. */
+  file: string;
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
 export interface UiCoreConfig {
   /** Text of the `.ui-doc.json`. */
   doc: string;
   /** Texts of the `.ui.json` assets the document lists. */
   assets: string[];
   fonts: UiFontEntry[];
+  /** One entry per `file` of an image widget; a missing one fails the create naming the widget. */
+  images?: UiImageEntry[];
   viewport: UiViewport;
   nowMs?: number;
   /**

@@ -1681,7 +1681,10 @@ mod tests {
     #[test]
     fn skin_pose_batch_slices_mixed_joint_counts_before_any_update() {
         let one = SkinEntry::new(LitMeshId(0), test_skin(&[0; 4]));
-        let three = SkinEntry::new(LitMeshId(1), test_skin(&[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]));
+        let three = SkinEntry::new(
+            LitMeshId(1),
+            test_skin(&[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]),
+        );
         let skins = [&one, &three];
         let ok = vec![0.0; (1 + 3) * 16];
         assert_eq!(skin_pose_ranges(&skins, &ok).unwrap(), [(0, 16), (16, 64)]);

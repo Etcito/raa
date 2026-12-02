@@ -2,9 +2,9 @@ use raa_core::{GpuContext, RaaError};
 use raa_pipeline::{EnvGpu, Pipeline};
 use raa_tonemap::{ToneMapping, TonemapControl, TonemapPass};
 
-use crate::{PredictionRefresh, PredictionRenderer};
 use crate::prediction_model::{GeneratedInputs, GeneratedModel};
 use crate::prediction_warp::PredictionResolve;
+use crate::{PredictionRefresh, PredictionRenderer};
 
 pub(crate) const REFRESH_SHADER: &str = include_str!("prediction_browser.wgsl");
 
@@ -83,11 +83,24 @@ impl BrowserPrediction {
     }
 
     pub(crate) fn display_camera(
-        &mut self, gpu: &GpuContext, encoder: &mut wgpu::CommandEncoder, settings: ToneMapping,
-        env: &EnvGpu, hdr: &wgpu::TextureView, depth: wgpu::TextureView, output: &wgpu::Texture,
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        settings: ToneMapping,
+        env: &EnvGpu,
+        hdr: &wgpu::TextureView,
+        depth: wgpu::TextureView,
+        output: &wgpu::Texture,
     ) -> Result<(), RaaError> {
         self.settings.set(settings)?;
-        self.display.record_external(gpu, encoder, hdr, depth, env, &output.create_view(&Default::default()));
+        self.display.record_external(
+            gpu,
+            encoder,
+            hdr,
+            depth,
+            env,
+            &output.create_view(&Default::default()),
+        );
         Ok(())
     }
 
@@ -149,13 +162,25 @@ impl PredictionRenderer for BrowserFrame<'_> {
     }
 
     fn refine(
-        &mut self, gpu: &GpuContext, encoder: &mut wgpu::CommandEncoder, inputs: PredictionResolve<'_>,
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: PredictionResolve<'_>,
     ) -> Option<wgpu::TextureView> {
         let (model, source_age) = self.learned?;
-        model.record(gpu, encoder, GeneratedInputs {
-            warped: inputs.warped, refreshed: inputs.refreshed, resolved: inputs.resolved,
-            depth: inputs.depth, motion: inputs.motion, lighting: inputs.lighting, source_age,
-        })
+        model.record(
+            gpu,
+            encoder,
+            GeneratedInputs {
+                warped: inputs.warped,
+                refreshed: inputs.refreshed,
+                resolved: inputs.resolved,
+                depth: inputs.depth,
+                motion: inputs.motion,
+                lighting: inputs.lighting,
+                source_age,
+            },
+        )
     }
 
     fn display(

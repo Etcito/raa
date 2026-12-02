@@ -4,6 +4,14 @@ pub type Vec2 = [f64; 2];
 /// `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f (as Canvas2D / SVG).
 pub type Affine2 = [f64; 6];
 
+/// A decoded image of an `image` widget: RGBA8, straight alpha, row 0 = top (`width * height * 4` bytes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageData {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Box2 {
     pub min: Vec2,

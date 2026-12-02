@@ -123,9 +123,16 @@ fn parse_reads_the_per_light_gi_and_shadow_options() {
     assert!(!light.gi);
     assert_eq!(light.shadow_mode, raa_lit::LocalShadowMode::Map);
     assert_eq!(light.shadow_min_screen, 0.25);
-    let screen = parse(&Mock::new(&[("shadowMode", Raw::String("screen-space".into()))])).unwrap();
+    let screen = parse(&Mock::new(&[(
+        "shadowMode",
+        Raw::String("screen-space".into()),
+    )]))
+    .unwrap();
     let screen_light = merge(light, &screen);
-    assert_eq!(screen_light.shadow_mode, raa_lit::LocalShadowMode::ScreenSpace);
+    assert_eq!(
+        screen_light.shadow_mode,
+        raa_lit::LocalShadowMode::ScreenSpace
+    );
     assert_eq!(screen_light.shadow_mode.as_str(), "screen-space");
     assert_eq!(screen_light.shadow_min_screen, 0.25);
     assert!(parse(&Mock::new(&[("shadowMode", Raw::String("cube".into()))])).is_err());

@@ -36,8 +36,8 @@ use raa_pipeline::Pipeline;
 use raa_scene::{NodeId, OrbitController, RenderList, Scene, Transform};
 use raa_tonemap::{ToneMapping, TonemapPass};
 use raa_web::{
-    FrameCounters, FrameInput, FrameTiming, PredictionKey, PresentTarget, RuntimeOptions, WebApp, WebRuntime, error_to_js,
-    stats_to_js,
+    FrameCounters, FrameInput, FrameTiming, PredictionKey, PresentTarget, RuntimeOptions, WebApp,
+    WebRuntime, error_to_js, stats_to_js,
 };
 use wasm_bindgen::prelude::*;
 
@@ -491,7 +491,14 @@ impl Engine {
             return Ok(false);
         };
         self.runtime()?
-            .submit_prediction(key, source_id, deadline_ms, measured_cost_ms, texture, commands)
+            .submit_prediction(
+                key,
+                source_id,
+                deadline_ms,
+                measured_cost_ms,
+                texture,
+                commands,
+            )
             .map_err(|e| js_err(&e))
     }
 
@@ -624,7 +631,9 @@ fn present_target(snapshot: &JsValue) -> Result<PresentTarget, RaaError> {
         if (0.0..=9_007_199_254_740_991.0).contains(&value) && value.fract() == 0.0 {
             Ok(value as u64)
         } else {
-            Err(invalid(format!("'{name}' must be a nonnegative safe integer")))
+            Err(invalid(format!(
+                "'{name}' must be a nonnegative safe integer"
+            )))
         }
     }
     let target = js_sys::Reflect::get(snapshot, &JsValue::from_str("target"))
@@ -642,15 +651,14 @@ fn present_target(snapshot: &JsValue) -> Result<PresentTarget, RaaError> {
 
 /// Missing or unconfirmed evidence disables speculation while preserving real fallback.
 fn prediction_key(snapshot: &JsValue, target: PresentTarget) -> Option<PredictionKey> {
-    let field = |object: &JsValue, name: &str| {
-        js_sys::Reflect::get(object, &JsValue::from_str(name)).ok()
-    };
-    let array = |object: &JsValue, name: &str| {
-        field(object, name)?.dyn_into::<js_sys::Array>().ok()
-    };
+    let field =
+        |object: &JsValue, name: &str| js_sys::Reflect::get(object, &JsValue::from_str(name)).ok();
+    let array =
+        |object: &JsValue, name: &str| field(object, name)?.dyn_into::<js_sys::Array>().ok();
     let inputs = field(snapshot, "inputs")?;
     let cutoff_ms = js::required_f64(&inputs, "cutoffMs").ok()?;
-    if cutoff_ms < 0.0 || js::required_f64(snapshot, "observedAtMs").ok()? != cutoff_ms
+    if cutoff_ms < 0.0
+        || js::required_f64(snapshot, "observedAtMs").ok()? != cutoff_ms
         || js::required_f64(&inputs, "inputTick").ok()? != target.tick.checked_sub(1)? as f64
         || array(snapshot, "discontinuities")?.length() != 0
     {
@@ -667,7 +675,10 @@ fn prediction_key(snapshot: &JsValue, target: PresentTarget) -> Option<Predictio
     for i in 0..ids.length() {
         if confirmed.get(i).as_bool() != Some(true)
             || ids.get(i).as_string().is_none_or(|id| id.is_empty())
-            || receipts.get(i).as_f64().is_none_or(|ms| !(0.0..=cutoff_ms).contains(&ms))
+            || receipts
+                .get(i)
+                .as_f64()
+                .is_none_or(|ms| !(0.0..=cutoff_ms).contains(&ms))
         {
             return None;
         }
@@ -853,7 +864,11 @@ impl Engine {
     /// Resolves when this engine's WebGPU queue has finished work submitted so far.
     #[wasm_bindgen(js_name = submittedWorkDone)]
     pub fn submitted_work_done(&mut self) -> Result<js_sys::Promise<js_sys::Undefined>, JsValue> {
-        let queue = self.runtime()?.gpu().queue().as_webgpu()
+        let queue = self
+            .runtime()?
+            .gpu()
+            .queue()
+            .as_webgpu()
             .ok_or_else(|| js_err(&RaaError::Unsupported("WebGPU queue required".into())))?;
         Ok(queue.on_submitted_work_done())
     }
@@ -900,10 +915,18 @@ impl Engine {
         let Some(selection) = self.with_state(|_, st| Ok(Self::camera_graph_selection(st)))? else {
             return Ok(false);
         };
-        if !self.prepare_prediction()? { return Ok(false); }
-        let size = wgpu::Extent3d { width: self.viewport.0, height: self.viewport.1, depth_or_array_layers: 1 };
+        if !self.prepare_prediction()? {
+            return Ok(false);
+        }
+        let size = wgpu::Extent3d {
+            width: self.viewport.0,
+            height: self.viewport.1,
+            depth_or_array_layers: 1,
+        };
         let gpu = self.runtime.as_ref().ok_or_else(disposed)?.gpu();
-        let camera = self.camera_prediction.get_or_insert_with(|| crate::prediction_camera::CameraPrediction::new(gpu));
+        let camera = self
+            .camera_prediction
+            .get_or_insert_with(|| crate::prediction_camera::CameraPrediction::new(gpu));
         camera.prepare_extent(gpu, size, selection.model.is_some());
         Ok(true)
     }
@@ -911,47 +934,101 @@ impl Engine {
     /// Admit a predicted image for the latest camera in a host-confirmed static scene.
     #[wasm_bindgen(js_name = submitCameraPrediction)]
     pub fn submit_camera_prediction(
-        &mut self, snapshot: JsValue, source_id: f64, deadline_ms: f64, measured_cost_ms: f64,
+        &mut self,
+        snapshot: JsValue,
+        source_id: f64,
+        deadline_ms: f64,
+        measured_cost_ms: f64,
     ) -> Result<bool, JsValue> {
         let target = present_target(&snapshot).map_err(|e| js_err(&e))?;
-        let Some(key) = prediction_key(&snapshot, target) else { return Ok(false); };
+        let Some(key) = prediction_key(&snapshot, target) else {
+            return Ok(false);
+        };
         if js_sys::Reflect::get(&snapshot, &"staticScene".into())?.as_bool() != Some(true) {
             return Ok(false);
         }
-        let Some((id, source)) = &self.prediction_real else { return Ok(false); };
-        let Some((camera_id, revision, source_epoch, old_camera)) = self.prediction_camera else { return Ok(false); };
-        if *id != camera_id || *id as f64 != source_id || revision != target.revision { return Ok(false); }
-        let Some(camera_stage) = &mut self.camera_prediction else { return Ok(false); };
-        let Some(browser) = &mut self.browser_prediction else { return Ok(false); };
+        let Some((id, source)) = &self.prediction_real else {
+            return Ok(false);
+        };
+        let Some((camera_id, revision, source_epoch, old_camera)) = self.prediction_camera else {
+            return Ok(false);
+        };
+        if *id != camera_id || *id as f64 != source_id || revision != target.revision {
+            return Ok(false);
+        }
+        let Some(camera_stage) = &mut self.camera_prediction else {
+            return Ok(false);
+        };
+        let Some(browser) = &mut self.browser_prediction else {
+            return Ok(false);
+        };
         let (camera, tone, env, selection) = {
             let guard = self.state.borrow();
             let st = guard.as_ref().ok_or_else(disposed)?;
-            let Some(selection) = Self::camera_graph_selection(st).filter(|g| g.epoch == source_epoch) else { return Ok(false); };
-            let pipeline = st.pipeline.try_borrow().map_err(|_| js_err(&pipeline_busy()))?;
-            (st.scene.camera, st.tonemap.get(), pipeline.lighting().env().clone(), selection)
+            let Some(selection) =
+                Self::camera_graph_selection(st).filter(|g| g.epoch == source_epoch)
+            else {
+                return Ok(false);
+            };
+            let pipeline = st
+                .pipeline
+                .try_borrow()
+                .map_err(|_| js_err(&pipeline_busy()))?;
+            (
+                st.scene.camera,
+                st.tonemap.get(),
+                pipeline.lighting().env().clone(),
+                selection,
+            )
         };
-        let Some(warp) = crate::prediction_camera::CameraWarp::new(old_camera, camera) else { return Ok(false); };
+        let Some(warp) = crate::prediction_camera::CameraWarp::new(old_camera, camera) else {
+            return Ok(false);
+        };
         let width = self.viewport.0;
         let height = self.viewport.1;
-        if source.hdr.width() != width || source.hdr.height() != height
-            || source.depth.width() != width || source.depth.height() != height
-        { return Ok(false); }
-        let learned = selection.model.as_ref().zip(self.prediction_source_tick.and_then(|tick| target.tick.checked_sub(tick)))
+        if source.hdr.width() != width
+            || source.hdr.height() != height
+            || source.depth.width() != width
+            || source.depth.height() != height
+        {
+            return Ok(false);
+        }
+        let learned = selection
+            .model
+            .as_ref()
+            .zip(
+                self.prediction_source_tick
+                    .and_then(|tick| target.tick.checked_sub(tick)),
+            )
             .map(|((_, model), age)| (model.as_ref(), age));
         let mut dispatched = false;
-        let admitted = self.runtime.as_mut().ok_or_else(disposed)?.record_checked_prediction(
-            key.clone(), *id, deadline_ms, measured_cost_ms,
-            |gpu, output| {
-                let (commands, check, ran) = camera_stage.record(gpu, source, warp, output, browser, tone, &env, learned)?;
-                dispatched = ran;
-                Ok((commands, check))
-            },
-        ).map_err(|e| js_err(&e))?;
+        let admitted = self
+            .runtime
+            .as_mut()
+            .ok_or_else(disposed)?
+            .record_checked_prediction(
+                key.clone(),
+                *id,
+                deadline_ms,
+                measured_cost_ms,
+                |gpu, output| {
+                    let (commands, check, ran) = camera_stage
+                        .record(gpu, source, warp, output, browser, tone, &env, learned)?;
+                    dispatched = ran;
+                    Ok((commands, check))
+                },
+            )
+            .map_err(|e| js_err(&e))?;
         if admitted {
             self.camera_recorded += u64::from(dispatched);
             self.camera_submission = Some(CameraSubmission {
-                id: *id, epoch: selection.epoch, key, presented: false,
-                weights_sha256: learned.filter(|_| dispatched).map(|(model, _)| model.digest.clone()),
+                id: *id,
+                epoch: selection.epoch,
+                key,
+                presented: false,
+                weights_sha256: learned
+                    .filter(|_| dispatched)
+                    .map(|(model, _)| model.digest.clone()),
             });
         }
         Ok(admitted)
@@ -961,11 +1038,13 @@ impl Engine {
     #[wasm_bindgen(js_name = cameraPredictionReady)]
     pub fn camera_prediction_ready(&self, snapshot: JsValue) -> Result<js_sys::Promise, JsValue> {
         let target = present_target(&snapshot).map_err(|e| js_err(&e))?;
-        let completion = prediction_key(&snapshot, target).and_then(|key| {
-            self.runtime.as_ref()?.prediction_completion(&key)
-        });
+        let completion = prediction_key(&snapshot, target)
+            .and_then(|key| self.runtime.as_ref()?.prediction_completion(&key));
         Ok(wasm_bindgen_futures::future_to_promise(async move {
-            let usable = match completion { Some(completion) => completion.usable().await, None => false };
+            let usable = match completion {
+                Some(completion) => completion.usable().await,
+                None => false,
+            };
             Ok(JsValue::from_bool(usable))
         }))
     }
@@ -973,18 +1052,35 @@ impl Engine {
     /// CPU timestamps for the most recent checked prediction on this engine.
     #[wasm_bindgen(js_name = cameraPredictionTiming)]
     pub fn camera_prediction_timing(&self) -> JsValue {
-        let Some((timing, validated)) = self.runtime.as_ref().and_then(WebRuntime::prediction_timing) else {
+        let Some((timing, validated)) = self
+            .runtime
+            .as_ref()
+            .and_then(WebRuntime::prediction_timing)
+        else {
             return JsValue::NULL;
         };
         let result = js_sys::Object::new();
         for (key, value) in [
-            ("cutoffMs", timing.cutoff_ms.into()), ("deadlineMs", timing.deadline_ms.into()),
-            ("reserveMs", timing.reserve_ms.into()), ("checkedMs", timing.checked_ms.into()),
-            ("recordedMs", timing.recorded_ms.map_or(JsValue::NULL, JsValue::from_f64)),
-            ("submittedMs", timing.submitted_ms.map_or(JsValue::NULL, JsValue::from_f64)),
-            ("validatedMs", validated.map_or(JsValue::NULL, JsValue::from_f64)),
+            ("cutoffMs", timing.cutoff_ms.into()),
+            ("deadlineMs", timing.deadline_ms.into()),
+            ("reserveMs", timing.reserve_ms.into()),
+            ("checkedMs", timing.checked_ms.into()),
+            (
+                "recordedMs",
+                timing.recorded_ms.map_or(JsValue::NULL, JsValue::from_f64),
+            ),
+            (
+                "submittedMs",
+                timing.submitted_ms.map_or(JsValue::NULL, JsValue::from_f64),
+            ),
+            (
+                "validatedMs",
+                validated.map_or(JsValue::NULL, JsValue::from_f64),
+            ),
             ("status", timing.status.into()),
-        ] { set(&result, key, &value); }
+        ] {
+            set(&result, key, &value);
+        }
         result.into()
     }
 
@@ -993,10 +1089,17 @@ impl Engine {
     pub fn generated_frame_model_stats(&self) -> Result<JsValue, JsValue> {
         let graph = self.with_state(|_, st| Ok(Self::camera_graph_selection(st)))?;
         let result = js_sys::Object::new();
-        let field = |name: &str, value: JsValue| js_sys::Reflect::set(&result, &name.into(), &value);
+        let field =
+            |name: &str, value: JsValue| js_sys::Reflect::set(&result, &name.into(), &value);
         let model = graph.as_ref().and_then(|graph| graph.model.as_ref());
-        field("model", model.map_or(JsValue::NULL, |(id, _)| id.as_str().into()))?;
-        field("weightsSha256", model.map_or(JsValue::NULL, |(_, model)| model.digest.as_str().into()))?;
+        field(
+            "model",
+            model.map_or(JsValue::NULL, |(id, _)| id.as_str().into()),
+        )?;
+        field(
+            "weightsSha256",
+            model.map_or(JsValue::NULL, |(_, model)| model.digest.as_str().into()),
+        )?;
         field("recorded", (self.camera_recorded as f64).into())?;
         field("dispatches", (2.0 * self.camera_recorded as f64).into())?;
         field("presented", (self.camera_presented as f64).into())?;
@@ -1018,15 +1121,27 @@ impl Engine {
     /// Set the optional fitted residual for cutoff-guided warp and repair.
     #[wasm_bindgen(js_name = setGeneratedFrameModel)]
     pub fn set_generated_frame_model(
-        &mut self, manifest: String, weights: js_sys::Uint8Array,
+        &mut self,
+        manifest: String,
+        weights: js_sys::Uint8Array,
     ) -> Result<JsValue, JsValue> {
         if !self.runtime()?.gpu().summary().is_hardware() || weights.length() != 1984 {
-            return Err(js_err(&invalid("generated model requires hardware WebGPU and the FP32 package".into())));
+            return Err(js_err(&invalid(
+                "generated model requires hardware WebGPU and the FP32 package".into(),
+            )));
         }
-        let model = crate::prediction_model::GeneratedModel::new(self.runtime()?.gpu(), &manifest, &weights.to_vec())
-            .map_err(|error| js_err(&error))?;
+        let model = crate::prediction_model::GeneratedModel::new(
+            self.runtime()?.gpu(),
+            &manifest,
+            &weights.to_vec(),
+        )
+        .map_err(|error| js_err(&error))?;
         let result = js_sys::Object::new();
-        js_sys::Reflect::set(&result, &"weightsSha256".into(), &model.digest.as_str().into())?;
+        js_sys::Reflect::set(
+            &result,
+            &"weightsSha256".into(),
+            &model.digest.as_str().into(),
+        )?;
         js_sys::Reflect::set(&result, &"kind".into(), &model.kind.as_str().into())?;
         self.learned_prediction = Some(model);
         Ok(result.into())
@@ -1068,7 +1183,8 @@ impl Engine {
             return Ok(false);
         };
         let learned = self.learned_prediction.as_ref().zip(
-            self.prediction_source_tick.and_then(|tick| target.tick.checked_sub(tick)),
+            self.prediction_source_tick
+                .and_then(|tick| target.tick.checked_sub(tick)),
         );
         let count = u64::from(self.viewport.0) * u64::from(self.viewport.1);
         if u64::from(depth.length()) != count
@@ -1189,12 +1305,19 @@ impl Engine {
         let source = capture.and_then(|control| control.take_source_capture());
         if let Ok(id) = result {
             let camera = self.state.borrow().as_ref().and_then(|state| {
-                (state.lit.handle().camera_jitter_ndc() == [0.0; 2])
-                    .then(|| (state.scene.camera, Self::camera_graph_selection(state).map(|graph| graph.epoch)))
+                (state.lit.handle().camera_jitter_ndc() == [0.0; 2]).then(|| {
+                    (
+                        state.scene.camera,
+                        Self::camera_graph_selection(state).map(|graph| graph.epoch),
+                    )
+                })
             });
-            self.prediction_real = source.filter(|_| camera.is_some()).map(|source| (id, source));
+            self.prediction_real = source
+                .filter(|_| camera.is_some())
+                .map(|source| (id, source));
             self.prediction_source_tick = self.prediction_real.as_ref().map(|_| target.tick);
-            self.prediction_camera = camera.filter(|_| self.prediction_real.is_some())
+            self.prediction_camera = camera
+                .filter(|_| self.prediction_real.is_some())
                 .and_then(|(camera, epoch)| Some((id, target.revision, epoch?, camera)));
         }
         result.map(|id| Some(id as f64)).map_err(|e| js_err(&e))
@@ -1206,24 +1329,45 @@ impl Engine {
     pub fn present_ready(&mut self, snapshot: JsValue) -> Result<JsValue, JsValue> {
         let target = present_target(&snapshot).map_err(|e| js_err(&e))?;
         let mut key = prediction_key(&snapshot, target);
-        if let Some(camera) = self.camera_submission.as_ref().filter(|c| Some(&c.key) == key.as_ref()) {
-            let current = self.with_state(|_, st| Ok(Self::camera_graph_selection(st).is_some_and(|g| g.epoch == camera.epoch)))?;
-            if !current { key = None; }
+        if let Some(camera) = self
+            .camera_submission
+            .as_ref()
+            .filter(|c| Some(&c.key) == key.as_ref())
+        {
+            let current = self.with_state(|_, st| {
+                Ok(Self::camera_graph_selection(st).is_some_and(|g| g.epoch == camera.epoch))
+            })?;
+            if !current {
+                key = None;
+            }
         }
-        let selection = self.runtime()?.present_ready(target, key.as_ref()).map_err(|e| js_err(&e))?;
+        let selection = self
+            .runtime()?
+            .present_ready(target, key.as_ref())
+            .map_err(|e| js_err(&e))?;
         let Some((id, predicted)) = selection else {
             return Ok(JsValue::UNDEFINED);
         };
-        let learned = predicted && self.camera_submission.as_mut().is_some_and(|camera| {
-            if camera.id != id || Some(&camera.key) != key.as_ref() || camera.weights_sha256.is_none() { return false; }
-            if !camera.presented {
-                camera.presented = true;
-                self.camera_presented += 1;
-            }
-            true
-        });
+        let learned = predicted
+            && self.camera_submission.as_mut().is_some_and(|camera| {
+                if camera.id != id
+                    || Some(&camera.key) != key.as_ref()
+                    || camera.weights_sha256.is_none()
+                {
+                    return false;
+                }
+                if !camera.presented {
+                    camera.presented = true;
+                    self.camera_presented += 1;
+                }
+                true
+            });
         let result = js_sys::Object::new();
-        js_sys::Reflect::set(&result, &"realFrameId".into(), &JsValue::from_f64(id as f64))?;
+        js_sys::Reflect::set(
+            &result,
+            &"realFrameId".into(),
+            &JsValue::from_f64(id as f64),
+        )?;
         js_sys::Reflect::set(&result, &"predicted".into(), &JsValue::from_bool(predicted))?;
         js_sys::Reflect::set(&result, &"learned".into(), &JsValue::from_bool(learned))?;
         Ok(result.into())
@@ -1491,27 +1635,46 @@ impl Engine {
                 "invalid mesh lighting capture time".into(),
             )));
         }
-        let evidence_handle = evidence_seed.map(|seed| {
-            use raa_sdf_trace::mesh::{MeshTraceHandle, PathMode};
-            if !traced || !(0.0..=f64::from(u32::MAX)).contains(&seed) || seed.fract() != 0.0 {
-                return Err(js_err(&invalid("rough evidence requires tracing and an unsigned 32-bit seed".into())));
-            }
-            self.with_state(|gpu, st| {
-                let handle = st.features.get::<MeshTraceHandle>().cloned()
-                    .ok_or_else(|| invalid("rough evidence requires a fitted mesh trace".into()))?;
-                let settings = handle.borrow().settings;
-                if !gpu.summary().is_hardware() || settings.reference || settings.path_mode != PathMode::Learned {
-                    return Err(invalid("rough evidence requires the fitted mesh trace on hardware WebGPU".into()));
+        let evidence_handle = evidence_seed
+            .map(|seed| {
+                use raa_sdf_trace::mesh::{MeshTraceHandle, PathMode};
+                if !traced || !(0.0..=f64::from(u32::MAX)).contains(&seed) || seed.fract() != 0.0 {
+                    return Err(js_err(&invalid(
+                        "rough evidence requires tracing and an unsigned 32-bit seed".into(),
+                    )));
                 }
-                handle.borrow_mut().begin_rough_evidence(seed as u32);
-                Ok(handle)
+                self.with_state(|gpu, st| {
+                    let handle =
+                        st.features
+                            .get::<MeshTraceHandle>()
+                            .cloned()
+                            .ok_or_else(|| {
+                                invalid("rough evidence requires a fitted mesh trace".into())
+                            })?;
+                    let settings = handle.borrow().settings;
+                    if !gpu.summary().is_hardware()
+                        || settings.reference
+                        || settings.path_mode != PathMode::Learned
+                    {
+                        return Err(invalid(
+                            "rough evidence requires the fitted mesh trace on hardware WebGPU"
+                                .into(),
+                        ));
+                    }
+                    handle.borrow_mut().begin_rough_evidence(seed as u32);
+                    Ok(handle)
+                })
             })
-        }).transpose()?;
+            .transpose()?;
         let rendered = self.render_frame(now_ms, None);
-        let evidence = evidence_handle.as_ref().and_then(|handle| handle.borrow_mut().end_rough_evidence());
+        let evidence = evidence_handle
+            .as_ref()
+            .and_then(|handle| handle.borrow_mut().end_rough_evidence());
         rendered.map_err(|error| js_err(&error))?;
         if evidence_handle.is_some() && evidence.is_none() {
-            return Err(js_err(&invalid("no rough evidence was recorded at this extent".into())));
+            return Err(js_err(&invalid(
+                "no rough evidence was recorded at this extent".into(),
+            )));
         }
         let (texture, combined) = self.with_state(|gpu, st| {
             if !gpu.summary().is_hardware() {
@@ -1551,7 +1714,9 @@ impl Engine {
                 .get(producer, port)
                 .or_else(|| traced.then(graph_reference).flatten())
                 .ok_or_else(|| {
-                    invalid(format!("missing mesh lighting capture tap {producer}.{port}"))
+                    invalid(format!(
+                        "missing mesh lighting capture tap {producer}.{port}"
+                    ))
                 })?;
             let combined = if traced {
                 None
@@ -1588,11 +1753,17 @@ impl Engine {
             );
         }
         if let Some((frame, (width, height), buffer)) = evidence {
-            let bytes = raa_web::read_capture_buffer(&buffer).await.map_err(|error| js_err(&error))?;
+            let bytes = raa_web::read_capture_buffer(&buffer)
+                .await
+                .map_err(|error| js_err(&error))?;
             let rough = Object::new();
             set(&rough, "frame", &JsValue::from_f64(frame as f64));
             set(&rough, "size", &number_array(&[width, height]));
-            set(&rough, "data", &js_sys::Uint8Array::from(bytes.as_slice()).into());
+            set(
+                &rough,
+                "data",
+                &js_sys::Uint8Array::from(bytes.as_slice()).into(),
+            );
             set(&output, "roughEvidence", &rough.into());
         }
         Ok(output.into())

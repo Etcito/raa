@@ -167,6 +167,19 @@ impl Engine {
         }
         let viewport = viewport_of(&get(&config, "viewport"))?;
         let mut opts = UiOptions::default();
+        let images = get(&config, "images");
+        if !images.is_undefined() && !images.is_null() {
+            for im in Array::from(&images).iter() {
+                let file = get(&im, "file").as_string().ok_or_else(|| bad("images[].file must be a string"))?;
+                let width = get(&im, "width").as_f64().unwrap_or(0.0) as usize;
+                let height = get(&im, "height").as_f64().unwrap_or(0.0) as usize;
+                let rgba = Uint8Array::new(&get(&im, "rgba")).to_vec();
+                if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+                    return Err(bad(format!("images[] '{file}': rgba must be width * height * 4 bytes")));
+                }
+                opts.images.insert(file, raa_ui_core::common::ImageData { width, height, rgba });
+            }
+        }
         if let Some(r) = get(&config, "atlasRangePx").as_f64() {
             opts.atlas_range_px = r;
         }
