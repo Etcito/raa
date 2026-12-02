@@ -84,7 +84,8 @@ scan_file() {
             (file == "crates/raa-anim/src/json.rs" ||
              file == "crates/raa-anim/src/rig.rs" ||
              file == "crates/raa-anim-graph/src/model.rs" ||
-             file == "crates/raa-anim-graph/src/decode.rs" || canon_test)) continue
+             file == "crates/raa-anim-graph/src/decode.rs" ||
+             file == "crates/raa-anim-graph/src/layered/doc.rs" || canon_test)) continue
         # Exact statements, not a function exemption: any additional use fails.
         if (cats[k] == "f64" && canon_number &&
             (code ~ /^pub fn format_number\(value: f64, out: &mut String\) \{$/ ||
@@ -166,10 +167,12 @@ for crate in "${crates[@]}"; do
     [[ -r $f ]] || scan_error "cannot read $f"
     files+=("$f")
     found=1
-  # The layered evaluator (src/layered/, tests/layered*.rs) is presentation, never part of the S19 tick: it is outside
-  # this guard (its own determinism statement is in the module docs of layered/mod.rs).
-  done < <(find "crates/$crate" -type f -name '*.rs' -not -path '*/target/*' -not -path '*/src/layered/*' \
-    -not -name 'layered*.rs' -print | LC_ALL=C sort)
+  # The layered evaluator's sources (src/layered/) stay under the guard: composition, masks, additive and forward
+  # kinematics must stay free of trig, f64 and unordered collections (that is what makes them bit-reproducible). Its IK
+  # trig lives in crates/raa-ik, outside this guard. Only the layered integration tests are skipped (they build
+  # fixtures with sin/acos).
+  done < <(find "crates/$crate" -type f -name '*.rs' -not -path '*/target/*' -not -path '*/tests/layered*.rs' -print \
+    | LC_ALL=C sort)
   ((found)) || scan_error "crates/$crate contains no Rust sources"
 done
 ((${#files[@]})) || scan_error "no Rust sources found"

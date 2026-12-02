@@ -60,8 +60,9 @@ each); a baked layered clip costs 40 bytes x bones x (ticks + 1).
 The layered module is presentation. Layers, masks, additive deltas and forward kinematics use only IEEE `+ - * /` and
 `sqrt` in fixed order: equal inputs give equal bits on every IEEE platform. The IK passes use platform trig: a pose
 with an active IK pass is reproducible per build, not bit-identical across platforms. The S19 tick never calls this
-module. A game's simulation must never read these poses. `scripts/check-det.sh` does not scan `src/layered/` and
-`tests/layered*.rs`.
+module. A game's simulation must never read these poses. `scripts/check-det.sh` scans `src/layered/` (no trig, no f64 outside the JSON
+version compare in `doc.rs`, no unordered collections); the IK trig is in `raa-ik`, outside that guard, and only
+`tests/layered*.rs` are skipped.
 
 ## Brick
 
