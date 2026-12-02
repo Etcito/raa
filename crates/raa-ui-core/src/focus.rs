@@ -10,13 +10,18 @@ pub struct WidgetFlags {
     pub disabled: bool,
 }
 
-/// Buttons, and badges with an action, that are visible and not disabled.
+/// The document's `disabled` of a button or a version 4 option widget (uaa `docDisabled`).
+pub fn doc_disabled(w: &Widget) -> bool {
+    (w.kind == WidgetType::Button || w.kind.is_option()) && w.disabled == Some(true)
+}
+
+/// Buttons, option widgets (toggle, stepper, slider, keycapture), and badges with an action, that are visible and not disabled.
 pub fn is_focusable(w: &Widget, f: WidgetFlags) -> bool {
     if !f.visible || f.disabled {
         return false;
     }
     match w.kind {
-        WidgetType::Button => true,
+        WidgetType::Button | WidgetType::Toggle | WidgetType::Stepper | WidgetType::Slider | WidgetType::KeyCapture => true,
         WidgetType::Badge => w.action.is_some(),
         _ => false,
     }
@@ -57,7 +62,7 @@ fn walk<'a>(screen: &'a Screen) -> Walk<'a> {
 fn flags_of(w: &Widget, flags: &HashMap<String, WidgetFlags>) -> WidgetFlags {
     flags.get(&w.id).copied().unwrap_or(WidgetFlags {
         visible: true,
-        disabled: w.kind == WidgetType::Button && w.disabled == Some(true),
+        disabled: doc_disabled(w),
     })
 }
 

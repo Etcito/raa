@@ -7,9 +7,11 @@ use crate::anim::{
 use crate::asset_types::{UiAsset, UiStateName};
 use crate::bind::{BIND_RELAYOUT, BindSource, Binder, WidgetProps, create_binder};
 use crate::common::{UaaError, UaaErrorCode};
-use crate::doc_types::{AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json};
+use crate::doc_types::{
+    AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json, slider_snap, stepper_index, stepper_step,
+};
 use crate::draw_list::{DrawListInput, DrawScratch, FontLookup, ScreenTables};
-use crate::focus::{WidgetFlags, initial_focus, is_focusable, next_focus};
+use crate::focus::{WidgetFlags, doc_disabled, initial_focus, is_focusable, next_focus};
 use crate::fonts::{Font, UiFont};
 use crate::layout::{LayoutResult, Rect, Viewport, layout_screen};
 use crate::lower::{ATLAS_RANGE_PX, LowerError, LowerSink, Lowerer};
@@ -73,6 +75,22 @@ pub enum UiEvent {
     Screen {
         from: Option<String>,
         to: String,
+    },
+    /// An option widget (toggle, stepper, slider, keycapture) asks the host for a new value: the toggle's 0 or 1, the
+    /// stepper's option index, the slider's snapped value, or 0 and the captured `code` of a keycapture.
+    Change {
+        screen: String,
+        widget: String,
+        action: String,
+        value: f64,
+        code: Option<String>,
+    },
+    /// A keycapture widget starts (on) or stops waiting for a key.
+    Capture {
+        screen: String,
+        widget: String,
+        action: String,
+        on: bool,
     },
 }
 
@@ -168,6 +186,11 @@ pub struct UiCore {
     focused: Option<String>,
     hovered: Option<String>,
     pressed: Option<String>,
+    /// The keycapture widget waiting for a key.
+    capturing: Option<String>,
+    /// The slider a pointer press drags, and the last value it reported.
+    dragging: Option<String>,
+    drag_value: f64,
     anims: Vec<ActiveAnim>,
     pending_to: Option<usize>,
     own_props: HashMap<String, WidgetProps>,
@@ -293,6 +316,9 @@ impl UiCore {
             focused: None,
             hovered: None,
             pressed: None,
+            capturing: None,
+            dragging: None,
+            drag_value: 0.0,
             anims: Vec::new(),
             pending_to: None,
             own_props: HashMap::new(),
@@ -358,9 +384,7 @@ impl UiCore {
                 let p = props.get(id);
                 let f = WidgetFlags {
                     visible: p.and_then(|p| p.visible).unwrap_or(true),
-                    disabled: p
-                        .and_then(|p| p.disabled)
-                        .unwrap_or(w.kind == WidgetType::Button && w.disabled == Some(true)),
+                    disabled: p.and_then(|p| p.disabled).unwrap_or(doc_disabled(w)),
                 };
                 any_hidden |= !f.visible;
                 self.own_flags.push(f);
@@ -497,6 +521,10 @@ impl UiCore {
     }
 
     fn enter_screen(&mut self, to: usize, animate: bool) {
+        if self.capturing.is_some() {
+            self.end_capture();
+        }
+        self.dragging = None;
         self.current = to;
         self.pending_to = None;
         self.anims.clear();
@@ -571,31 +599,162 @@ impl UiCore {
         });
     }
 
-    fn fire(&mut self, id: &str) {
-        let Some(w) = self.widget(id) else { return };
-        let action = if self.focusable(id) {
-            w.action.clone()
-        } else {
-            None
-        };
-        let Some(action) = action else { return };
-        let spec = w.anim.press.clone();
-        self.play(id, 5, spec.as_ref(), AnimDirection::In);
-        self.events.push(UiEvent::Action {
+    /// The `change` event of an option widget (the host applies the value).
+    fn change(&mut self, widget: &str, action: String, value: f64, code: Option<String>) {
+        self.events.push(UiEvent::Change {
             screen: self.screen().id.clone(),
-            widget: id.to_string(),
+            widget: widget.to_string(),
             action,
+            value,
+            code,
         });
+    }
+
+    /// Stops the key capture in progress (event capture off, on the current screen).
+    fn end_capture(&mut self) {
+        let Some(id) = self.capturing.take() else { return };
+        let action = self
+            .widget(&id)
+            .filter(|w| w.kind == WidgetType::KeyCapture)
+            .and_then(|w| w.action.clone())
+            .unwrap_or_default();
+        self.events.push(UiEvent::Capture {
+            screen: self.screen().id.clone(),
+            widget: id,
+            action,
+            on: false,
+        });
+    }
+
+    fn value_of(&self, id: &str) -> Option<f64> {
+        self.props_map().get(id).and_then(|p| p.value)
+    }
+
+    /// Left or right on a focused toggle, stepper or slider: emits its next value. False for other widgets (they navigate).
+    fn step_option(&mut self, id: &str, delta: i32) -> bool {
+        if !self.focusable(id) {
+            return false;
+        }
+        let Some(w) = self.widget(id) else { return false };
+        let (kind, n, wrap) = (w.kind, w.options.len(), w.wrap);
+        let (min, max, step) = (w.min.unwrap_or(0.0), w.max.unwrap_or(1.0), w.step.unwrap_or(1.0));
+        let action = w.action.clone().unwrap_or_default();
+        let v = self.value_of(id);
+        match kind {
+            WidgetType::Toggle => {
+                let next = if v.unwrap_or(0.0) != 0.0 { 0.0 } else { 1.0 };
+                self.change(id, action, next, None);
+                true
+            }
+            WidgetType::Stepper => {
+                let at = stepper_index(v, n);
+                let next = stepper_step(at, n, delta, wrap);
+                if next != at {
+                    self.change(id, action, next as f64, None);
+                }
+                true
+            }
+            WidgetType::Slider => {
+                let cur = v.unwrap_or(min);
+                let next = slider_snap(min, max, step, cur + delta as f64 * step);
+                if next != cur {
+                    self.change(id, action, next, None);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The snapped slider value under the pointer, emitted when it differs from the last one of this drag.
+    fn drag(&mut self, id: &str, x: f64) {
+        let Some(r) = self.layout.rects.get(id).copied() else { return };
+        let Some(w) = self.widget(id) else { return };
+        let (min, max, step) = (w.min.unwrap_or(0.0), w.max.unwrap_or(1.0), w.step.unwrap_or(1.0));
+        let action = w.action.clone().unwrap_or_default();
+        let f = if r.w > 0.0 { (x - r.x) / r.w } else { 0.0 };
+        let f = if f < 0.0 {
+            0.0
+        } else if f > 1.0 {
+            1.0
+        } else {
+            f
+        };
+        let v = slider_snap(min, max, step, min + f * (max - min));
+        if v == self.drag_value {
+            return;
+        }
+        self.drag_value = v;
+        self.change(id, action, v, None);
+    }
+
+    /// Fires the widget and plays its press anim: a button's action; a toggle's flip; a stepper's next option (with a pointer
+    /// x, the left third steps back and the right third forward, clamped unless `wrap`); a keycapture starts capturing. A
+    /// slider does nothing on activate.
+    fn fire(&mut self, id: &str, x: Option<f64>) {
+        if !self.focusable(id) {
+            return;
+        }
+        let Some(w) = self.widget(id) else { return };
+        let (kind, n, wrap) = (w.kind, w.options.len(), w.wrap);
+        let action = w.action.clone();
+        let spec = w.anim.press.clone();
+        let v = self.value_of(id);
+        match kind {
+            WidgetType::Slider => {}
+            WidgetType::Toggle => {
+                self.play(id, 5, spec.as_ref(), AnimDirection::In);
+                let next = if v.unwrap_or(0.0) != 0.0 { 0.0 } else { 1.0 };
+                self.change(id, action.unwrap_or_default(), next, None);
+            }
+            WidgetType::Stepper => {
+                self.play(id, 5, spec.as_ref(), AnimDirection::In);
+                let at = stepper_index(v, n);
+                let r = self.layout.rects.get(id).copied();
+                let next = match (x, r) {
+                    (Some(x), Some(r)) if x < r.x + r.w / 3.0 => stepper_step(at, n, -1, wrap),
+                    (Some(x), Some(r)) if x >= r.x + 2.0 * r.w / 3.0 => stepper_step(at, n, 1, wrap),
+                    _ => stepper_step(at, n, 1, true),
+                };
+                if next != at {
+                    self.change(id, action.unwrap_or_default(), next as f64, None);
+                }
+            }
+            WidgetType::KeyCapture => {
+                self.play(id, 5, spec.as_ref(), AnimDirection::In);
+                self.capturing = Some(id.to_string());
+                self.events.push(UiEvent::Capture {
+                    screen: self.screen().id.clone(),
+                    widget: id.to_string(),
+                    action: action.unwrap_or_default(),
+                    on: true,
+                });
+            }
+            _ => {
+                let Some(action) = action else { return };
+                self.play(id, 5, spec.as_ref(), AnimDirection::In);
+                self.events.push(UiEvent::Action {
+                    screen: self.screen().id.clone(),
+                    widget: id.to_string(),
+                    action,
+                });
+            }
+        }
     }
 
     fn pointer(&mut self, phase: PointerPhase, x: f64, y: f64) {
         if phase == PointerPhase::Leave {
             self.hovered = None;
             self.pressed = None;
+            self.dragging = None;
             return;
         }
         let hit = self.hit_test(x, y);
         self.hovered = hit.clone();
+        // While a key is captured, presses and clicks are swallowed (hover still follows the pointer).
+        if self.capturing.is_some() {
+            return;
+        }
         match phase {
             PointerPhase::Down => {
                 if let Some(h) = hit.filter(|h| self.focusable(h)) {
@@ -603,14 +762,32 @@ impl UiCore {
                     if self.focused.as_deref() != Some(&h) {
                         self.set_focus(&h);
                     }
+                    let slider_min = self
+                        .widget(&h)
+                        .filter(|w| w.kind == WidgetType::Slider)
+                        .map(|w| w.min.unwrap_or(0.0));
+                    if let Some(min) = slider_min {
+                        self.dragging = Some(h.clone());
+                        self.drag_value = self.value_of(&h).unwrap_or(min);
+                        self.drag(&h, x);
+                    }
+                }
+            }
+            PointerPhase::Move => {
+                if let Some(d) = self.dragging.clone()
+                    && self.pressed.as_deref() == Some(&d)
+                    && self.widget(&d).is_some_and(|w| w.kind == WidgetType::Slider)
+                {
+                    self.drag(&d, x);
                 }
             }
             PointerPhase::Up => {
                 let was = self.pressed.take();
+                self.dragging = None;
                 if let Some(w) = was
                     && hit.as_deref() == Some(&w)
                 {
-                    self.fire(&w);
+                    self.fire(&w, Some(x));
                 }
             }
             _ => {}
@@ -730,6 +907,14 @@ impl UiCore {
             self.focused.clone(),
         );
         match e {
+            UiInput::Nav(_) if self.capturing.is_some() => {}
+            // Left and right on a focused toggle, stepper or slider change its value instead of moving the focus.
+            UiInput::Nav(dir @ (NavDir::Left | NavDir::Right))
+                if self
+                    .focused
+                    .clone()
+                    .filter(|f| self.layout.rects.has(f))
+                    .is_some_and(|f| self.step_option(&f, if dir == NavDir::Left { -1 } else { 1 })) => {}
             UiInput::Nav(dir) => {
                 let from = self.focused.clone().filter(|f| self.layout.rects.has(f));
                 let next = next_focus(
@@ -745,6 +930,7 @@ impl UiCore {
                     self.set_focus(&n);
                 }
             }
+            UiInput::Activate { .. } if self.capturing.is_some() => {}
             UiInput::Activate { down } => {
                 if down {
                     self.pressed = self.focused.clone().filter(|f| self.focusable(f));
@@ -753,10 +939,12 @@ impl UiCore {
                     if let Some(w) = was
                         && self.focused.as_deref() == Some(&w)
                     {
-                        self.fire(&w);
+                        self.fire(&w, None);
                     }
                 }
             }
+            // Back while a key is captured cancels the capture (no back event).
+            UiInput::Back if self.capturing.is_some() => self.end_capture(),
             UiInput::Back => {
                 let screen = self.screen().id.clone();
                 self.events.push(UiEvent::Back { screen });
@@ -773,6 +961,31 @@ impl UiCore {
         {
             self.dirty = true;
         }
+    }
+
+    /// The key a capturing keycapture widget receives (uaa `{ kind: 'capture', code }`): a non-empty code emits `Change` with
+    /// value 0 and the code, then `Capture` off; an empty code cancels (`Capture` off only). Ignored when nothing captures.
+    pub fn capture(&mut self, code: &str) {
+        if self.destroyed || self.pending_to.is_some() {
+            return;
+        }
+        let Some(id) = self.capturing.clone() else { return };
+        let action = self
+            .widget(&id)
+            .filter(|w| w.kind == WidgetType::KeyCapture)
+            .map(|w| w.action.clone().unwrap_or_default());
+        if !code.is_empty()
+            && let Some(action) = action
+        {
+            self.change(&id, action, 0.0, Some(code.to_string()));
+        }
+        self.end_capture();
+        self.dirty = true;
+    }
+
+    /// The keycapture widget waiting for a key.
+    pub fn capturing(&self) -> Option<&str> {
+        self.capturing.as_deref()
     }
 
     /// Advances the animation time and ends a finished screen transition.
@@ -980,6 +1193,17 @@ impl UiCore {
                     add(&mut texts, &f.family, f.weight as u32, &up(fmt));
                 }
             }
+            // The texts an option widget shows in its slot `label`: on/off, the option labels and arrows, the capture prompt.
+            let mut extra = String::new();
+            for t in [&w.on_text, &w.off_text, &w.capture_text].into_iter().flatten() {
+                extra.push_str(t);
+            }
+            for (label, _) in &w.options {
+                extra.push_str(label);
+            }
+            if w.kind == WidgetType::Stepper {
+                extra.push_str("<>");
+            }
             let asset_ids = [w.asset.as_deref(), w.track.as_deref(), w.fill.as_deref()];
             for id in asset_ids.into_iter().flatten() {
                 let Some(asset) = self.assets.get(id) else {
@@ -993,6 +1217,9 @@ impl UiCore {
                             .find(|(k, _)| *k == slot.id)
                             .map_or("", |(_, t)| t.as_str());
                         add(&mut texts, &slot.font.family, slot.font.weight, &up(doc_text));
+                        if !extra.is_empty() {
+                            add(&mut texts, &slot.font.family, slot.font.weight, &up(&extra));
+                        }
                     }
                 }
             }
@@ -1066,6 +1293,7 @@ impl UiCore {
             props: self.binder.as_ref().map_or(&self.own_props, |b| b.props()),
             anims: &self.sample_map,
             viewport: v,
+            capturing: self.capturing.as_deref(),
         };
         self.lowerer
             .lower(&input, &mut self.scratch, &v, &mut w, sink)?;

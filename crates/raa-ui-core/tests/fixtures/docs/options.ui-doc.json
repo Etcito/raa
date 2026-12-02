@@ -1,0 +1,282 @@
+{
+  "format": "uaa.ui-doc",
+  "version": 4,
+  "id": "options",
+  "design": {
+    "portrait": [
+      360,
+      640
+    ],
+    "landscape": [
+      640,
+      360
+    ]
+  },
+  "assets": [
+    "bar.progress",
+    "button.inflatable",
+    "panel.card"
+  ],
+  "values": [
+    "opt.vsync",
+    "opt.preset",
+    "opt.volume"
+  ],
+  "start": "options",
+  "screens": [
+    {
+      "id": "options",
+      "initialFocus": "vsync",
+      "enter": {
+        "kind": "fade",
+        "duration": 100
+      },
+      "widgets": [
+        {
+          "id": "card",
+          "type": "panel",
+          "asset": "panel.card",
+          "rect": {
+            "anchorMin": [
+              0,
+              0
+            ],
+            "anchorMax": [
+              1,
+              1
+            ],
+            "offsetMin": [
+              10,
+              10
+            ],
+            "offsetMax": [
+              -10,
+              -10
+            ]
+          }
+        },
+        {
+          "id": "rows",
+          "type": "list",
+          "direction": "vertical",
+          "spacing": 8,
+          "itemSize": [
+            300,
+            56
+          ],
+          "rect": {
+            "anchorMin": [
+              0.5,
+              0
+            ],
+            "anchorMax": [
+              0.5,
+              0
+            ],
+            "offsetMin": [
+              -150,
+              40
+            ],
+            "offsetMax": [
+              150,
+              440
+            ]
+          },
+          "children": [
+            {
+              "id": "vsync",
+              "type": "toggle",
+              "asset": "button.inflatable",
+              "onText": "On",
+              "offText": "Off",
+              "uppercase": true,
+              "action": "setting:vsync",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              },
+              "bind": {
+                "value": "opt.vsync"
+              },
+              "anim": {
+                "press": {
+                  "kind": "bounce",
+                  "duration": 200
+                }
+              }
+            },
+            {
+              "id": "preset",
+              "type": "stepper",
+              "asset": "button.inflatable",
+              "options": [
+                {
+                  "label": "Low",
+                  "value": 0
+                },
+                {
+                  "label": "Medium",
+                  "value": 1
+                },
+                {
+                  "label": "High",
+                  "value": 2
+                }
+              ],
+              "action": "setting:preset",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              },
+              "bind": {
+                "value": "opt.preset"
+              }
+            },
+            {
+              "id": "volume",
+              "type": "slider",
+              "asset": "button.inflatable",
+              "track": "bar.progress",
+              "fill": "bar.progress",
+              "min": 0,
+              "max": 1,
+              "step": 0.1,
+              "action": "setting:volume",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              },
+              "bind": {
+                "value": "opt.volume"
+              }
+            },
+            {
+              "id": "jump",
+              "type": "keycapture",
+              "asset": "button.inflatable",
+              "text": {
+                "label": "SPACE"
+              },
+              "captureText": "PRESS A KEY",
+              "action": "bind:jump",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              }
+            },
+            {
+              "id": "hdr",
+              "type": "toggle",
+              "asset": "button.inflatable",
+              "onText": "ON",
+              "offText": "OFF",
+              "disabled": true,
+              "action": "setting:hdr",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              }
+            },
+            {
+              "id": "back",
+              "type": "button",
+              "asset": "button.inflatable",
+              "text": {
+                "label": "BACK"
+              },
+              "action": "back",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  300,
+                  56
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

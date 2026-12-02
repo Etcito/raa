@@ -122,6 +122,23 @@ fn event_object(e: &UiEvent) -> JsValue {
             set("from", opt(from));
             set("to", to.as_str().into());
         }
+        UiEvent::Change { screen, widget, action, value, code } => {
+            set("kind", "change".into());
+            set("screen", screen.as_str().into());
+            set("widget", widget.as_str().into());
+            set("action", action.as_str().into());
+            set("value", (*value).into());
+            if let Some(code) = code {
+                set("code", code.as_str().into());
+            }
+        }
+        UiEvent::Capture { screen, widget, action, on } => {
+            set("kind", "capture".into());
+            set("screen", screen.as_str().into());
+            set("widget", widget.as_str().into());
+            set("action", action.as_str().into());
+            set("on", (*on).into());
+        }
     }
     o.into()
 }
@@ -392,9 +409,13 @@ impl Engine {
     }
 
     /// `kind`: 'nav' (`arg` = up|down|left|right), 'activate' (`arg` = down|up), 'back', 'pointer' (`arg` = move|down|up|leave;
-    /// x, y in CSS px).
+    /// x, y in CSS px), 'capture' (`arg` = the key code a capturing keycapture widget receives, '' cancels).
     #[wasm_bindgen(js_name = uiCoreInput)]
     pub fn ui_core_input(&mut self, kind: &str, arg: &str, x: f64, y: f64) -> Result<(), JsValue> {
+        if kind == "capture" {
+            self.ui_core.as_mut().ok_or_else(not_created)?.capture(arg);
+            return Ok(());
+        }
         let input = match kind {
             "nav" => UiInput::Nav(match arg {
                 "up" => NavDir::Up,
@@ -422,7 +443,7 @@ impl Engine {
         Ok(())
     }
 
-    /// The events since the last call: `{kind: 'action'|'back'|'focus'|'screen', ...}`.
+    /// The events since the last call: `{kind: 'action'|'back'|'focus'|'screen'|'change'|'capture', ...}`.
     #[wasm_bindgen(js_name = uiCoreEvents)]
     pub fn ui_core_events(&mut self) -> Result<Array, JsValue> {
         Ok(self.ui_core.as_mut().ok_or_else(not_created)?.take_events().iter().map(event_object).collect())
@@ -436,6 +457,12 @@ impl Engine {
     #[wasm_bindgen(js_name = uiCoreFocused)]
     pub fn ui_core_focused(&self) -> Result<Option<String>, JsValue> {
         Ok(self.ui_core.as_ref().ok_or_else(not_created)?.focused().map(str::to_string))
+    }
+
+    /// The keycapture widget waiting for a key (after its `capture` event with `on: true`), or undefined.
+    #[wasm_bindgen(js_name = uiCoreCapturing)]
+    pub fn ui_core_capturing(&self) -> Result<Option<String>, JsValue> {
+        Ok(self.ui_core.as_ref().ok_or_else(not_created)?.capturing().map(str::to_string))
     }
 
     #[wasm_bindgen(js_name = uiCoreStateOf)]

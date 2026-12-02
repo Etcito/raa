@@ -18,7 +18,7 @@ const MAX_DEPTH: usize = 16;
 const TOP_KEYS: &[&str] = &[
     "format", "version", "id", "design", "assets", "start", "values", "screens",
 ];
-const MAX_VERSION: f64 = 3.0;
+const MAX_VERSION: f64 = 4.0;
 const FITS: &[&str] = &["cover", "contain", "stretch"];
 const MAX_VALUES: usize = 256;
 const BIND_KEYS: &[&str] = &[
@@ -54,8 +54,13 @@ const BASE_KEYS: &[&str] = &[
     "children",
 ];
 const WIDGET_TYPES: &[&str] = &[
-    "button", "panel", "badge", "icon", "label", "progress", "list", "group", "image",
+    "button", "panel", "badge", "icon", "label", "progress", "list", "group", "image", "toggle", "stepper", "slider",
+    "keycapture",
 ];
+/// The version 4 option widgets: focusable like a button, the value lives in the host.
+const OPTION_TYPES: &[&str] = &["toggle", "stepper", "slider", "keycapture"];
+/// Widgets whose `bind.value` is the value they show (no other bind key needed).
+const VALUE_TYPES: &[&str] = &["progress", "toggle", "stepper", "slider"];
 const ANIM_KEYS: &[&str] = &["kind", "duration", "delay", "from"];
 const ANIM_KINDS: &[&str] = &["pop", "bounce", "slide", "fade"];
 const ANIM_FROM: &[&str] = &["left", "right", "top", "bottom"];
@@ -77,6 +82,10 @@ fn type_keys(t: &str) -> &'static [&'static str] {
         "list" => &["direction", "spacing", "itemSize", "columns", "wrap", "clip"],
         "group" => &["clip"],
         "image" => &["file", "fit", "anchor", "tint", "opacity"],
+        "toggle" => &["asset", "text", "onText", "offText", "action", "disabled", "uppercase"],
+        "stepper" => &["asset", "options", "wrap", "action", "disabled", "uppercase"],
+        "slider" => &["asset", "track", "fill", "min", "max", "step", "action", "disabled"],
+        "keycapture" => &["asset", "text", "captureText", "action", "disabled", "uppercase"],
         _ => &[],
     }
 }
@@ -466,6 +475,10 @@ impl<'a> Checker<'a> {
         if o.get("clip").is_some() && matches!(t, "group" | "list" | "panel") {
             self.boolv(o.get("clip"), &k("clip"));
         }
+        if OPTION_TYPES.contains(&t) {
+            self.option_fields(o, t, path);
+            return;
+        }
         match t {
             "button" => {
                 self.slot_text(o.get("text"), &k("text"));
@@ -571,7 +584,7 @@ impl<'a> Checker<'a> {
                 }
             }
             "image" => {
-                if !matches!(self.version, Some(n) if n == 3.0) {
+                if !matches!(self.version, Some(n) if n == 3.0 || n == 4.0) {
                     self.schema(path, format!("{path}: an image widget needs \"version\": 3"));
                 }
                 self.non_empty(o.get("file"), &k("file"));
@@ -637,6 +650,74 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The fields of a version 4 option widget (toggle, stepper, slider, keycapture), in the uaa order.
+    fn option_fields(&mut self, o: &'a J, t: &str, path: &str) {
+        let k = |name: &str| key(path, name);
+        if !matches!(self.version, Some(n) if n == 4.0) {
+            self.schema(path, format!("{path}: a {t} widget needs \"version\": 4"));
+        }
+        match t {
+            "toggle" => {
+                self.slot_text(o.get("text"), &k("text"));
+                self.asset(o.get("asset"), &k("asset"), Some(vec!["button", "badge"]), o.get("text"), &k("text"));
+                self.strp(o.get("onText"), &k("onText"));
+                self.strp(o.get("offText"), &k("offText"));
+            }
+            "stepper" => {
+                self.asset(o.get("asset"), &k("asset"), Some(vec!["button", "badge"]), None, "");
+                let op = k("options");
+                if self.array(o.get("options"), &op) {
+                    let list = o.get("options").unwrap().arr().unwrap();
+                    if list.is_empty() {
+                        self.schema(&op, format!("{op} must hold at least one option"));
+                    }
+                    for (i, opt) in list.iter().enumerate() {
+                        let p = at(&op, i);
+                        self.fields(Some(opt), &p, &["label", "value"], |c, x| {
+                            c.strp(x.get("label"), &key(&p, "label"));
+                            if x.get("value").is_some() {
+                                c.num(x.get("value"), &key(&p, "value"), NumRange::default());
+                            }
+                        });
+                    }
+                }
+                if o.get("wrap").is_some() {
+                    self.boolv(o.get("wrap"), &k("wrap"));
+                }
+            }
+            "slider" => {
+                if o.get("asset").is_some() {
+                    self.asset(o.get("asset"), &k("asset"), None, None, "");
+                }
+                if o.get("track").is_some() {
+                    self.asset(o.get("track"), &k("track"), None, None, "");
+                }
+                self.asset(o.get("fill"), &k("fill"), Some(vec!["bar"]), None, "");
+                let ok_min = self.num(o.get("min"), &k("min"), NumRange::default());
+                let ok_max = self.num(o.get("max"), &k("max"), NumRange::default());
+                if ok_min && ok_max {
+                    let (lo, hi) = (o.get("min").and_then(J::as_num).unwrap(), o.get("max").and_then(J::as_num).unwrap());
+                    if !(hi > lo) {
+                        self.schema(k("max"), format!("{} must be greater than min", k("max")));
+                    }
+                }
+                self.num(o.get("step"), &k("step"), NumRange { gt: Some(0.0), ..NumRange::default() });
+            }
+            _ => {
+                self.slot_text(o.get("text"), &k("text"));
+                self.asset(o.get("asset"), &k("asset"), Some(vec!["button", "badge"]), o.get("text"), &k("text"));
+                self.strp(o.get("captureText"), &k("captureText"));
+            }
+        }
+        self.non_empty(o.get("action"), &k("action"));
+        if o.get("disabled").is_some() {
+            self.boolv(o.get("disabled"), &k("disabled"));
+        }
+        if o.get("uppercase").is_some() && t != "slider" {
+            self.boolv(o.get("uppercase"), &k("uppercase"));
         }
     }
 
@@ -814,7 +895,7 @@ impl<'a> Checker<'a> {
             if b.get("value").is_none() && b.get("visibleWhen").is_none() {
                 c.schema(&p, format!("{p} needs a value or a visibleWhen"));
             }
-            let type_is_progress = typev.and_then(J::as_str) == Some("progress");
+            let type_is_progress = typev.and_then(J::as_str).is_some_and(|t| VALUE_TYPES.contains(&t));
             if b.get("value").is_some()
                 && b.get("format").is_none()
                 && b.get("hiddenWhenZero").is_none()
@@ -985,11 +1066,12 @@ impl<'a> Checker<'a> {
             return;
         };
         let t = w.get("type");
-        let is_button = t.and_then(J::as_str) == Some("button");
+        let ts = t.and_then(J::as_str);
+        let is_button = ts == Some("button") || ts.is_some_and(|s| OPTION_TYPES.contains(&s));
         let disabled = matches!(w.get("disabled"), Some(J::Bool(true)));
         if is_button && disabled {
-            self.reff(path, format!("{path}: the button \"{id}\" is disabled"));
-        } else if t.and_then(J::as_str) != Some("button") && t.and_then(J::as_str) != Some("badge")
+            self.reff(path, format!("{path}: the {} \"{id}\" is disabled", ts.unwrap_or("")));
+        } else if ts != Some("button") && ts != Some("badge") && !ts.is_some_and(|s| OPTION_TYPES.contains(&s))
         {
             self.reff(
                 path,
@@ -1064,16 +1146,16 @@ pub(crate) fn validate_doc_ordered(
     }
     let v = json;
     c.version = v.get("version").and_then(J::as_num);
-    c.version_is_2 = matches!(v.get("version").and_then(J::as_num), Some(n) if n == 2.0 || n == 3.0);
+    c.version_is_2 = matches!(v.get("version").and_then(J::as_num), Some(n) if n == 2.0 || n == 3.0 || n == 4.0);
     if !matches!(v.get("format"), Some(J::Str(s)) if s == FORMAT) {
         c.schema("format", format!("format must be \"{FORMAT}\""));
     }
     let version = v.get("version").and_then(J::as_num);
-    if !(version == Some(1.0) || version == Some(2.0) || version == Some(MAX_VERSION)) {
+    if !(version == Some(1.0) || version == Some(2.0) || version == Some(3.0) || version == Some(MAX_VERSION)) {
         c.schema(
             "version",
             format!(
-                "version must be 1, 2 or 3, not {}",
+                "version must be 1, 2, 3 or 4, not {}",
                 js_stringify(v.get("version"))
             ),
         );

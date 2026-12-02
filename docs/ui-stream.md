@@ -60,3 +60,17 @@ not. Unknown flags must be zero.
 `FrameWriter` borrows the caller's slice and writes records in place; slots are zeroed on hand-out; no heap use. The
 producer reuses one `Vec<u32>`/wasm memory region per `FrameLayout`; JS sees it as a `Uint32Array` view and calls
 `submit` with no copy (step 3).
+
+## Option widgets (document version 4) in the UI core API
+The `toggle`, `stepper`, `slider` and `keycapture` widgets of a version 4 `uaa.ui-doc` (format: uaa README, "UI document
+format") are lowered by `raa-ui-core` into the existing records (asset plates with their states, slot text runs, a
+progress-style clipped fill): nothing in this stream contract, the brick or the WGSL changes. A stepper's arrows are slot
+runs of the `label` slot; at an end without `wrap` their opacity word is the command opacity times 0.35.
+The value lives in the host; the widgets only report (bindings in `crates/raa-js/src/api/m41_ui_core.rs`):
+- `uiCoreEvents()` adds `{kind: 'change', screen, widget, action, value, code?}` (toggle 0/1, stepper option index, slider
+  value snapped to `min + k * step`, keycapture 0 with the captured `code`) and `{kind: 'capture', screen, widget, action,
+  on}` (a keycapture starts or stops waiting for a key). The host applies `value` with `uiCoreBind` / `uiCoreSet`.
+- Left/right on a focused toggle, stepper or slider change its value instead of moving the focus; up/down navigate.
+- `uiCoreInput('capture', code)` hands the next key to the capturing keycapture (`change` then `capture` off); `''` or a
+  `back` input cancels (`capture` off, no `back`). While capturing, nav, activate and pointer presses are swallowed.
+- `uiCoreCapturing()`: the capturing widget id or undefined. Typings: `packages/raa/types/m40-ui.d.ts`.

@@ -718,6 +718,9 @@ impl Lowerer {
                     )?;
                     *deferred |= !complete;
                     Self::slot_style(scratch_paint, c, slot, &inv, w, &mut run.style)?;
+                    if line.dim {
+                        run.style.opacity *= crate::doc_types::STEPPER_DIM;
+                    }
                 }
             }
             DrawCommand::Text(c) => {

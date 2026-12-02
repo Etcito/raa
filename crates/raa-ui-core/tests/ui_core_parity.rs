@@ -106,6 +106,31 @@ fn event_json(e: &UiEvent) -> Value {
             json!({ "k": "focus", "screen": screen, "widget": widget })
         }
         UiEvent::Screen { from, to } => json!({ "k": "screen", "from": from, "to": to }),
+        UiEvent::Change {
+            screen,
+            widget,
+            action,
+            value,
+            code,
+        } => {
+            // JSON.stringify writes an integral number without a fraction: compare it as an integer.
+            let value = if value.fract() == 0.0 && value.abs() < 1e15 {
+                json!(*value as i64)
+            } else {
+                json!(value)
+            };
+            let mut o = json!({ "k": "change", "screen": screen, "widget": widget, "action": action, "value": value });
+            if let Some(code) = code {
+                o["code"] = json!(code);
+            }
+            o
+        }
+        UiEvent::Capture {
+            screen,
+            widget,
+            action,
+            on,
+        } => json!({ "k": "capture", "screen": screen, "widget": widget, "action": action, "on": on }),
     }
 }
 
@@ -255,6 +280,7 @@ fn ui_core_matches_the_typescript_runtime() {
                 "set" => ui
                     .set(op["widget"].as_str().unwrap(), patch(&op["props"]))
                     .unwrap(),
+                "input" if op["e"]["kind"] == "capture" => ui.capture(op["e"]["code"].as_str().unwrap()),
                 "input" => ui.input(input(&op["e"])),
                 "resize" => ui.resize(viewport(&op["viewport"])),
                 "bind" => {

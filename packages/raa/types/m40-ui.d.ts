@@ -98,12 +98,20 @@ export type UiCoreEvent =
   | { kind: 'action'; screen: string; widget: string; action: string }
   | { kind: 'back'; screen: string }
   | { kind: 'focus'; screen: string; widget: string | null }
-  | { kind: 'screen'; from: string | null; to: string };
+  | { kind: 'screen'; from: string | null; to: string }
+  /**
+   * Version 4 option widgets ask the host for a new value (the widget never changes itself; push it back with `uiCoreBind`
+   * or `uiCoreSet(widget, {value})`): a toggle's 0 or 1, a stepper's option index, a slider's snapped value, or 0 and the
+   * captured key `code` of a keycapture. `action` is the widget's `action` string.
+   */
+  | { kind: 'change'; screen: string; widget: string; action: string; value: number; code?: string }
+  /** A keycapture widget starts (`on: true`) or stops waiting for a key; while on, send keys with `uiCoreInput('capture', code)`. */
+  | { kind: 'capture'; screen: string; widget: string; action: string; on: boolean };
 
 /** One laid-out widget of the current screen, CSS px (multiply by the pixel ratio for canvas px). */
 export interface UiCoreElement {
   id: string;
-  type: 'button' | 'panel' | 'badge' | 'icon' | 'label' | 'progress' | 'list' | 'group';
+  type: 'button' | 'panel' | 'badge' | 'icon' | 'label' | 'progress' | 'list' | 'group' | 'image' | 'toggle' | 'stepper' | 'slider' | 'keycapture';
   x: number;
   y: number;
   w: number;
@@ -136,10 +144,17 @@ export interface Engine {
   uiCoreBind(values: Float64Array, rows?: Record<string, number>): void;
   uiCoreUnbound(): string[];
   uiCoreValueNames(): string[];
-  uiCoreInput(kind: 'nav' | 'activate' | 'back' | 'pointer', arg: string, x: number, y: number): void;
+  /**
+   * 'nav' (`arg` up|down|left|right; left/right on a focused toggle, stepper or slider change its value instead of moving),
+   * 'activate' (down|up), 'back' (cancels a key capture instead of emitting back), 'pointer' (move|down|up|leave, x y in CSS
+   * px), 'capture' (`arg` = the key code for the capturing keycapture widget: emits change then capture off; '' cancels).
+   */
+  uiCoreInput(kind: 'nav' | 'activate' | 'back' | 'pointer' | 'capture', arg: string, x: number, y: number): void;
   uiCoreEvents(): UiCoreEvent[];
   uiCoreScreen(): string;
   uiCoreFocused(): string | undefined;
+  /** The keycapture widget waiting for a key, undefined when none. */
+  uiCoreCapturing(): string | undefined;
   uiCoreStateOf(widget: string): 'normal' | 'hover' | 'pressed' | 'disabled' | 'focus';
   /** `[x, y, w, h]` CSS px, undefined when hidden or not on the current screen. */
   uiCoreRect(widget: string): [number, number, number, number] | undefined;

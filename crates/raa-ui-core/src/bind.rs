@@ -570,6 +570,14 @@ impl Binder {
                     }
                 }
             }
+            // A toggle, stepper or slider shows the bound value itself (the host's setting).
+            if matches!(e.kind, WidgetType::Toggle | WidgetType::Stepper | WidgetType::Slider)
+                && changed
+                && p.value != Some(v)
+            {
+                p.value = Some(v);
+                *changed_flag = true;
+            }
             if !e.children.is_empty() {
                 let lit = v.floor();
                 if lit != e.last_lit {

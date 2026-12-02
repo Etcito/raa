@@ -5,7 +5,9 @@ use crate::anim::AnimSample;
 use crate::asset_types::{RenderList, TextSlotDef, UiAsset, UiStateName};
 use crate::bind::WidgetProps;
 use crate::common::{Affine2, UaaError, UaaErrorCode};
-use crate::doc_types::{DocAlign, ImageFit, Screen, UiDoc, Widget, WidgetType};
+use crate::doc_types::{
+    DocAlign, ImageFit, Screen, UiDoc, Widget, WidgetType, slider_fraction, stepper_index,
+};
 use crate::fonts::UiFont;
 use crate::layout::{LayoutResult, Orientation, Rect, Viewport};
 use crate::lower::LowerError;
@@ -30,6 +32,8 @@ pub struct PlacedLine {
     pub scale: f64,
     /// Index of the text slot in the asset list (asset commands).
     pub slot: usize,
+    /// A dimmed run (a stepper arrow at an end): its opacity is multiplied by `doc_types::STEPPER_DIM`.
+    pub dim: bool,
 }
 
 /// The S7 layout rule on one line into `line` (`text_layout::layout_line` without allocation), then the S3 placement in a
@@ -248,6 +252,8 @@ pub struct DrawListInput<'a> {
     /// A sample per widget with an active animation (None otherwise).
     pub anims: &'a HashMap<String, Option<AnimSample>>,
     pub viewport: Viewport,
+    /// The keycapture widget waiting for a key (its slot `label` shows `captureText`).
+    pub capturing: Option<&'a str>,
 }
 
 pub const IDENTITY: Affine2 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -319,13 +325,20 @@ fn require_font<'a>(
     })
 }
 
-/// Slot text: props.text (a string for the first slot, a record by slot id), else the doc text.
+/// Slot text: the widget's own `label` text (an option widget's value text) for the slot `label`, else props.text (a string
+/// for the first slot, a record by slot id), else the doc text.
 fn slot_text<'t>(
     slot: &TextSlotDef,
     first: bool,
     props: &'t WidgetProps,
     doc_text: &'t [(String, String)],
+    label: Option<&'t str>,
 ) -> &'t str {
+    if let Some(l) = label
+        && slot.id == "label"
+    {
+        return l;
+    }
     if let Some(t) = &props.text
         && first
     {
@@ -369,6 +382,8 @@ fn asset_command<'c, 'a>(
     asset_id: &str,
     doc_text: &'a [(String, String)],
     clip: Option<Rect>,
+    label: Option<&'a str>,
+    arrows: Option<(bool, bool)>,
 ) -> Result<AssetCommand<'c, 'a>, UaaError> {
     let widget = ctx.widget;
     let asset = input.assets.get(asset_id).ok_or_else(|| {
@@ -395,7 +410,7 @@ fn asset_command<'c, 'a>(
     );
     let mut n = 0usize;
     for (i, slot) in list.text_slots.iter().enumerate() {
-        let text = slot_text(slot, i == 0, ctx.props, doc_text);
+        let text = slot_text(slot, i == 0, ctx.props, doc_text, label);
         if text.is_empty() {
             continue;
         }
@@ -426,7 +441,37 @@ fn asset_command<'c, 'a>(
             line,
         )?;
         line.slot = i;
+        line.dim = false;
         n += 1;
+    }
+    // A stepper's "<" and ">" in the style of the slot `label`, at the plate's ends on the slot's line (dimmed at an end).
+    if let Some((dim_left, dim_right)) = arrows
+        && let Some((li, slot)) = list.text_slots.iter().enumerate().find(|(_, s)| s.id == "label")
+    {
+        let font = require_font(input.fonts, &slot.font.family, slot.font.weight, &widget.id)?;
+        let centre = [
+            (slot.bx.min[0] + slot.bx.max[0]) / 2.0,
+            (slot.bx.min[1] + slot.bx.max[1]) / 2.0,
+        ];
+        let size = slot.size * mapping.scale_at(centre);
+        let bx = slot_box_px_rect(&mapping, slot);
+        let pad = bx.h / 2.0;
+        let ends = Rect {
+            x: ctx.rect.x + pad,
+            y: bx.y,
+            w: (ctx.rect.w - 2.0 * pad).max(0.0),
+            h: bx.h,
+        };
+        for (text, align, dim) in [("<", Align3::Left, dim_left), (">", Align3::Right, dim_right)] {
+            if lines.len() <= n {
+                lines.push(PlacedLine::default());
+            }
+            let line = &mut lines[n];
+            layout_place(font, text, size, &ends, align, 0.0, line)?;
+            line.slot = li;
+            line.dim = dim;
+            n += 1;
+        }
     }
     Ok(AssetCommand {
         widget: &widget.id,
@@ -534,19 +579,83 @@ pub fn for_each_command<'a>(
         match widget.kind {
             WidgetType::Button | WidgetType::Badge => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here)?;
+                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here, None, None)?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Panel | WidgetType::Icon => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &[], clip_here)?;
+                let c = asset_command(input, &ctx, lines, asset, &[], clip_here, None, None)?;
+                visit(&DrawCommand::Asset(c))?;
+            }
+            WidgetType::Toggle => {
+                let on = ctx.props.value.unwrap_or(0.0) != 0.0;
+                let label = if on { &widget.on_text } else { &widget.off_text };
+                let asset = widget.asset.as_deref().unwrap_or("");
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    asset,
+                    &widget.slot_text,
+                    clip_here,
+                    Some(label.as_deref().unwrap_or("")),
+                    None,
+                )?;
+                visit(&DrawCommand::Asset(c))?;
+            }
+            WidgetType::Stepper => {
+                let n = widget.options.len();
+                let at = stepper_index(ctx.props.value, n);
+                let label = widget.options.get(at).map_or("", |o| o.0.as_str());
+                let ends = (!widget.wrap && at == 0, !widget.wrap && at + 1 >= n);
+                let asset = widget.asset.as_deref().unwrap_or("");
+                let c = asset_command(input, &ctx, lines, asset, &[], clip_here, Some(label), Some(ends))?;
+                visit(&DrawCommand::Asset(c))?;
+            }
+            WidgetType::KeyCapture => {
+                let label = if input.capturing == Some(widget.id.as_str()) {
+                    Some(widget.capture_text.as_deref().unwrap_or(""))
+                } else {
+                    None
+                };
+                let asset = widget.asset.as_deref().unwrap_or("");
+                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here, label, None)?;
+                visit(&DrawCommand::Asset(c))?;
+            }
+            WidgetType::Slider => {
+                if let Some(plate) = &widget.asset {
+                    let c = asset_command(input, &ctx, lines, plate, &[], clip_here, None, None)?;
+                    visit(&DrawCommand::Asset(c))?;
+                }
+                if let Some(track) = &widget.track {
+                    let c = asset_command(input, &ctx, lines, track, &[], clip_here, None, None)?;
+                    visit(&DrawCommand::Asset(c))?;
+                }
+                let frac = slider_fraction(widget.min.unwrap_or(0.0), widget.max.unwrap_or(1.0), ctx.props.value);
+                let clip = Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: frac * rect.w,
+                    h: rect.h,
+                };
+                let fill = ctx.props.fill.as_deref().or(widget.fill.as_deref()).unwrap_or("");
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    fill,
+                    &[],
+                    Some(clip_here.map_or(clip, |c| intersect(&c, &clip))),
+                    None,
+                    None,
+                )?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Progress => {
                 let raw = ctx.props.value.or(widget.value).unwrap_or(0.0);
                 let value = raw.max(0.0).min(1.0);
                 if let Some(track) = &widget.track {
-                    let c = asset_command(input, &ctx, lines, track, &[], clip_here)?;
+                    let c = asset_command(input, &ctx, lines, track, &[], clip_here, None, None)?;
                     visit(&DrawCommand::Asset(c))?;
                 }
                 let clip = Rect {
@@ -568,6 +677,8 @@ pub fn for_each_command<'a>(
                     fill,
                     &[],
                     Some(clip_here.map_or(clip, |c| intersect(&c, &clip))),
+                    None,
+                    None,
                 )?;
                 visit(&DrawCommand::Asset(c))?;
             }

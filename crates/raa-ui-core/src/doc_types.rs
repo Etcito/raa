@@ -156,6 +156,11 @@ pub enum WidgetType {
     List,
     Group,
     Image,
+    /// Version 4 option widgets: the value lives in the host, the widget emits `change` events.
+    Toggle,
+    Stepper,
+    Slider,
+    KeyCapture,
 }
 impl WidgetType {
     pub fn as_str(self) -> &'static str {
@@ -169,7 +174,16 @@ impl WidgetType {
             Self::List => "list",
             Self::Group => "group",
             Self::Image => "image",
+            Self::Toggle => "toggle",
+            Self::Stepper => "stepper",
+            Self::Slider => "slider",
+            Self::KeyCapture => "keycapture",
         }
+    }
+
+    /// The version 4 option widgets (toggle, stepper, slider, keycapture): focusable like a button.
+    pub fn is_option(self) -> bool {
+        matches!(self, Self::Toggle | Self::Stepper | Self::Slider | Self::KeyCapture)
     }
 }
 
@@ -282,7 +296,82 @@ pub struct Widget {
     pub spacing: Option<f64>,
     pub item_size: Option<Vec2>,
     pub columns: Option<f64>,
+    /// list, and stepper (index steps wrap around the options).
     pub wrap: bool,
+
+    // toggle (version 4): the slot `label` text for a bound value != 0 / == 0
+    pub on_text: Option<String>,
+    pub off_text: Option<String>,
+    // stepper (version 4): (label, host value) per option
+    pub options: Vec<(String, Option<f64>)>,
+    // slider (version 4)
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    // keycapture (version 4): the slot `label` text while capturing
+    pub capture_text: Option<String>,
+}
+
+/// Opacity multiplier of a stepper arrow at an end without wrap (uaa `STEPPER_DIM`).
+pub const STEPPER_DIM: f64 = 0.35;
+
+/// The option index shown for a value: rounded (floor(x + 0.5)), clamped to the options, 0 for a non-finite value
+/// (uaa `stepperIndex`).
+pub fn stepper_index(value: Option<f64>, count: usize) -> usize {
+    let v = value.unwrap_or(0.0);
+    if !v.is_finite() || count == 0 {
+        return 0;
+    }
+    let i = (v + 0.5).floor();
+    if i < 0.0 {
+        0
+    } else if i > (count - 1) as f64 {
+        count - 1
+    } else {
+        i as usize
+    }
+}
+
+/// index + delta, clamped to the options or wrapped around them (uaa `stepperStep`).
+pub fn stepper_step(index: usize, count: usize, delta: i32, wrap: bool) -> usize {
+    let j = index as i64 + delta as i64;
+    let last = count as i64 - 1;
+    if j < 0 {
+        if wrap { last.max(0) as usize } else { 0 }
+    } else if j > last {
+        if wrap { 0 } else { last.max(0) as usize }
+    } else {
+        j as usize
+    }
+}
+
+/// v snapped to min + k * step, clamped to min..max; min for a non-finite value (uaa `sliderSnap`).
+pub fn slider_snap(min: f64, max: f64, step: f64, v: f64) -> f64 {
+    if !v.is_finite() {
+        return min;
+    }
+    let s = min + ((v - min) / step + 0.5).floor() * step;
+    if s < min {
+        min
+    } else if s > max {
+        max
+    } else {
+        s
+    }
+}
+
+/// The fill fraction of a slider value (None = min), clamped to 0..1 (uaa `sliderFraction`).
+pub fn slider_fraction(min: f64, max: f64, value: Option<f64>) -> f64 {
+    let f = (value.unwrap_or(min) - min) / (max - min);
+    if !f.is_finite() {
+        0.0
+    } else if f < 0.0 {
+        0.0
+    } else if f > 1.0 {
+        1.0
+    } else {
+        f
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -487,6 +576,10 @@ fn widget(v: &Value) -> Widget {
         "progress" => WidgetType::Progress,
         "list" => WidgetType::List,
         "image" => WidgetType::Image,
+        "toggle" => WidgetType::Toggle,
+        "stepper" => WidgetType::Stepper,
+        "slider" => WidgetType::Slider,
+        "keycapture" => WidgetType::KeyCapture,
         _ => WidgetType::Group,
     };
     let mut nav: [Option<String>; 4] = std::array::from_fn(|_| None);
@@ -521,7 +614,10 @@ fn widget(v: &Value) -> Widget {
             opacity: f(&v["shadow"]["opacity"]),
         })
     };
-    let slot_text = if matches!(kind, WidgetType::Button | WidgetType::Badge) {
+    let slot_text = if matches!(
+        kind,
+        WidgetType::Button | WidgetType::Badge | WidgetType::Toggle | WidgetType::KeyCapture
+    ) {
         slot_text(&v["text"])
     } else {
         Vec::new()
@@ -614,6 +710,22 @@ fn widget(v: &Value) -> Widget {
         item_size: opt_vec2(&v["itemSize"]),
         columns: opt_f(&v["columns"]),
         wrap: v["wrap"].as_bool() == Some(true),
+        on_text: opt_s(&v["onText"]),
+        off_text: opt_s(&v["offText"]),
+        options: if kind == WidgetType::Stepper && !v["options"].is_null() {
+            v["options"]
+                .as_array()
+                .expect("options")
+                .iter()
+                .map(|o| (s(&o["label"]), opt_f(&o["value"])))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        min: opt_f(&v["min"]),
+        max: opt_f(&v["max"]),
+        step: opt_f(&v["step"]),
+        capture_text: opt_s(&v["captureText"]),
     }
 }
 

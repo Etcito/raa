@@ -283,7 +283,7 @@
         },
         {
           "id": "star",
-          "type": "slider",
+          "type": "dial",
           "asset": "icon.star",
           "rect": {
             "anchorMin": [

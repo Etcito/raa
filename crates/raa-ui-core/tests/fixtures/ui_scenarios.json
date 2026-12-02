@@ -837,6 +837,459 @@
      "op": "render"
     }
    ]
+  },
+  {
+   "name": "options-portrait",
+   "doc": "docs/options.ui-doc.json",
+   "assets": "ui-assets",
+   "viewport": [
+    360,
+    640,
+    2
+   ],
+   "ops": [
+    {
+     "op": "render"
+    },
+    {
+     "op": "update",
+     "t": 200
+    },
+    {
+     "op": "bind",
+     "values": [
+      0,
+      0,
+      0.5
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "right"
+     }
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      0,
+      0.5
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "update",
+     "t": 300
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "left"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "right"
+     }
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      1,
+      0.5
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "right"
+     }
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      2,
+      0.5
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 60,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 60,
+      "y": 130
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 60,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 180,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 180,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 300,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 300,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "right"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "left"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 105,
+      "y": 196
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 110,
+      "y": 196
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 270,
+      "y": 500
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 400,
+      "y": 196
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 400,
+      "y": 196
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "move",
+      "x": 30,
+      "y": 196
+     }
+    },
+    {
+     "op": "bind",
+     "values": [
+      1,
+      2,
+      0.8
+     ]
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "back"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "down"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "activate",
+      "phase": "up"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "capture",
+      "code": "KeyJ"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "capture",
+      "code": "KeyK"
+     }
+    },
+    {
+     "op": "set",
+     "widget": "jump",
+     "props": {
+      "text": "J"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 60,
+      "y": 260
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 60,
+      "y": 260
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "down",
+      "x": 60,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "pointer",
+      "phase": "up",
+      "x": 60,
+      "y": 130
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "capture",
+      "code": ""
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "back"
+     }
+    },
+    {
+     "op": "input",
+     "e": {
+      "kind": "nav",
+      "dir": "down"
+     }
+    },
+    {
+     "op": "render"
+    },
+    {
+     "op": "resize",
+     "viewport": [
+      640,
+      360,
+      1
+     ]
+    },
+    {
+     "op": "render"
+    }
+   ]
   }
  ]
 }
