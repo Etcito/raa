@@ -116,20 +116,25 @@ fn raa_dt_local_contribution(index: u32, budget: f32, p: vec3<f32>, n: vec3<f32>
 fn raa_dt_local(p: vec3<f32>, n: vec3<f32>, frag: vec4<f32>) -> vec3<f32> {
     var result = vec3<f32>(0.0);
     if raa_frame.light_info.x == 0u { return result; }
-    if raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE) {
-        for (var index = 0u; index < min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS); index += 1u) {
-            result += raa_dt_local_contribution(index, 1.0, p, n);
-        }
-        return result;
-    }
+    // One call site of the contribution (DXC inlines each site): the planar capture walks every light, a screen pixel
+    // its tile's words. Same lights in the same order as two loops.
+    let capture = raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE);
+    let lights = min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS);
     let tile = vec2<i32>(floor(frag.xy / f32(TILE_SIZE)));
-    let count = min(textureLoad(raa_light_tiles, tile, 0, 0).x, TILE_MAX_LIGHTS);
+    var count = lights;
+    if !capture {
+        count = min(textureLoad(raa_light_tiles, tile, 0, 0).x, TILE_MAX_LIGHTS);
+    }
     for (var word = 1u; word <= count; word += 1u) {
-        // Tile word: index in bits 0..15, 255 x (1 - forward weight) in bits 16..23 (light_tiles.wgsl).
-        let entry = textureLoad(raa_light_tiles, tile, i32(word), 0).x;
-        let index = entry & 0xffffu;
-        let budget = 1.0 - f32((entry >> 16u) & 0xffu) / 255.0;
-        if index < min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS) {
+        var index = word - 1u;
+        var budget = 1.0;
+        if !capture {
+            // Tile word: index in bits 0..15, 255 x (1 - forward weight) in bits 16..23 (light_tiles.wgsl).
+            let entry = textureLoad(raa_light_tiles, tile, i32(word), 0).x;
+            index = entry & 0xffffu;
+            budget = 1.0 - f32((entry >> 16u) & 0xffu) / 255.0;
+        }
+        if index < lights {
             result += raa_dt_local_contribution(index, budget, p, n);
         }
     }
@@ -154,15 +159,20 @@ fn raa_dt_sh_irradiance(n: vec3<f32>) -> vec3<f32> {
 // Direct irradiance / pi at the back: the sun (shadow slot evaluated for -N, mixed with the
 // spherical sun visibility like the front) plus the local lights.
 fn raa_dt_direct(in: MaterialInput, n: vec3<f32>, sun_far: f32) -> vec3<f32> {
+    var sun_shadow = 1.0;
+    if sun_far < 1.0 && dot(n, -raa_frame.sun_dir.xyz) > 0.0 {
+        sun_shadow = raa_slot_shadow(in.position, -in.normal, in.frag_coord);
+    }
+    return raa_dt_direct_shadowed(in, n, sun_far, sun_shadow);
+}
+
+// raa_dt_direct with the shadow slot already read at the back (`sun_shadow`, 1 when not read).
+fn raa_dt_direct_shadowed(in: MaterialInput, n: vec3<f32>, sun_far: f32, sun_shadow: f32) -> vec3<f32> {
     var e = raa_dt_local(in.position, n, in.frag_coord);
     let l = -raa_frame.sun_dir.xyz;
     let n_dot_l = dot(n, l);
     if n_dot_l > 0.0 {
-        var shadow = 1.0;
-        if sun_far < 1.0 {
-            shadow = raa_slot_shadow(in.position, -in.normal, in.frag_coord);
-        }
-        shadow = mix(shadow, raa_spherical_sun_visibility, sun_far);
+        let shadow = mix(sun_shadow, raa_spherical_sun_visibility, sun_far);
         e += raa_directional_radiance(raa_frame.sun_color.rgb) * (shadow * n_dot_l / RAA_DT_PI);
     }
     return e;
@@ -214,15 +224,35 @@ fn raa_opaque_lighting(in: MaterialInput, shaded: MaterialOutput) -> vec4<f32> {
     let water = raa_water_unpack(raa_frame.reserved);
     let water_sun = raa_water_sun(water, raa_frame.sun_dir.xyz, in.position);
     var shadow = 1.0;
+    var back_shadow = 1.0;
     if sun_far < 1.0 {
-        shadow = raa_slot_shadow(water_sun.entry,
-            select(in.normal, vec3<f32>(0.0, 1.0, 0.0), water_sun.under), in.frag_coord);
+        // ONE raa_slot_shadow call site (DXC inlines each site; three sites were three copies of the cascade code, 30 KB
+        // of the DXIL): 0 the receiver, 1 the caustic bite next to it, 2 the back of a diffuse transmission
+        // (raa_dt_direct). The same reads as three calls.
         // The caustic lines bite into the shadow near its edge (water.wgsl RAA_WATER_BITE).
         let bite = raa_water_bite_weight(water_sun.k);
-        if water_sun.under && shadow < 1.0 && bite > 0.0 {
-            let o = water_sun.bite;
-            shadow = max(shadow, bite * raa_slot_shadow(water_sun.entry + vec3<f32>(o.x, 0.0, o.y),
-                vec3<f32>(0.0, 1.0, 0.0), in.frag_coord));
+        let up = vec3<f32>(0.0, 1.0, 0.0);
+        let back_lit = dt > 0.0 && !unlit && dot(-s.normal, -raa_frame.sun_dir.xyz) > 0.0;
+        for (var k = 0u; k < 3u; k += 1u) {
+            var p = water_sun.entry;
+            var n = select(in.normal, up, water_sun.under);
+            if k == 1u {
+                if !(water_sun.under && shadow < 1.0 && bite > 0.0) { continue; }
+                p = water_sun.entry + vec3<f32>(water_sun.bite.x, 0.0, water_sun.bite.y);
+                n = up;
+            } else if k == 2u {
+                if !back_lit { break; }
+                p = in.position;
+                n = -in.normal;
+            }
+            let v = raa_slot_shadow(p, n, in.frag_coord);
+            if k == 0u {
+                shadow = v;
+            } else if k == 1u {
+                shadow = max(shadow, bite * v);
+            } else {
+                back_shadow = v;
+            }
         }
     }
     shadow = mix(shadow, raa_spherical_sun_visibility, sun_far);
@@ -298,7 +328,7 @@ fn raa_opaque_lighting(in: MaterialInput, shaded: MaterialOutput) -> vec4<f32> {
     if dt > 0.0 && !unlit {
         let albedo = shaded.base_color * raa_dt_color(in.record) * dt;
         let back = -s.normal;
-        back_direct = albedo * raa_dt_direct(in, back, sun_far);
+        back_direct = albedo * raa_dt_direct_shadowed(in, back, sun_far, back_shadow);
         if !raa_feature_enabled(RAA_DIRECT_ONLY_FEATURE) {
             back_indirect = albedo * raa_dt_indirect(in, back, c.ao);
         }

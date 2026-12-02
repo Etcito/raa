@@ -525,19 +525,24 @@ fn raa_local_contribution(index: u32, budget: f32, s: MaterialOutput, c: ShadeCt
 fn raa_local_lighting(s: MaterialOutput, c: ShadeCtx) -> vec3<f32> {
     var result = vec3<f32>(0.0);
     if raa_frame.light_info.x == 0u { return result; }
-    if raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE) {
-        for (var index = 0u; index < min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS); index += 1u) {
-            result += raa_local_contribution(index, 1.0, s, c);
-        }
-        return result;
-    }
+    // One call site of the contribution (DXC inlines each site): the planar capture walks every light, a screen pixel
+    // its tile's words. Same lights in the same order as two loops.
+    let capture = raa_feature_enabled(RAA_PLANAR_CAPTURE_FEATURE);
+    let lights = min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS);
     let tile = vec2<i32>(floor(c.frag.xy / f32(TILE_SIZE)));
-    let count = min(textureLoad(raa_light_tiles, tile, 0, 0).x, TILE_MAX_LIGHTS);
+    var count = lights;
+    if !capture {
+        count = min(textureLoad(raa_light_tiles, tile, 0, 0).x, TILE_MAX_LIGHTS);
+    }
     for (var word = 1u; word <= count; word += 1u) {
-        let entry = textureLoad(raa_light_tiles, tile, i32(word), 0).x;
-        let index = entry & 0xffffu;
-        let budget = 1.0 - f32((entry >> 16u) & 0xffu) / 255.0;
-        if index < min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS) {
+        var index = word - 1u;
+        var budget = 1.0;
+        if !capture {
+            let entry = textureLoad(raa_light_tiles, tile, i32(word), 0).x;
+            index = entry & 0xffffu;
+            budget = 1.0 - f32((entry >> 16u) & 0xffu) / 255.0;
+        }
+        if index < lights {
             result += raa_local_contribution(index, budget, s, c);
         }
     }
