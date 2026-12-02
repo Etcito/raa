@@ -28,8 +28,8 @@ Ragdoll data is deliberately unsupported: S16 is the Sketchbook `RigPreset`
 schema without ragdoll fields, so a `ragdoll` key or any unknown field is
 refused with `rig.schema`.
 
-`raa_anim::MAX_BONES` is **256**. Otherwise-valid rigs with exactly 256 bones are
-accepted; larger bone arrays fail with `rig.cap_bones`, never truncation. This
+`raa_anim::MAX_BONES` is **1024** (was 256; a MetaHuman skeleton has 342 joints). Otherwise-valid rigs
+with exactly 1024 bones are accepted; larger bone arrays fail with `rig.cap_bones`, never truncation. This
 same rig limit applies to rigs used by the clip API.
 
 `Clip::load` reads S17 `raa.clip` v2 documents against a loaded rig: at most one
@@ -41,7 +41,7 @@ and `none`/`xz`/`xyz` root motion. Key values and handles retain their source
 document numbers, and `Clip::to_canonical_json` writes S17 field order.
 
 `raa_anim::CLIP_CAPS` is the inclusive S17 count contract:
-`max_tracks = 256`, `max_keys_per_track = 4096`, `max_events = 1024`. Documents
+`max_tracks = 3072` (3 x `MAX_BONES`), `max_keys_per_track = 4096`, `max_events = 1024`. Documents
 exactly at a limit load; one above fails with `clip.cap` and is never truncated.
 There is no additional `lengthTicks` cap, only its S17 integer/range rules.
 

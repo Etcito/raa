@@ -120,6 +120,74 @@ impl Clip {
         Ok(local)
     }
 
+    /// The rig bone index of every track, in track order (one name lookup per track, not per sample).
+    pub fn track_bones(&self, rig: &Rig) -> Result<Vec<usize>, AnimError> {
+        let by_name: std::collections::BTreeMap<&str, usize> = rig
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(i, bone)| (bone.name.as_str(), i))
+            .collect();
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(i, track)| {
+                by_name.get(track.bone.as_str()).copied().ok_or_else(|| {
+                    AnimError::new(
+                        "clip.bone_unknown",
+                        format!("/tracks/{i}/bone"),
+                        "bone is not in the rig",
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// [`Clip::local_pose_at`] into `out` (the rig rest pose `rest`, then the sampled tracks), with the
+    /// per-track bone indices of [`Clip::track_bones`] resolved once by the caller. Allocates nothing on success.
+    pub fn local_pose_at_into(
+        &self,
+        rig: &Rig,
+        rest: &[LocalPose],
+        track_bones: &[usize],
+        tick: u32,
+        out: &mut [LocalPose],
+    ) -> Result<(), AnimError> {
+        if rest.len() != rig.bones.len()
+            || out.len() != rest.len()
+            || track_bones.len() != self.tracks.len()
+        {
+            return Err(AnimError::new(
+                "rig.schema",
+                "/bones",
+                "pose length mismatch",
+            ));
+        }
+        out.copy_from_slice(rest);
+        let addressed = address_tick(tick, self.length_ticks, self.looping);
+        for (i, track) in self.tracks.iter().enumerate() {
+            let bone = track_bones[i];
+            let Some(values) = sample_values(track, addressed, "/tracks")? else {
+                continue;
+            };
+            match track.channel {
+                Channel::Translation => out[bone].t = [values[0], values[1], values[2]],
+                Channel::Rotation => out[bone].r = values,
+                Channel::Scale => out[bone].s = [values[0], values[1], values[2]],
+            }
+        }
+        if self.root_motion != RootMotion::None
+            && let Some(root) = rig.bones.iter().position(|bone| bone.parent.is_none())
+        {
+            for axis in 0..3 {
+                if self.root_motion == RootMotion::Xyz || axis != 1 {
+                    out[root].t[axis] = rig.bones[root].rest.t[axis] as f32;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Stateless adjacent-tick translation delta. Loop seams use the unwrapped
     /// endpoint; selected axes are removed by `local_pose_at` and `pose_at`.
     pub fn root_delta_at(&self, rig: &Rig, tick: u32) -> Result<[f32; 3], AnimError> {

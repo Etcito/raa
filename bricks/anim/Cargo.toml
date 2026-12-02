@@ -1,0 +1,31 @@
+# Standalone package (its own workspace, like vendor/wgpu it is not a member of the raa workspace): the raw C-ABI
+# animation brick `raa-anim.wasm` depends only on std-only crates by path, so it builds offline in a host's own
+# cargo environment (the engine stages it with scripts/build-bricks.sh) without resolving the whole raa workspace.
+[package]
+name = "raa-anim-brick"
+version = "0.5.0"
+edition = "2024"
+license-file = "../../LICENSE"
+rust-version = "1.96.0"
+publish = false
+description = "Raw C-ABI (no imports) wasm brick over the layered animation evaluator of raa-anim-graph."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+raa-anim = { path = "../../crates/raa-anim" }
+raa-anim-graph = { path = "../../crates/raa-anim-graph" }
+
+[dev-dependencies]
+raa-ik = { path = "../../crates/raa-ik" }
+raa-math = { path = "../../crates/raa-math" }
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

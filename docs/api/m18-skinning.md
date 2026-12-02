@@ -17,7 +17,7 @@ interface MeshDesc {
 ```
 
 Here n is the rest vertex count. Supply both arrays or neither; neither creates a
-rigid mesh. Each vertex has four slots. Every index must be below 256, including
+rigid mesh. Each vertex has four slots. Every index must be below 1024 (`MAX_JOINTS`, equal to the S16 `MAX_BONES`), including
 zero-weight slots. Weights must be finite and non-negative, with each vertex's
 sum within 1e-4 of 1; upload validates rather than renormalises them. Unused slots
 should use joint 0 and weight 0. Plain arrays and other typed-array kinds are
@@ -53,13 +53,13 @@ The input contains final skin matrices, not local TRS or raw bone model matrices
 The required joint count is **J = 1 + max(mesh.joints)** over all four slots per
 vertex, even zero-weight slots. Supply exactly `16 * J` finite floats in joint
 index order, including gaps. A larger rig's unused trailing matrices must be
-trimmed; counts above 256 are refused. Identity matrices restore rest without
+trimmed; counts above 1024 are refused. Identity matrices restore rest without
 replacing the mesh; there is no public pose-clear method.
 
 For a batch, concatenate slices in `instances` order, with no stride header or
 padding. Slice i has `16 * J_i` floats and starts at `16 * sum(J_k, k < i)`;
 total length is `16 * sum(J_i)`. Mixed joint counts are supported: J values 1
-and 3 need slices `[0, 16)` and `[16, 64)`, for 64 floats total. The 256 cap is
+and 3 need slices `[0, 16)` and `[16, 64)`, for 64 floats total. The 1024 cap is
 per instance, not per batch. Repeated handles use their last slice. Every handle,
 skin and matrix slice is validated before any pose update, so an invalid batch
 leaves all poses unchanged.
@@ -102,8 +102,8 @@ Engine validation throws `RaaError` with a stable `code`:
 | `api.invalid_argument` | Wrong typed-array kind for a mesh skin field. |
 | `skin.length_mismatch` | Only one skin array supplied, or either length differs from 4n. |
 | `skin.weights_sum` | Non-finite/negative weight or per-vertex sum outside tolerance. |
-| `skin.joint_range` | Mesh joint index >= 256, or a single pose omits a referenced joint. |
-| `skin.cap_joints` | A single pose contains more than 256 joint matrices. |
+| `skin.joint_range` | Mesh joint index >= 1024, or a single pose omits a referenced joint. |
+| `skin.cap_joints` | A single pose contains more than 1024 joint matrices. |
 | `skin.pose_length` | Empty, truncated, non-finite or extra single-pose data; wrong batch total or non-finite batch slice. |
 | `skin.not_skinned` | Instance's mesh has no skin attributes. |
 | `api.unknown_handle` | Unknown or removed instance (or mesh for mesh operations). |

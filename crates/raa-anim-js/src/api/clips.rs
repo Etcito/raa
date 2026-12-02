@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn rig_cap_is_delegated_without_truncation() {
-        for count in [256, 257] {
+        for count in [raa_anim::MAX_BONES, raa_anim::MAX_BONES + 1] {
             let bones = (0..count).map(|i| format!(
                 r#"{{"name":"b{i}","parent":{},"rest":{{"t":[0,0,0],"r":[0,0,0,1],"s":[1,1,1]}}}}"#,
                 if i == 0 { "null" } else { "\"b0\"" }
@@ -160,8 +160,8 @@ mod tests {
                 r#"{{"format":"raa.rig","version":1,"name":"cap","bones":[{bones}],"roles":{{}},"ikChains":[],"limits":[],"attach":{{}}}}"#
             );
             let loaded = load_rig(&json);
-            if count == 256 {
-                assert_eq!(loaded.unwrap().rig.bones.len(), 256);
+            if count == raa_anim::MAX_BONES {
+                assert_eq!(loaded.unwrap().rig.bones.len(), raa_anim::MAX_BONES);
             } else {
                 assert_eq!(loaded.err().unwrap().code, "rig.cap_bones");
             }

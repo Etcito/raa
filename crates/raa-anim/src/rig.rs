@@ -7,7 +7,10 @@ use crate::{
 use std::collections::BTreeMap;
 
 /// Maximum number of bones accepted in an S16 rig; larger rigs are refused.
-pub const MAX_BONES: usize = 256;
+///
+/// 1024 (was 256; a MetaHuman skeleton has 342 joints). Cost at the cap: 64 KiB of cached inverse binds per rig
+/// and 64 KiB of skin palette per posed instance (a 342-joint character: 21.4 KiB each).
+pub const MAX_BONES: usize = 1024;
 
 /// Local rest transform. Source numbers remain f64 for lossless canonical writing.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +89,9 @@ pub struct Rig {
     pub attach: BTreeMap<String, Attachment>,
     /// A cosmetic armature mounted on a character: the character bone its root follows (e.g. `head`).
     pub parent_bone: Option<String>,
+    /// Analytic inverse binds, computed once at load (empty when the rest pose is not representable, in which
+    /// case [`Rig::pose`] computes and refuses it). Poses read this instead of recomputing it per solve.
+    pub inverse_binds: Vec<crate::pose::Mat4>,
 }
 const ROLE_NAMES: &str = concat!(
     "root hips spine chest neck head jaw tail shoulder.l shoulder.r upperArm.l upperArm.r ",
@@ -126,7 +132,7 @@ impl Rig {
             return Err(error(
                 "rig.cap_bones",
                 "/bones",
-                "at most 256 bones allowed",
+                &format!("at most {MAX_BONES} bones allowed"),
             ));
         }
         let mut bones: Vec<Bone> = Vec::with_capacity(values.len());
@@ -222,7 +228,7 @@ impl Rig {
                 Some(name.to_owned())
             }
         };
-        Ok(Self {
+        let mut rig = Self {
             name,
             bones,
             roles,
@@ -230,7 +236,10 @@ impl Rig {
             limits,
             attach,
             parent_bone,
-        })
+            inverse_binds: Vec::new(),
+        };
+        rig.inverse_binds = rig.compute_inverse_binds().unwrap_or_default();
+        Ok(rig)
     }
 }
 

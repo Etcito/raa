@@ -1,4 +1,4 @@
-use raa_anim::{CLIP_CAPS, Channel, Clip, Interp, JsonValue, Rig, RootMotion, parse};
+use raa_anim::{CLIP_CAPS, Channel, Clip, Interp, JsonValue, MAX_BONES, Rig, RootMotion, parse};
 use std::fs;
 
 fn field<'a>(value: &'a JsonValue, name: &str) -> &'a JsonValue {
@@ -109,7 +109,7 @@ const VALID: &str = r#"{"format":"raa.clip","version":2,"name":"waddle","rig":"r
 
 fn cap_rig() -> Rig {
     let mut bones = String::new();
-    for i in 0..86 {
+    for i in 0..MAX_BONES {
         if i > 0 {
             bones.push(',');
         }
@@ -142,7 +142,7 @@ fn cap_track(bone: &str, channel: &str) -> String {
 fn cap_tracks(count: usize) -> String {
     let channels = ["translation", "rotation", "scale"];
     let mut tracks = Vec::with_capacity(count);
-    'outer: for i in 0..86 {
+    'outer: for i in 0..=MAX_BONES {
         let bone = format!("b{i:03}");
         for channel in channels {
             if tracks.len() == count {
@@ -211,7 +211,7 @@ fn clip_schema() {
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("invalid-"))
         .count();
-    assert_eq!(invalid, 12);
+    assert_eq!(invalid, 11, "the clip.cap case is generated in clip_caps");
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn clip_validation() {
 
 #[test]
 fn clip_caps() {
-    assert_eq!(CLIP_CAPS.max_tracks, 256);
+    assert_eq!(CLIP_CAPS.max_tracks, 3 * MAX_BONES);
     assert_eq!(CLIP_CAPS.max_keys_per_track, 4096);
     assert_eq!(CLIP_CAPS.max_events, 1024);
     let rig = cap_rig();
@@ -305,7 +305,9 @@ fn clip_caps() {
     assert_eq!(error.code, "clip.cap");
     assert_eq!(error.path, "/tracks");
 
-    let fixture = include_str!("fixtures/invalid-clip-cap.json");
+    // One track above the cap (distinct bone/channel targets), generated: at 3073 tracks the fixture was 270 KB.
+    let fixture = over.replace("\"name\":\"cap\"", "\"name\":\"bad-cap\"");
+    let fixture = fixture.as_str();
     let error = Clip::load(fixture, &rig).unwrap_err();
     assert_eq!(error.code, "clip.cap");
     assert_eq!(error.path, "/tracks");
@@ -317,7 +319,7 @@ fn clip_caps() {
     let JsonValue::Array(tracks) = &fields.iter().find(|(k, _)| k == "tracks").unwrap().1 else {
         panic!("fixture tracks is not an array");
     };
-    assert_eq!(tracks.len(), 257);
+    assert_eq!(tracks.len(), CLIP_CAPS.max_tracks + 1);
     let mut targets = Vec::with_capacity(tracks.len());
     for track in tracks {
         let JsonValue::Object(fields) = track else {
@@ -331,11 +333,10 @@ fn clip_caps() {
     }
     targets.sort();
     targets.dedup();
-    assert_eq!(targets.len(), 257, "track targets must be distinct");
     assert_eq!(
-        fixture,
-        clip_doc(48, &cap_tracks(257), "").replace(r#""name":"cap""#, r#""name":"bad-cap""#),
-        "the fixture must differ from a valid clip only by its 257th track"
+        targets.len(),
+        CLIP_CAPS.max_tracks + 1,
+        "track targets must be distinct"
     );
 
     let keys = |count: usize| {

@@ -39,7 +39,7 @@ pub mod jiggle;
 pub use jiggle::{JiggleChain, JiggleWorld};
 
 pub mod pose;
-pub use pose::{LocalPose, Mat4, Pose};
+pub use pose::{LocalPose, Mat4, Pose, bone_model, bone_skin};
 
 pub mod clip;
 pub use clip::{

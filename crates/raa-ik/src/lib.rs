@@ -1,13 +1,17 @@
 //! S20 visual IK: corrects an S17 pose toward world targets supplied by the caller.
 //!
 //! IK runs after simulation and after deterministic graph evaluation; the sim never
-//! consumes its output, so this crate is not on the sim path and depends on neither
-//! raa-det nor raa-anim-graph.
+//! consumes its output, so this crate is not on the sim path (it uses `f32` trig of the platform libm in the
+//! aim solver and `slerp`: reproducible per build, not bit-identical across platforms). The solvers are written
+//! once against [`PoseAccess`]: [`IkPose`] (eager, the whole pose always current; the S20 entry points) and
+//! [`FkView`] over an [`FkBuf`] (lazy, allocation-free; the per-frame layered evaluator of `raa-anim-graph`).
 
 use raa_anim::rig::{ChainSolver, IkChain};
 use raa_anim::{AnimError, Rig};
 use raa_math::Vec3;
 
+pub mod aim;
+pub use aim::{AIM_ITERATIONS, AimBone, MAX_AIM_BONES, aim_chain};
 pub mod ccd;
 pub use ccd::{CcdOutcome, ccd};
 pub mod fabrik;
@@ -16,12 +20,14 @@ pub mod foot_placement;
 pub use foot_placement::{GroundHit, PELVIS_DROP_LIMIT, foot_placement};
 pub mod limits;
 pub use limits::{clamp_pose, clamp_rotation};
+pub mod fk;
+pub use fk::{FkBuf, FkView};
 pub mod pose;
-pub use pose::IkPose;
+pub use pose::{IkPose, PoseAccess, matrix_rotation, shortest_arc, to_math};
 pub mod reach;
 pub use reach::{hand_reach, look_at};
 pub mod two_bone;
-pub use two_bone::two_bone;
+pub use two_bone::{TwoBone, solve_two_bone, two_bone};
 
 /// Refusals use the shared raa-anim error type with an `ik.*` code.
 pub type IkError = AnimError;
@@ -60,11 +66,17 @@ pub fn validate_chain(rig: &Rig, bones: &[usize], solver: ChainSolver) -> Result
         return Err(IkError::new(IK_CHAIN, "", "wrong bone count for solver"));
     }
     for (i, &bone) in bones.iter().enumerate() {
-        let (path, parent) = (format!("/{i}"), rig.bones.get(bone).map(|b| b.parent));
+        let parent = rig.bones.get(bone).map(|b| b.parent);
         match parent {
-            None => return Err(IkError::new(IK_BONE_UNKNOWN, path, "no such bone")),
+            None => {
+                return Err(IkError::new(
+                    IK_BONE_UNKNOWN,
+                    format!("/{i}"),
+                    "no such bone",
+                ));
+            }
             Some(p) if i > 0 && p != Some(bones[i - 1]) => {
-                return Err(IkError::new(IK_CHAIN, path, "chain order"));
+                return Err(IkError::new(IK_CHAIN, format!("/{i}"), "chain order"));
             }
             _ => {}
         }

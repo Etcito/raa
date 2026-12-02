@@ -6,8 +6,9 @@ use crate::SkinError;
 
 /// Joint slots per vertex (`Uint16Array (4n)` / `Float32Array (4n)`, S18).
 pub const MAX_INFLUENCES: usize = 4;
-/// Largest joint index; S18 joints follow S16 bone order, capped at MAX_BONES.
-pub const MAX_JOINTS: usize = 256;
+/// Joint cap; S18 joints follow S16 bone order, capped at `raa_anim::MAX_BONES` (both 1024; a MetaHuman skeleton
+/// has 342 joints). Memory at the cap: 64 KiB of joint palette per posed instance (a 342-joint character: 21.5 KiB).
+pub const MAX_JOINTS: usize = 1024;
 /// Maximum `|sum(weights) - 1|` accepted for one vertex (S18 WEIGHT_SUM_EPS).
 pub const WEIGHT_SUM_EPS: f32 = 1e-4;
 
