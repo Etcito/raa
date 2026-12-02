@@ -11,6 +11,7 @@ mod offscreen;
 mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
+mod uniform_cache;
 
 pub use clear::ClearPass;
 pub use error::RaaError;
@@ -26,6 +27,7 @@ pub use offscreen::OffscreenTarget;
 pub use offscreen::non_empty;
 #[cfg(target_arch = "wasm32")]
 pub use surface::{CanvasSurface, SurfaceFrame};
+pub use uniform_cache::UniformCache;
 
 /// re-exported so extension crates implement RenderPass without their own wgpu dependency (version always matches)
 pub use wgpu;

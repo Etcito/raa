@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use raa_core::{GpuContext, RaaError};
+use raa_core::{GpuContext, RaaError, UniformCache};
 use raa_pipeline::{FeaturePass, Pipeline, PrepareCtx, RecordCtx, Targets};
 
 use crate::{SourceCapture, ToneMapping, TonemapControl, TonemapSource};
@@ -38,6 +38,9 @@ pub struct TonemapPass {
     pipeline_layout: wgpu::PipelineLayout,
     params: wgpu::Buffer,
     env: wgpu::Buffer,
+    /// What was last written to `params` and `env` (this pass is their only writer): unchanged frames skip the writes.
+    params_written: UniformCache,
+    env_written: UniformCache,
     /// One render pipeline per backbuffer format.
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     bound: Option<Bound>,
@@ -136,6 +139,8 @@ impl TonemapPass {
             pipeline_layout,
             params: buffer("raa.tonemap.params", PARAMS_SIZE as u64),
             env: buffer("raa.tonemap.env", ENV_SIZE),
+            params_written: UniformCache::new(),
+            env_written: UniformCache::new(),
             pipelines: HashMap::new(),
             bound: None,
         };
@@ -233,8 +238,10 @@ impl TonemapPass {
     ) {
         let size = output.texture().size();
         let format = output.texture().format();
-        gpu.queue().write_buffer(&self.env, 0, &env.to_bytes());
-        gpu.queue().write_buffer(
+        self.env_written
+            .write(gpu.queue(), &self.env, 0, &env.to_bytes());
+        self.params_written.write(
+            gpu.queue(),
             &self.params,
             0,
             &params_bytes(
@@ -335,15 +342,20 @@ impl FeaturePass for TonemapPass {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareCtx<'_>) -> Result<(), RaaError> {
-        let queue = ctx.gpu.queue();
-        queue.write_buffer(&self.env, 0, &ctx.lighting.env().to_bytes());
+        self.env_written.write(
+            ctx.gpu.queue(),
+            &self.env,
+            0,
+            &ctx.lighting.env().to_bytes(),
+        );
         Ok(())
     }
 
     fn record(&mut self, ctx: &mut RecordCtx<'_>) -> Result<(), RaaError> {
         let output = ctx.backbuffer.texture();
         let settings = self.control.get();
-        ctx.gpu.queue().write_buffer(
+        self.params_written.write(
+            ctx.gpu.queue(),
             &self.params,
             0,
             &params_bytes(

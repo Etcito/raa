@@ -11,7 +11,9 @@
 
 use std::num::NonZeroU64;
 
-use raa_core::{GpuContext, RaaError};
+use std::cell::RefCell;
+
+use raa_core::{GpuContext, RaaError, UniformCache};
 use raa_lit::{
     DrawClass, FLAG_DOUBLE_SIDED, FLAG_NO_SHADOW, FLAG_SHADOW_DOUBLE_SIDED, LitHandle, MAX_SHADOW_EXTRA_LAYERS, PipelineSpec,
 };
@@ -151,6 +153,8 @@ pub(crate) struct Casters {
     scratch: wgpu::TextureView,
     /// [`SLOTS`] slots of [`SLOT_SIZE`] bytes, each one `RaaShadowCasterGpu`.
     uniform: wgpu::Buffer,
+    /// The slots last written to `uniform` (the only writer), so an unchanged frame skips the write.
+    written: RefCell<UniformCache>,
     bind_group: wgpu::BindGroup,
     specs: Specs,
 }
@@ -271,6 +275,7 @@ impl Casters {
             pool_views,
             scratch,
             uniform,
+            written: RefCell::new(UniformCache::new()),
             bind_group,
             specs: Specs::new(Some(layout)),
         }
@@ -354,13 +359,17 @@ impl Casters {
 
     /// Writes each caster list's view-projection into its slot (offset 256 * i); slot `i` is
     /// caster list `i` (cascades 0..3, then hero slots 4..7).
+    /// One queue write for all slots (the bytes between two slots are never read), skipped when the
+    /// slots equal the last frame's.
     pub(crate) fn write(&self, gpu: &GpuContext, matrices: &[Mat4; SLOTS]) {
-        let mut bytes = [0u8; CASTER_GPU_SIZE as usize];
+        let mut bytes = [0u8; SLOT_SIZE as usize * SLOTS];
         for (i, m) in matrices.iter().enumerate() {
-            m.write_le_bytes(&mut bytes);
-            gpu.queue()
-                .write_buffer(&self.uniform, SLOT_SIZE * i as u64, &bytes);
+            let slot = &mut bytes[SLOT_SIZE as usize * i..][..CASTER_GPU_SIZE as usize];
+            m.write_le_bytes(slot);
         }
+        self.written
+            .borrow_mut()
+            .write(gpu.queue(), &self.uniform, 0, &bytes);
     }
 
     /// Renders the shadow casters of `lit` into each cascade layer, then into hero layer `h`

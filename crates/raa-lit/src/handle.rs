@@ -13,7 +13,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use raa_core::{GpuContext, MaterialId, MeshId, RaaError};
+use raa_core::{GpuContext, MaterialId, MeshId, RaaError, UniformCache};
 use raa_math::{Aabb, Mat4, Vec3};
 use raa_mesh::AttributedMesh;
 use raa_scene::{InstanceIndex, RenderList, frustum_planes};
@@ -597,6 +597,11 @@ pub(crate) struct LitShared {
     /// Compacted u32 instance ids, 9 sections of `max_instances` (camera + 4 cascades +
     /// 4 hero layers).
     pub(crate) id_buffer: wgpu::Buffer,
+    /// The id bytes last written to `id_buffer` by `upload` (camera section) and by the cascade selection
+    /// (cascade sections), so a frame whose visible set did not change skips the writes. `id_buffer` is
+    /// never recreated and only these two sites write it, each with its offset in the comparison.
+    ids_camera_written: UniformCache,
+    ids_cascades_written: UniformCache,
     pub(crate) planar_reflection: Option<crate::PlanarReflection>,
     pub(crate) planar_view: Option<crate::planar_reflection::PlanarView>,
     /// `FrameGpu`, `FRAME_GPU_SIZE` bytes.
@@ -806,6 +811,8 @@ impl LitShared {
             impostors: Default::default(),
             composer,
             id_buffer,
+            ids_camera_written: UniformCache::new(),
+            ids_cascades_written: UniformCache::new(),
             frame_buffer,
             lighting_view_frame: None,
             lighting_view_groups: None,
@@ -1053,7 +1060,12 @@ impl LitShared {
         self.store
             .upload(queue, &self.instance_storage, &self.extras_buffer);
         self.store.upload_previous(queue, &self.previous_storage);
-        write_prefix(queue, &self.id_buffer, self.select.id_bytes());
+        let ids = self.select.id_bytes();
+        let n = ids.len().min(self.id_buffer.size() as usize);
+        if let Some(head) = ids.get(..n).filter(|head| !head.is_empty()) {
+            self.ids_camera_written
+                .write(queue, &self.id_buffer, 0, head);
+        }
         if self.materials.is_dirty() {
             self.materials.write_gpu_all(&mut self.material_bytes);
             write_prefix(queue, &self.material_buffer, &self.material_bytes);
@@ -1937,7 +1949,8 @@ impl LitHandle {
         let start = s.select.camera_count() as usize * ID_STRIDE as usize;
         let bytes = &s.select.id_bytes()[start..];
         if !bytes.is_empty() {
-            gpu.queue().write_buffer(&s.id_buffer, start as u64, bytes);
+            s.ids_cascades_written
+                .write(gpu.queue(), &s.id_buffer, start as u64, bytes);
         }
         Ok(())
     }

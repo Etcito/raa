@@ -13,7 +13,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use raa_core::wgpu;
-use raa_core::{GpuContext, RaaError};
+use raa_core::{GpuContext, RaaError, UniformCache};
 use raa_pipeline::{
     FeaturePass, HDR_FORMAT, ImageDesc, ImageDim, Pipeline, PrepareCtx, RecordCtx, Targets,
 };
@@ -177,6 +177,8 @@ struct GradingPass {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     bytes: [u8; UNIFORM_LEN],
+    /// What `prepare` last wrote to `uniform` (its only writer): a frame with the same params skips the write.
+    written: UniformCache,
     /// One (texture, bind group reading it) per texture of the HDR chain (A and B).
     groups: Vec<(wgpu::Texture, wgpu::BindGroup)>,
     /// The one extra group for the latest bound (src, dst) textures (rebuilt when either differs).
@@ -208,6 +210,7 @@ impl GradingPass {
             sampler,
             uniform,
             bytes: [0; UNIFORM_LEN],
+            written: UniformCache::new(),
             groups: Vec::new(),
             bound: None,
         }
@@ -269,7 +272,8 @@ impl FeaturePass for GradingPass {
             (st.desc, st.amount)
         };
         pack_params(&mut self.bytes, ctx.size, &desc, amount);
-        ctx.gpu.queue().write_buffer(&self.uniform, 0, &self.bytes);
+        self.written
+            .write(ctx.gpu.queue(), &self.uniform, 0, &self.bytes);
         Ok(())
     }
 

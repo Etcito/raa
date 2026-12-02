@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use raa_core::wgpu;
-use raa_core::{GpuContext, RaaError};
+use raa_core::{GpuContext, RaaError, UniformCache};
 use raa_pipeline::{
     FeaturePass, HDR_FORMAT, ImageDesc, ImageDim, Pipeline, PrepareCtx, RecordCtx, Targets,
 };
@@ -290,6 +290,8 @@ struct BloomPass {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     bytes: [u8; UNIFORM_LEN],
+    /// What `prepare` last wrote to `uniform` (its only writer): a frame with the same params skips the write.
+    written: UniformCache,
     /// 1x1 level bound by the composite when the target has no bloom level.
     _dummy: wgpu::Texture,
     dummy_view: wgpu::TextureView,
@@ -345,6 +347,7 @@ impl BloomPass {
             sampler,
             uniform,
             bytes: [0; UNIFORM_LEN],
+            written: UniformCache::new(),
             _dummy: dummy,
             dummy_view,
             chain: None,
@@ -562,7 +565,8 @@ impl FeaturePass for BloomPass {
         };
         let levels = chain.views.len();
         pack_params(&mut self.bytes, chain.hdr_size, &chain.sizes, levels, &desc);
-        ctx.gpu.queue().write_buffer(&self.uniform, 0, &self.bytes);
+        self.written
+            .write(ctx.gpu.queue(), &self.uniform, 0, &self.bytes);
         if let (Some(view), Some(&(w, h))) = (chain.all_view.as_ref(), chain.sizes.first()) {
             let desc = ImageDesc::new(ImageDim::D2, HDR_FORMAT, w, h, 1, levels as u32);
             ctx.resources.publish(&self.name, "chain", view, desc);

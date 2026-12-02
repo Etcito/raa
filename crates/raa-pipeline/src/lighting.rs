@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU64;
 
-use raa_core::{GpuContext, RaaError};
+use raa_core::{GpuContext, RaaError, UniformCache};
 use raa_shader::{LIGHT_GPU_SIZE, MAX_LOCAL_LIGHTS, TILE_WORDS};
 
 use crate::HDR_FORMAT;
@@ -981,6 +981,10 @@ pub struct LightingResources {
     shadow_buffer: wgpu::Buffer,
     sh_buffer: wgpu::Buffer,
     env_buffer: wgpu::Buffer,
+    /// What `upload` last wrote to `shadow_buffer` and `env_buffer` (their only writer): a frame whose shadow or
+    /// environment bytes did not change skips the queue write.
+    shadow_written: UniformCache,
+    env_written: UniformCache,
     light_buffer: wgpu::Buffer,
     gi_light_buffer: wgpu::Buffer,
     weather_buffer: wgpu::Buffer,
@@ -1157,6 +1161,8 @@ impl LightingResources {
             shadow_buffer,
             sh_buffer,
             env_buffer,
+            shadow_written: UniformCache::new(),
+            env_written: UniformCache::new(),
             light_buffer,
             gi_light_buffer,
             weather_buffer,
@@ -1694,16 +1700,16 @@ impl LightingResources {
     pub fn upload(&mut self, gpu: &GpuContext) {
         let pending = self.state.take_pending();
         if pending.shadow {
-            gpu.queue()
-                .write_buffer(&self.shadow_buffer, 0, &self.state.shadow);
+            self.shadow_written
+                .write(gpu.queue(), &self.shadow_buffer, 0, &self.state.shadow);
         }
         if pending.env_sh {
             gpu.queue()
                 .write_buffer(&self.sh_buffer, 0, &self.state.sh_bytes());
         }
         if pending.env {
-            gpu.queue()
-                .write_buffer(&self.env_buffer, 0, &self.state.env.to_bytes());
+            self.env_written
+                .write(gpu.queue(), &self.env_buffer, 0, &self.state.env.to_bytes());
         }
         if pending.local_lights {
             gpu.queue()
