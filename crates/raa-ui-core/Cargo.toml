@@ -8,7 +8,6 @@ description = "UI core of uaa in Rust: asset and doc validation, layout, focus, 
 publish = false
 
 [dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
 raa-ui-stream = { path = "../raa-ui-stream" }
 
-[dev-dependencies]
-serde_json = "1"

@@ -1,0 +1,26 @@
+{
+  "files": {
+    "badge.round.ui.json": "b05b8e8bb6cacc766f316f86def785f274e729c3f9f124f309017c32b7c2b027",
+    "bar.progress.ui.json": "f7371427b252c8fa18675bc946d576adac538e98a07c918cf33055a2cc77be39",
+    "button.inflatable.ui.json": "d305bbfdcdd39b954756928d5fa8e86ed50ba6ffbcb1a8fdc10856ecd01a0a6c",
+    "icon.star.ui.json": "7cc11a78f9176396412b0872a2d5722c8df5c838e26b686b174a072ee756a040",
+    "invalid/bad-format.ui.json": "f79996993775f5367194d4dd7e360bf0a67b0ad7cd2890796dc68978b6b02924",
+    "invalid/bad-nineslice.ui.json": "75e7f4f3d7159e225c015930b085be31bcdc0fbe4e642d4955dd9c3d01c0693c",
+    "invalid/bad-stop-order.ui.json": "c2bbc9215b47e3322c92c671771b25a7807e315a35226aefd19b5be119f49736",
+    "invalid/bad-ui-id.ui.json": "5e8b6c108964769e8b91ec2678aa890884b2b36cf604ba6e86cbda74c701a6ec",
+    "invalid/bad-version.ui.json": "ea109b9a2517d8af510c514bf41ca4023673b5cb633555a0e9ed4da07fd9277d",
+    "invalid/duplicate-slot-id.ui.json": "70cb744ce84e4e6877a08ded29979dcf9e358288b492b4db5a54c8caba8befb5",
+    "invalid/expected.json": "19f6591bd833e8f8c2d71913b451e2f621878a64028570dd5f6ce586574dea92",
+    "invalid/nan-coordinate.ui.json": "dec8bb747cc43127250db1bb808b19612cdf7bd7e20e25c1db4a083d912a5e13",
+    "invalid/too-many-stops.ui.json": "a650da2a8f2e05cc1bb491cadbea4629310de542edfefac13cd5ba4dc6fb38f5",
+    "invalid/unknown-key.ui.json": "5f43d532addb5eebe7ca601fcd6a7ff184335a6f620af2a020f0d4173ced5276",
+    "invalid/unknown-state.ui.json": "6e5a1fcbc4cc6cc1e3708e55a9486e70346d601a01de61557faf74fe1739443e",
+    "logo.word.ui.json": "e51b89c5d6cfcb7ae3bdceb47dc55cab115b47f8655e3df979f74876fcf1349e",
+    "panel.card.ui.json": "dbd8df7befec8bb85b801faec108f4144b1a127dc4ab0a3e49e61b3b04e65a61",
+    "previews/button.inflatable.normal@1x.png": "4b8485f97cbb4a6ec73ed60cdaee94e6d93a3fbf5183e07a1df4656ff37e6157",
+    "previews/button.inflatable.normal@4x.png": "bdb9f1123180eb583b92b38eb6340ea658ccf74e62158efbfe2576e6fa4ac73e",
+    "previews/button.inflatable.pressed@1x.png": "398fbab2fef03f35604574f0e6aee3ca1371244802cff495445a3e75c0f7ff74",
+    "previews/button.inflatable.pressed@4x.png": "c0bfe2ea5eb9461b239ce5d4e7172619823ce978c9707563c0b8805bf61d9114",
+    "test-font.json": "213fbefbd79400f5dac2bf81a082b59b003c5e84a7abed558d62fcd0c11417db"
+  }
+}

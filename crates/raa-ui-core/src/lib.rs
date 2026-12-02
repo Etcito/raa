@@ -3,6 +3,7 @@
 //! `scripts/parity/*.ts` dump from the TS implementation (`tests/golden/`).
 #![forbid(unsafe_code)]
 
+pub mod asset_json;
 pub mod asset_types;
 pub mod common;
 

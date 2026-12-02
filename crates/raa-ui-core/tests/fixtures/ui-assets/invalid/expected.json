@@ -1,0 +1,42 @@
+{
+  "bad-format.ui.json": {
+    "code": "UI_ASSET_FORMAT",
+    "path": "format"
+  },
+  "bad-nineslice.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "nineSlice"
+  },
+  "bad-stop-order.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "drawing.layers[0].elements[0].fill.gradient.stops[1].at"
+  },
+  "bad-ui-id.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "id"
+  },
+  "bad-version.ui.json": {
+    "code": "UI_ASSET_VERSION",
+    "path": "version"
+  },
+  "duplicate-slot-id.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "textSlots[1].id"
+  },
+  "nan-coordinate.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": ""
+  },
+  "too-many-stops.ui.json": {
+    "code": "UI_ASSET_LIMIT",
+    "path": "drawing.layers[0].elements[0].fill.gradient.stops"
+  },
+  "unknown-key.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "extra"
+  },
+  "unknown-state.ui.json": {
+    "code": "UI_ASSET_SCHEMA",
+    "path": "states.idle"
+  }
+}
