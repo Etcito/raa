@@ -165,7 +165,7 @@ pub mod layout {
     // ---- MSDF atlas ----
     pub const ATLAS_SIZE: u32 = 1024;
     pub const ATLAS_EM_PX: u32 = 48;
-    pub const ATLAS_RANGE_PX: u32 = 8;
+    pub const ATLAS_RANGE_PX: u32 = 16;
 }
 
 use layout as l;

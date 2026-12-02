@@ -26,7 +26,7 @@ The field meanings (paint kinds, stops, effect records, shape-grid header) are t
 `uaa/src/render/webgpu/upload.ts`, kept in step by the parity tests (uaa core crate, step 2).
 
 ### Atlas
-MSDF pages are `ATLAS_SIZE` (1024) square rgba8unorm, 48 px em, range 8 px. The stream sends dirty rects:
+MSDF pages are `ATLAS_SIZE` (1024) square rgba8unorm, 48 px em, range 16 px. The stream sends dirty rects:
 `AtlasRect` (page, x, y, w, h) followed by `w*h*4` tightly packed bytes. A new page is implied by the first rect
 that names it (pages are numbered from 0, densely).
 
