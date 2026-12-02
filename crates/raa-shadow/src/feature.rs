@@ -282,16 +282,23 @@ impl FeaturePass for ShadowPass {
         }
         st.vsm = None;
         // `LitRenderer::prepare` wrote the area-light hero capacity and targets this frame
-        // (see the comment below); recreate the array when either the resolution or the
-        // number of hero layers it holds changes.
+        // (see the comment below); recreate the array when the resolution changes or it holds
+        // fewer hero layers than needed. It never shrinks: a map light that comes and goes (the
+        // torch) would reallocate and re-render every cascade at each toggle, a frame hitch.
         let hero_capacity = self.lit.shadow_extra_capacity().min(MAX_SHADOW_EXTRA_LAYERS as u32);
         let hero_targets = self.lit.shadow_extra_targets();
         if st.casters.as_ref().is_none_or(|c| {
             c.resolution() != desc.resolution
-                || c.hero_layers() != hero_capacity
+                || c.hero_layers() < hero_capacity
                 || c.pool_layers() != 0
         }) {
-            st.casters = Some(Casters::new(ctx.gpu, desc.resolution, hero_capacity, 0));
+            st.casters = Some(Casters::new(
+                ctx.gpu,
+                desc.resolution,
+                hero_capacity,
+                0,
+                st.casters.as_ref(),
+            ));
             st.rendered = None;
         }
         // `cover`: the scene bounds keep the last cascade over the whole scene (no sun without
@@ -519,10 +526,17 @@ fn ensure_vsm(lit: &LitHandle, gpu: &GpuContext, st: &mut ShadowState) {
     let slots = pool_layers * per_layer;
     let hero_capacity = lit.shadow_extra_capacity().min(MAX_SHADOW_EXTRA_LAYERS as u32);
     let new_array = st.casters.as_ref().is_none_or(|c| {
-        c.resolution() != res || c.hero_layers() != hero_capacity || c.pool_layers() != pool_layers
+        // Hero layers grow only (see `prepare`); the pool follows the description.
+        c.resolution() != res || c.hero_layers() < hero_capacity || c.pool_layers() != pool_layers
     });
     if new_array {
-        st.casters = Some(Casters::new(gpu, res, hero_capacity, pool_layers));
+        st.casters = Some(Casters::new(
+            gpu,
+            res,
+            hero_capacity,
+            pool_layers,
+            st.casters.as_ref(),
+        ));
         st.rendered = None;
     }
     let rebuild = new_array

@@ -233,7 +233,8 @@ impl FeaturePass for MeshTracePass {
                     mesh_grid_diffuse_module(true, scene.grid_diffuse_weights.as_ref())
                 }
             };
-            Pipelines::new(device, source)
+            // Redone every frame: while it compiles the frame skips the trace (async pipelines).
+            per_frame(|| Pipelines::new(device, source))
         });
         if self
             .targets
@@ -1045,5 +1046,17 @@ impl Pipelines {
             feedback: None,
             grid_diffuse_capture: None,
         }
+    }
+}
+
+/// Pipelines of a pass redone every frame (`wgpu::webgpu::async_pipelines::per_frame`).
+fn per_frame<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::webgpu::async_pipelines::per_frame(f)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        f()
     }
 }

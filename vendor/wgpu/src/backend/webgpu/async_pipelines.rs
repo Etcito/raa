@@ -9,6 +9,12 @@
 //! that sets it skips its draws / dispatches (the frame falls back to "that pass did not draw").
 //! The host awaits [`stats`]`().pending == 0` behind its loading notice before showing frames.
 //!
+//! A pass whose compute work is redone every frame creates its pipelines inside [`per_frame`]:
+//! made while a frame records, such a compute pipeline skips its dispatches while it compiles
+//! (like a render pipeline) instead of being built a second time, synchronously, on the GPU
+//! process thread at its first use (a 124 KB trace shader blocked that thread, and every
+//! WebGPU call of the page behind it, for 25-40 s).
+//!
 //! Kept synchronous: auto-layout pipelines (their `getBindGroupLayout` needs the object now),
 //! pipelines made inside an error scope (the caller checks creation errors in the scope), and
 //! a pending pipeline whose `get_bind_group_layout` is asked (built synchronously then).
@@ -64,6 +70,7 @@ static CREATED_ASYNC: AtomicU64 = AtomicU64::new(0);
 static CREATED_SYNC: AtomicU64 = AtomicU64::new(0);
 static FORCED_SYNC: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
+static PER_FRAME: AtomicBool = AtomicBool::new(false);
 static SKIPPED_DRAWS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// f64 bits.
@@ -83,6 +90,17 @@ pub fn set_enabled(enabled: bool) {
 /// outside a frame (`false`, counted in `pending_install`).
 pub fn set_in_frame(in_frame: bool) {
     IN_FRAME.store(in_frame, Relaxed);
+}
+
+/// Runs `f` with the compute pipelines it creates marked per-frame: made while a frame
+/// records, they skip their dispatches while compiling (the frame lacks that work, as with a
+/// pending render pipeline) instead of being built synchronously at their first use. Only for
+/// work that a later frame redoes; one-shot work (a bake, an init) keeps the default.
+pub fn per_frame<R>(f: impl FnOnce() -> R) -> R {
+    let previous = PER_FRAME.swap(true, Relaxed);
+    let result = f();
+    PER_FRAME.store(previous, Relaxed);
+    result
 }
 
 /// Whether new pipelines are created asynchronously.
@@ -229,7 +247,7 @@ pub(crate) fn create<P: AsyncPipeline>(
     let slot: Slot<P, P::Desc> = Rc::new(RefCell::new(SlotState::Pending {
         device: device.clone(),
         desc,
-        skippable: P::SKIPPABLE && !install,
+        skippable: (P::SKIPPABLE || PER_FRAME.load(Relaxed)) && !install,
         label: label.clone(),
     }));
     bump(&CREATED_ASYNC);

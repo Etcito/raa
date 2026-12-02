@@ -163,12 +163,16 @@ impl Casters {
     /// Creates the `resolution` x `resolution` x `(4 + hero_layers)` Depth32Float array, its
     /// views, the group-2 layout (binding 0 uniform, vertex, dynamic offset, 64 B), the
     /// [`SLOTS`]-slot caster uniform with its bind group and the two caster specs.
-    /// `hero_layers` is clamped to `0..=MAX_SHADOW_EXTRA_LAYERS`.
+    /// `hero_layers` is clamped to `0..=MAX_SHADOW_EXTRA_LAYERS`. A replaced array (`previous`,
+    /// same device) hands over its group-2 layout: the lit pipeline cache keys a spec by its
+    /// layout identity, so a fresh layout rebuilt every caster pipeline when a map light came or
+    /// went (the torch at the Play start).
     pub(crate) fn new(
         gpu: &GpuContext,
         resolution: u32,
         hero_layers: u32,
         pool_layers: u32,
+        previous: Option<&Casters>,
     ) -> Casters {
         let device = gpu.device();
         let hero_layers = hero_layers.min(MAX_SHADOW_EXTRA_LAYERS as u32);
@@ -233,18 +237,21 @@ impl Casters {
             array_layer_count: Some(CASCADES as u32),
             ..Default::default()
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("raa.shadow.caster_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: caster_visibility(),
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: NonZeroU64::new(CASTER_GPU_SIZE),
-                },
-                count: None,
-            }],
+        let reused = previous.and_then(|p| p.specs.culled.extra_layout.clone());
+        let layout = reused.unwrap_or_else(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("raa.shadow.caster_layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: caster_visibility(),
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(CASTER_GPU_SIZE),
+                    },
+                    count: None,
+                }],
+            })
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("raa.shadow.caster_uniform"),
