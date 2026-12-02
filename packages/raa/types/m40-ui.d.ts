@@ -118,6 +118,8 @@ export interface Engine {
   uiCoreCreate(config: UiCoreConfig): void;
   uiCoreDestroy(): void;
   /** Load-time warm-up, await it before the first frame: assets prepared and uploaded, glyphs generated and uploaded. With `screens` only those screens' glyphs and images are prepared (the others: enqueue them and step). */
+  /** Presents one frame holding only the UI over a flat linear colour (the graph does not run): a loading screen that keeps moving while the scene's pipelines compile. */
+  uiPresentOnly(r: number, g: number, b: number): void;
   uiCoreWarmup(screens?: string[]): { assets: number; glyphs: number; pages: number };
   /** Queues the glyphs of these screens for `uiCoreWarmStep` (in this order; screens already queued or warmed are skipped). */
   uiCoreWarmEnqueue(screens: string[]): void;

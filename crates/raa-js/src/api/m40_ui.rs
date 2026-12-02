@@ -96,6 +96,15 @@ impl Engine {
         wgpu::webgpu::async_pipelines::stats().pending == 0
     }
 
+    /// Presents one frame with only the UI over a flat colour `[r, g, b]` (0..1, linear): the graph does not run. For a loading
+    /// screen that must keep moving while the scene's pipelines compile.
+    #[wasm_bindgen(js_name = uiPresentOnly)]
+    pub fn ui_present_only(&mut self, r: f64, g: f64, b: f64) -> Result<(), JsValue> {
+        self.live_runtime()?
+            .present_overlay_only([r, g, b, 1.0])
+            .map_err(|e| crate::engine::js_err(&e))
+    }
+
     /// Stops drawing the UI until the next `uiSubmitFrame`.
     #[wasm_bindgen(js_name = uiClear)]
     pub fn ui_clear(&mut self) -> Result<(), JsValue> {

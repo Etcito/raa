@@ -688,6 +688,48 @@ impl WebRuntime {
         Ok(Some((id, predicted)))
     }
 
+    /// Presents a frame holding only the overlay over a flat colour: nothing of the graph runs (a host's loading screen while the
+    /// scene's pipelines compile). Without an overlay the surface is just cleared.
+    pub fn present_overlay_only(&mut self, clear: [f64; 4]) -> Result<(), RaaError> {
+        self.gpu.ensure_live()?;
+        let frame = self.surface.acquire(&self.gpu)?;
+        let mut encoder = self
+            .gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("raa-present-overlay-only"),
+            });
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("raa-overlay-only-clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &frame.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear[0],
+                            g: clear[1],
+                            b: clear[2],
+                            a: clear[3],
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.encode(&mut encoder, &frame.view, self.surface.size());
+        }
+        self.gpu.queue().submit([encoder.finish()]);
+        frame.present();
+        Ok(())
+    }
+
     /// Resizes the surface (zero sizes clamp to 1) and tells the app; graph targets follow
     /// the new size at the next execute.
     pub fn resize(&mut self, width: u32, height: u32) {
