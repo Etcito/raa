@@ -247,10 +247,30 @@ impl Engine {
 
     /// Pushes the values the document binds to (`uiCoreValueNames()` order, row 0). A push without changes allocates nothing.
     #[wasm_bindgen(js_name = uiCoreBind)]
-    pub fn ui_core_bind(&mut self, values: &Float64Array) -> Result<(), JsValue> {
+    pub fn ui_core_bind(&mut self, values: &Float64Array, rows: JsValue) -> Result<(), JsValue> {
         let v = values.to_vec();
-        self.ui_core.as_mut().ok_or_else(not_created)?.bind(&v, None);
+        let rows = if rows.is_object() {
+            let o: &Object = rows.unchecked_ref();
+            Some(
+                Object::entries(o)
+                    .iter()
+                    .map(|e| {
+                        let e = Array::from(&e);
+                        (e.get(0).as_string().unwrap_or_default(), e.get(1).as_f64().unwrap_or(0.0))
+                    })
+                    .collect::<HashMap<String, f64>>(),
+            )
+        } else {
+            None
+        };
+        self.ui_core.as_mut().ok_or_else(not_created)?.bind(&v, rows.as_ref());
         Ok(())
+    }
+
+    /// Value names the last push had no slot for (they read as 0).
+    #[wasm_bindgen(js_name = uiCoreUnbound)]
+    pub fn ui_core_unbound(&self) -> Result<Array, JsValue> {
+        Ok(self.ui_core.as_ref().ok_or_else(not_created)?.unbound_values().iter().map(|s| JsValue::from_str(s)).collect())
     }
 
     #[wasm_bindgen(js_name = uiCoreValueNames)]

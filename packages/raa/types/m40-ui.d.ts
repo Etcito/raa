@@ -106,8 +106,9 @@ export interface Engine {
   uiCoreResize(viewport: UiViewport): void;
   uiCoreShow(screen: string, animate: boolean): void;
   uiCoreSet(widget: string, props: UiCoreProps): void;
-  /** Values in `uiCoreValueNames()` order (row 0). */
-  uiCoreBind(values: Float64Array): void;
+  /** Values in `uiCoreValueNames()` order, `values[row * names.length + slot]`; `rows` maps a scope name to its row (default row 0). */
+  uiCoreBind(values: Float64Array, rows?: Record<string, number>): void;
+  uiCoreUnbound(): string[];
   uiCoreValueNames(): string[];
   uiCoreInput(kind: 'nav' | 'activate' | 'back' | 'pointer', arg: string, x: number, y: number): void;
   uiCoreEvents(): UiCoreEvent[];
