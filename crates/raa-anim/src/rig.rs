@@ -139,7 +139,12 @@ impl Rig {
         let mut roots = 0;
         for (i, value) in values.iter().enumerate() {
             let path = format!("/bones/{i}");
-            let obj = object(value, &path, &["name", "parent", "rest", "jiggle"])?;
+            let obj = object(value, &path, &["name", "parent", "rest", "jiggle", "deform"])?;
+            if let Some(d) = optional(obj, "deform") {
+                if !matches!(d, JsonValue::Bool(_)) {
+                    return Err(error("rig.schema", &pointer_child(&path, "deform"), "expected true or false"));
+                }
+            }
             let name_path = pointer_child(&path, "name");
             let name = string(required(obj, "name", &path)?, &name_path)?;
             if !valid_bone_name(name) {
