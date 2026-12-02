@@ -2,6 +2,8 @@
 //! one group of uaa's TypeScript and is tested for parity against golden files that uaa's
 //! `scripts/parity/*.ts` dump from the TS implementation (`tests/golden/`).
 #![forbid(unsafe_code)]
+// The ports keep the exact comparison forms of the TypeScript (NaN and tie behaviour is part of the parity).
+#![allow(clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod asset_json;
 pub mod asset_types;
