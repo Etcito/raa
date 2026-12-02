@@ -12,7 +12,13 @@ pub enum UiStateName {
 }
 impl UiStateName {
     /// uaa's STATES order.
-    pub const ALL: [UiStateName; 5] = [Self::Normal, Self::Hover, Self::Pressed, Self::Disabled, Self::Focus];
+    pub const ALL: [UiStateName; 5] = [
+        Self::Normal,
+        Self::Hover,
+        Self::Pressed,
+        Self::Disabled,
+        Self::Focus,
+    ];
     pub fn index(self) -> usize {
         self as usize
     }
@@ -41,9 +47,23 @@ pub struct GradientStop {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
-    Solid { color: String, opacity: f64 },
-    Linear { xf: Affine2, from: Vec2, to: Vec2, stops: Vec<GradientStop> },
-    Radial { xf: Affine2, center: Vec2, radius: f64, focal: Vec2, stops: Vec<GradientStop> },
+    Solid {
+        color: String,
+        opacity: f64,
+    },
+    Linear {
+        xf: Affine2,
+        from: Vec2,
+        to: Vec2,
+        stops: Vec<GradientStop>,
+    },
+    Radial {
+        xf: Affine2,
+        center: Vec2,
+        radius: f64,
+        focal: Vec2,
+        stops: Vec<GradientStop>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,11 +74,35 @@ pub struct ColorOpacity {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    DropShadow { offset: Vec2, blur: f64, spread: f64, color: String, opacity: f64 },
-    Glow { radius: f64, color: String, opacity: f64 },
-    Outline { width: f64, color: String, opacity: f64 },
-    Bevel { width: f64, angle_deg: f64, highlight: ColorOpacity, shadow: ColorOpacity },
-    Gloss { inset: f64, extent: f64, color: String, opacity: f64 },
+    DropShadow {
+        offset: Vec2,
+        blur: f64,
+        spread: f64,
+        color: String,
+        opacity: f64,
+    },
+    Glow {
+        radius: f64,
+        color: String,
+        opacity: f64,
+    },
+    Outline {
+        width: f64,
+        color: String,
+        opacity: f64,
+    },
+    Bevel {
+        width: f64,
+        angle_deg: f64,
+        highlight: ColorOpacity,
+        shadow: ColorOpacity,
+    },
+    Gloss {
+        inset: f64,
+        extent: f64,
+        color: String,
+        opacity: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

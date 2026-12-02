@@ -1371,6 +1371,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "raa-ui"
+version = "0.5.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "raa-ui-stream",
+ "wgpu",
+]
+
+[[package]]
 name = "raa-ui-core"
 version = "0.5.0"
 dependencies = [

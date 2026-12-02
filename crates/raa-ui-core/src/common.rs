@@ -64,14 +64,29 @@ pub struct UaaError {
 impl UaaError {
     pub fn new(code: UaaErrorCode, path: impl Into<String>, message: impl Into<String>) -> Self {
         let (path, message) = (path.into(), message.into());
-        let issues = vec![UaaIssue { code, path: path.clone(), message: message.clone() }];
-        Self { code, path, message, issues }
+        let issues = vec![UaaIssue {
+            code,
+            path: path.clone(),
+            message: message.clone(),
+        }];
+        Self {
+            code,
+            path,
+            message,
+            issues,
+        }
     }
 }
 
 impl core::fmt::Display for UaaError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{} at '{}': {}", self.code.as_str(), self.path, self.message)
+        write!(
+            f,
+            "{} at '{}': {}",
+            self.code.as_str(),
+            self.path,
+            self.message
+        )
     }
 }
 impl std::error::Error for UaaError {}

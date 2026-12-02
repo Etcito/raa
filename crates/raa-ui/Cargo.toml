@@ -1,0 +1,16 @@
+[package]
+name = "raa-ui"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+rust-version.workspace = true
+description = "The raa UI brick: draws the uaa UI stream (SDF shape-grid items, MSDF text, effects) as an overlay at the presentation step."
+publish = false
+
+[dependencies]
+raa-ui-stream = { path = "../raa-ui-stream" }
+wgpu = { workspace = true }
+bytemuck = "1"
+
+[dev-dependencies]
+naga = { workspace = true }
