@@ -1,0 +1,10 @@
+[package]
+name = "raa-ui-stream"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+rust-version.workspace = true
+description = "The pure-data UI command stream between uaa (UI core) and the raa UI brick: layouts, versioning, writer, validator."
+publish = false
+
+[dependencies]
