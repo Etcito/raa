@@ -9,7 +9,7 @@ this page describes the parameter-driven presentation pipeline next to it.
 ## What it computes
 
 Per instance and frame, with no allocation (`tests/layered_alloc.rs` counts zero allocations over repeated frames of
-a 342-bone character with blend, masked and additive layers, two two-bone passes and an aim chain):
+a 342-bone character with blend, masked and additive layers, two two-bone passes, an aim chain and two twist chains):
 
 1. the rig rest pose;
 2. the layers in order. `override`: per-bone weight `layer weight * mask[bone]` (translation and scale lerp, rotation
@@ -19,7 +19,9 @@ a 342-bone character with blend, masked and additive layers, two two-bone passes
    (`solve_two_bone`; the S20 `two_bone` entry point is the same core plus S16 limits) and an aim chain with
    per-bone weights and angle limits (`aim_chain`). Forward kinematics is lazy (stale flags, ancestor-path recompute
    on read, one flush);
-4. the skin matrices `model * inverse bind` (column-major `[f32; 16]`) and the model matrices.
+4. the twist chains of the graph (below, "Twist chains"): the procedural distribution of a limb's twist onto its
+   twist bones, on the final pose of the layers and IK;
+5. the skin matrices `model * inverse bind` (column-major `[f32; 16]`) and the model matrices.
 
 Kept from raa unchanged: state machines and 2D blend spaces (S19), CCD, FABRIK, look-at, hand reach, foot placement
 (S20 `IkPose`). `Rig` now caches its inverse binds (`refresh_inverse_binds()` after editing `bones`), so `pose` no
@@ -31,8 +33,8 @@ longer recomputes them per solve.
 |---|---|
 | `raa.rig` v1, `raa.clip` v2 / v3 | the modeler's rig and clip documents (S16/S17), baked to dense 30 Hz ticks at load; v3 = v2 + the optional shared-clip blocks `retarget` and `meta` (below) |
 | `etcito.anim-skeleton` v1, `etcito.anim-clip` v1 | native skeleton and clip, any bone names, up to `MAX_BONES` bones |
-| `etcito.anim-rig` v1 (`Profile`) | named masks (per-bone weights, `base`, `subtree`, `feather`) and named chains (`twoBone`, `aim` with `aimBone`, `axis`, per-bone `weight` and `limitDeg`) |
-| `etcito.anim-graph` v1 (`Graph`) | `params` (16), `goals` (4), `masks`, `layers` (16), `ik` (16); refers to masks and chains by name |
+| `etcito.anim-rig` v1 (`Profile`) | named masks (per-bone weights, `base`, `subtree`, `feather`) and named chains (`twoBone`, `aim` with `aimBone`, `axis`, per-bone `weight` and `limitDeg`, `twist` with `source`, `end`, `driver`, per-bone `weight`) |
+| `etcito.anim-graph` v1 (`Graph`) | `params` (16), `goals` (4), `masks`, `layers` (16), `ik` (16), optional `twists`; refers to masks and chains by name |
 
 The `etcito.*` names are kept because the files exist in the games (`data/anim/*.anim-rig.json`, `*.anim.json`) and in
 the engine's presentation-lane docs; renaming would break them, and `raa.animgraph` already names the S19 document,
@@ -41,6 +43,57 @@ with a JSON pointer.
 
 Coordinates: metres, quaternions `[x, y, z, w]`, right-handed, column-major matrices. Goals (`weight`, `flags`
 `GOAL_DIRECTION` = 1 / `GOAL_HAS_POLE` = 2, `pos`, `pole`) are in model space.
+
+## Twist chains (`twist`, procedural twist bones)
+
+A rig profile chain of kind `twist` spreads the twist of a limb segment over helper bones (Unreal's mannequin
+`*_twist_01/02` bones, any names): the twist bones are children of `source` lying along the segment `source -> end`.
+
+```json
+{ "name": "forearmTwistL", "kind": "twist", "source": "lowerarm_l", "end": "hand_l",
+  "bones": [ { "bone": "lowerarm_twist_01_l", "weight": 0.33 }, { "bone": "lowerarm_twist_02_l", "weight": 0.66 } ] },
+{ "name": "upperarmTwistL", "kind": "twist", "source": "upperarm_l", "end": "lowerarm_l", "driver": "source",
+  "bones": [ { "bone": "upperarm_twist_01_l", "weight": 0.66 }, { "bone": "upperarm_twist_02_l", "weight": 0.33 } ] }
+```
+
+(The example assumes `*_twist_01` is the bone nearer the source joint; a profile sets each weight from where the bone
+lies on the segment in its rig, never from its name.)
+
+* Axis `a`: the unit direction of the end bone's REST local translation, in the source's local frame (the segment
+  direction, computed from the rig rest pose at load, never from names).
+* Driver rotation `d`, a local rotation minus its rest:
+  * `driver: "end"` (default; forearm type): `d = q_end * conj(rest_end)`, the end bone's local rotation relative to
+    the source, in the source frame. The twist bones turn WITH the end: weight = the share of the end's twist the bone
+    carries (0 = none, 1 = all), so bones nearer the end get larger weights.
+  * `driver: "source"` (upper-arm type): `d = conj(rest_source) * q_source`, the source's local rotation relative to
+    ITS parent, in the source's rest frame. The twist bones are children of the twisting source, so they inherit all of
+    it; each turns BACK by its share: weight = the share of the source's twist the bone cancels (net twist relative to
+    the source's parent `(1 - weight) * theta`), so bones nearer the source's own joint (the shoulder) get larger
+    weights and the weights decrease toward the end.
+* Swing-twist decomposition `d = swing * twist` about `a`: `twist = normalize([a * dot(d.xyz, a), d.w])`, the
+  standard projection (identity when that projection vanishes: a 180 degree pure swing has no defined twist). `theta`,
+  the twist angle, is in (-180, 180] degrees.
+* Twist bone `i`: `local_i.r = R(a, k * weight_i * theta) * rest_i.r` with `k = +1` (`end`) or `-1` (`source`). The
+  rotation is composed in the source frame onto the bone's REST local rotation (what the layers wrote to that rotation is
+  replaced); its translation and scale stay as the layers made them. Bones not listed are untouched.
+
+Order: after all layers and all IK passes (the final pose), before the forward kinematics flush and the skin palette.
+Graph field `twists` (optional): absent, `null` or `true` = every `twist` chain of the profile runs, in profile order;
+`false` = none; a list of names = those twist chains, in list order. A graph without a profile runs none, and a profile
+without `twist` chains adds nothing, so graphs and profiles written before twist chains behave exactly as before. A
+twist chain is not an IK chain: an `ik` pass naming one, or `twists` naming a `twoBone`/`aim` chain, is refused.
+
+Load refusals (JSON pointer first): a bone absent from the rig (`/chains/3/bones/1/bone: no bone 'x' in the rig`, same
+for `source`/`end`), `end` not a child of `source`, a twist bone that is not a child of `source`, is `source`/`end` or
+is listed twice, a weight outside 0..1, 0 or more than 8 bones (`MAX_AIM_BONES`), an unknown `driver`, a zero rest
+segment, a chain name used twice, more than 16 twist chains (`MAX_IK`).
+
+Determinism: no trig. The twist is the unit complex `z = (cos(theta/2), sin(theta/2))` (sign so that cos >= 0);
+`z^w` is the product of its binary square roots `sqrt(z) = normalize(1 + z)` over the 24 bits of `w` (exact binary
+expansion of the f32 weight, angle error below 1e-5 rad). Only `+ - * /` and `sqrt` in a fixed order, so a twist step
+keeps the layered guarantee (equal bits on every IEEE platform). Module `src/layered/twist.rs`, tests
+`tests/layered_twist.rs` (a 90 degree hand roll gives 30/60 with weights 1/3, 2/3; swing leaves the twist bones at rest;
+identity; source driver; after IK; determinism; refusals).
 
 ## Shared clips (`raa.clip` v3, load-time retarget)
 
@@ -89,14 +142,15 @@ and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to
 | joints per skin pose (`raa_skin::MAX_JOINTS`) | 1024; GPU palette dynamic |
 | graph mask bones | 1024 |
 | layered params / goals / layers / ik / aim bones | 16 / 4 / 16 / 16 / 8 |
+| twist chains per profile or graph / bones per twist chain | 16 (`MAX_IK`) / 8 (`MAX_AIM_BONES`) |
 
 Memory at the cap: cached inverse binds 64 KiB per rig, skin palette 64 KiB per posed instance (342 joints: 21.4 KiB
 each); a baked layered clip costs 40 bytes x bones x (ticks + 1).
 
 ## Determinism
 
-The layered module is presentation. Layers, masks, additive deltas and forward kinematics use only IEEE `+ - * /` and
-`sqrt` in fixed order: equal inputs give equal bits on every IEEE platform. The IK passes use platform trig: a pose
+The layered module is presentation. Layers, masks, additive deltas, twist chains and forward kinematics use only IEEE
+`+ - * /` and `sqrt` in fixed order: equal inputs give equal bits on every IEEE platform. The IK passes use platform trig: a pose
 with an active IK pass is reproducible per build, not bit-identical across platforms. The S19 tick never calls this
 module. A game's simulation must never read these poses. `scripts/check-det.sh` scans `src/layered/` (no trig, no f64 outside the JSON
 version compare in `doc.rs`, no unordered collections); the IK trig is in `raa-ik`, outside that guard, and only

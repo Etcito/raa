@@ -83,6 +83,36 @@ pub enum IkKind {
     },
 }
 
+/// Where the twist angle of a `twist` chain comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwistDriver {
+    /// The end bone's local rotation (relative to the source) minus its rest: forearm-type twist, the twist bones
+    /// turn WITH the end bone by `weight * angle` (weights grow towards the end).
+    End,
+    /// The source bone's local rotation (relative to its parent) minus its rest: upper-arm-type twist, the twist
+    /// bones turn BACK by `weight * angle`, cancelling that share of the source's twist (weights shrink towards the end).
+    Source,
+}
+
+/// One twist bone of a `twist` chain: a child of the chain's source and its share of the twist (0..1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TwistBone {
+    pub bone: usize,
+    pub weight: f32,
+}
+
+/// A procedural twist distribution (`etcito.anim-rig` chain kind `twist`), resolved at load: it runs after the
+/// layers and the IK passes and rewrites only the local rotations of its `bones`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TwistChain {
+    pub source: usize,
+    pub end: usize,
+    pub driver: TwistDriver,
+    /// Unit twist axis in the source's local frame: the direction of the end bone's rest local translation.
+    pub axis: V3,
+    pub bones: Vec<TwistBone>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IkPass {
     pub name: String,
@@ -102,6 +132,8 @@ pub struct Graph {
     pub masks: Vec<Vec<f32>>,
     pub layers: Vec<Layer>,
     pub ik: Vec<IkPass>,
+    /// The twist chains run after the IK passes, in order (field `twists`; empty without a profile).
+    pub twists: Vec<TwistChain>,
 }
 
 fn err<T>(ptr: &str, msg: impl AsRef<str>) -> Result<T, String> {
@@ -330,6 +362,79 @@ fn parse_chain(k: &JsonValue, arm: &Armature, ptr: &str) -> Result<IkKind, Strin
     }
 }
 
+/// A twist chain declared as data: `{kind: "twist", source, end, driver?: "end" | "source", bones: [{bone, weight}]}`.
+/// `end` must be a child of `source`, every twist bone a child of `source` (not `end`, listed once), every weight in
+/// 0..1; the axis is the end bone's rest local translation, so the rest segment must not be degenerate.
+fn parse_twist(k: &JsonValue, arm: &Armature, ptr: &str) -> Result<TwistChain, String> {
+    let source = bone_of(arm, get_or_null(k, "source"), &format!("{ptr}/source"))?;
+    let end = bone_of(arm, get_or_null(k, "end"), &format!("{ptr}/end"))?;
+    if arm.rig.bones[end].parent != Some(source) {
+        return err(
+            &format!("{ptr}/end"),
+            "the end bone must be a child of the source bone",
+        );
+    }
+    let driver = match get(k, "driver") {
+        None | Some(JsonValue::Null) => TwistDriver::End,
+        Some(v) => match as_str(v) {
+            Some("end") => TwistDriver::End,
+            Some("source") => TwistDriver::Source,
+            _ => return err(&format!("{ptr}/driver"), "expected end or source"),
+        },
+    };
+    let t = arm.rest[end].t;
+    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    if l <= 1e-6 {
+        return err(
+            &format!("{ptr}/end"),
+            "the end bone's rest translation is zero: no twist axis",
+        );
+    }
+    let axis = scale(t, 1.0 / l);
+    let list = match get(k, "bones") {
+        Some(JsonValue::Array(a)) => a,
+        _ => return err(&format!("{ptr}/bones"), "expected [{bone, weight}]"),
+    };
+    let mut bones: Vec<TwistBone> = Vec::new();
+    for (j, b) in list.iter().enumerate() {
+        let bp = format!("{ptr}/bones/{j}");
+        let bone = bone_of(arm, get_or_null(b, "bone"), &format!("{bp}/bone"))?;
+        if bone == source || bone == end {
+            return err(
+                &format!("{bp}/bone"),
+                "a twist bone must not be the source or the end bone",
+            );
+        }
+        if arm.rig.bones[bone].parent != Some(source) {
+            return err(
+                &format!("{bp}/bone"),
+                "a twist bone must be a child of the source bone",
+            );
+        }
+        if bones.iter().any(|x| x.bone == bone) {
+            return err(&format!("{bp}/bone"), "listed twice");
+        }
+        let weight = num(get_or_null(b, "weight"), &format!("{bp}/weight"))?;
+        if !(0.0..=1.0).contains(&weight) {
+            return err(&format!("{bp}/weight"), "expected 0..1");
+        }
+        bones.push(TwistBone { bone, weight });
+    }
+    if bones.is_empty() || bones.len() > MAX_AIM_BONES {
+        return err(
+            &format!("{ptr}/bones"),
+            format!("1 to {MAX_AIM_BONES} bones"),
+        );
+    }
+    Ok(TwistChain {
+        source,
+        end,
+        driver,
+        axis,
+        bones,
+    })
+}
+
 /// The rig-specific half of the data (`etcito.anim-rig` v1): named bone masks and named chains. A graph refers to
 /// these names, so switching the rig is switching this file.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -339,6 +444,9 @@ pub struct Profile {
     pub masks: Vec<Vec<f32>>,
     pub chain_names: Vec<String>,
     pub chains: Vec<IkKind>,
+    /// The `twist` chains, apart from the IK chains (a graph runs them after its IK passes, field `twists`).
+    pub twist_names: Vec<String>,
+    pub twists: Vec<TwistChain>,
 }
 
 impl Profile {
@@ -356,8 +464,26 @@ impl Profile {
         for (i, c) in items(get(&root, "chains")).iter().enumerate() {
             let ptr = format!("/chains/{i}");
             let n = str_of(get_or_null(c, "name"), &format!("{ptr}/name"))?;
-            p.chains.push(parse_chain(c, arm, &ptr)?);
-            p.chain_names.push(n.to_string());
+            match as_str(get_or_null(c, "kind")) {
+                Some("twist") => {
+                    if p.twist_names.iter().chain(&p.chain_names).any(|x| x == n) {
+                        return err(&format!("{ptr}/name"), format!("duplicate chain '{n}'"));
+                    }
+                    p.twists.push(parse_twist(c, arm, &ptr)?);
+                    p.twist_names.push(n.to_string());
+                }
+                Some("twoBone" | "aim") => {
+                    if p.twist_names.iter().any(|x| x == n) {
+                        return err(&format!("{ptr}/name"), format!("duplicate chain '{n}'"));
+                    }
+                    p.chains.push(parse_chain(c, arm, &ptr)?);
+                    p.chain_names.push(n.to_string());
+                }
+                _ => return err(&format!("{ptr}/kind"), "expected twoBone, aim or twist"),
+            }
+        }
+        if p.twists.len() > MAX_IK {
+            return err("/chains", format!("at most {MAX_IK} twist chains"));
         }
         Ok(p)
     }
@@ -530,6 +656,14 @@ impl Graph {
                     let p = profile.ok_or_else(|| {
                         format!("{ptr}/chain: names a rig chain but no rig profile was given")
                     })?;
+                    if find_name(&p.twist_names, cn).is_some() {
+                        return err(
+                            &format!("{ptr}/chain"),
+                            format!(
+                                "'{cn}' is a twist chain: it runs from the graph's twists, not as an IK pass"
+                            ),
+                        );
+                    }
                     let i = find_name(&p.chain_names, cn).ok_or_else(|| {
                         format!("{ptr}/chain: no chain '{cn}' in the rig profile")
                     })?;
@@ -547,6 +681,48 @@ impl Graph {
         if ik.len() > MAX_IK {
             return err("/ik", format!("at most {MAX_IK} passes"));
         }
+        // Twist chains: absent, null or `true` = every twist chain of the profile in profile order (none without a
+        // profile, so a graph without the field behaves as before twist chains existed), `false` = none, a list =
+        // those twist chains of the profile, in list order.
+        let twists = match get(&o, "twists") {
+            None | Some(JsonValue::Null) | Some(JsonValue::Bool(true)) => {
+                profile.map_or_else(Vec::new, |p| p.twists.clone())
+            }
+            Some(JsonValue::Bool(false)) => Vec::new(),
+            Some(JsonValue::Array(list)) => {
+                let mut out = Vec::new();
+                let mut seen: Vec<usize> = Vec::new();
+                for (i, v) in list.iter().enumerate() {
+                    let ptr = format!("/twists/{i}");
+                    let cn = str_of(v, &ptr)?;
+                    let p = profile.ok_or_else(|| {
+                        format!("{ptr}: names a rig twist chain but no rig profile was given")
+                    })?;
+                    let ti = find_name(&p.twist_names, cn).ok_or_else(|| {
+                        if find_name(&p.chain_names, cn).is_some() {
+                            format!("{ptr}: '{cn}' is an IK chain, not a twist chain")
+                        } else {
+                            format!("{ptr}: no twist chain '{cn}' in the rig profile")
+                        }
+                    })?;
+                    if seen.contains(&ti) {
+                        return err(&ptr, format!("twist chain '{cn}' listed twice"));
+                    }
+                    seen.push(ti);
+                    out.push(p.twists[ti].clone());
+                }
+                if out.len() > MAX_IK {
+                    return err("/twists", format!("at most {MAX_IK} twist chains"));
+                }
+                out
+            }
+            Some(_) => {
+                return err(
+                    "/twists",
+                    "expected true, false or a list of twist chain names",
+                );
+            }
+        };
         Ok(Graph {
             name,
             params,
@@ -556,6 +732,7 @@ impl Graph {
             masks,
             layers,
             ik,
+            twists,
         })
     }
 }

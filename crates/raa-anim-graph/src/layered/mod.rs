@@ -2,12 +2,13 @@
 //!
 //! Per instance and frame: the rig rest pose, then the layers in order (each `override` with a per-bone weight
 //! `layer weight * mask[bone]`, or `additive`: the delta from the first frame of its source), then the IK passes
-//! (two-bone, aim chain; `raa-ik`), then the skin matrices (`model * inverse bind`, column-major, the `raa-anim`
+//! (two-bone, aim chain; `raa-ik`), then the twist chains (swing-twist distribution onto twist bones, no trig), then
+//! the skin matrices (`model * inverse bind`, column-major, the `raa-anim`
 //! layout). Nothing allocates in [`Instance::evaluate`]: every buffer is sized by [`Instance::new`].
 //!
 //! Documents (one set, the names the game files already use):
 //! * `etcito.anim-rig` v1, the half that knows the skeleton: named masks (per-bone weights, subtree, feather) and
-//!   named chains (`twoBone`, `aim`): [`Profile`].
+//!   named chains (`twoBone`, `aim`, and `twist`: the procedural twist-bone distribution): [`Profile`].
 //! * `etcito.anim-graph` v1, the half that knows the animation: params, goals, layers, ik passes, by name: [`Graph`].
 //! * `etcito.anim-skeleton` v1 and `etcito.anim-clip` v1: native skeleton and clip documents, no bone cap beyond
 //!   [`raa_anim::MAX_BONES`] (`raa.rig` / `raa.clip` documents work too: [`Armature::from_raa`], [`BakedClip::bake`]).
@@ -23,11 +24,13 @@ mod clip;
 mod doc;
 mod eval;
 mod qm;
+mod twist;
 
 pub use clip::{BakedClip, CLIP_FORMAT, SKELETON_FORMAT, TICK_HZ, native_clip, native_skeleton};
 pub use doc::{
     FORMAT, Graph, IkKind, IkPass, Layer, MAX_AIM_BONES, MAX_BLEND_POINTS, MAX_GOALS, MAX_IK,
-    MAX_LAYERS, MAX_PARAMS, PROFILE_FORMAT, Profile, Source, Timing, VERSION, Val,
+    MAX_LAYERS, MAX_PARAMS, PROFILE_FORMAT, Profile, Source, Timing, TwistBone, TwistChain,
+    TwistDriver, VERSION, Val,
 };
 pub use eval::{GOAL_DIRECTION, GOAL_HAS_POLE, Goal, Instance};
 pub use raa_anim::LocalPose as Trs;

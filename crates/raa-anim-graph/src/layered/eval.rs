@@ -1,9 +1,10 @@
-//! The evaluator: layered pose blend with masks (override and additive), then IK passes, then skin matrices. All
-//! buffers are sized once by `Instance::new`; `evaluate` allocates nothing.
+//! The evaluator: layered pose blend with masks (override and additive), then IK passes, then twist chains, then skin
+//! matrices. All buffers are sized once by `Instance::new`; `evaluate` allocates nothing.
 
 use super::clip::BakedClip;
-use super::doc::{Graph, IkKind, Source, Timing};
+use super::doc::{Graph, IkKind, Source, Timing, TwistDriver};
 use super::qm::*;
+use super::twist;
 use super::{Armature, Trs};
 use raa_anim::{AnimError, Mat4};
 use raa_ik::{FkBuf, TwoBone, aim_chain, solve_two_bone};
@@ -212,6 +213,19 @@ impl Instance {
                     w,
                 ),
             };
+        }
+        // Twist chains: on the final pose of the layers and IK, before the skin matrices; only their bones change.
+        for t in &graph.twists {
+            use raa_ik::PoseAccess;
+            let drv = match t.driver {
+                TwistDriver::End => t.end,
+                TwistDriver::Source => t.source,
+            };
+            let z = twist::driver(t, &arm.rest, view.local_rotation(drv).to_array());
+            for b in &t.bones {
+                let r = twist::bone_rotation(t, z, b, &arm.rest);
+                let _ = view.set_local_rotation(b.bone, raa_math::Quat::from_array(r));
+            }
         }
         self.buf.flush(&arm.rig)
     }

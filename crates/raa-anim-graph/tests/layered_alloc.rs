@@ -36,7 +36,8 @@ fn clip(arm: &Armature, name: &str, seed: f32) -> BakedClip {
     let mut frames = vec![];
     for t in 0..=len {
         for b in 0..arm.len() {
-            let a = 0.2 * ((t as f32 / len as f32) * std::f32::consts::TAU + b as f32 * 0.1 + seed).sin();
+            let a = 0.2
+                * ((t as f32 / len as f32) * std::f32::consts::TAU + b as f32 * 0.1 + seed).sin();
             let mut x = arm.rest[b];
             let (s, c) = (a * 0.5).sin_cos();
             let k = 1.0 / (0.09f32 + 1.0 + 0.04).sqrt();
@@ -52,7 +53,9 @@ fn clip(arm: &Armature, name: &str, seed: f32) -> BakedClip {
 const PROFILE: &str = r#"{"format":"etcito.anim-rig","version":1,"rig":"synthetic",
   "masks":[{"name":"upper","entries":[{"bone":"b3","subtree":true,"feather":2},{"bone":"b43","subtree":true,"weight":0}]}],
   "chains":[{"name":"armL","kind":"twoBone","bones":["b4","b14","b43"]},
-            {"name":"aimBody","kind":"aim","aimBone":"b7","axis":[0,1,0],"bones":[{"bone":"b3","weight":0.5,"limitDeg":40},{"bone":"b7","weight":0.5,"limitDeg":60}]}]}"#;
+            {"name":"aimBody","kind":"aim","aimBone":"b7","axis":[0,1,0],"bones":[{"bone":"b3","weight":0.5,"limitDeg":40},{"bone":"b7","weight":0.5,"limitDeg":60}]},
+            {"name":"twL","kind":"twist","source":"b14","end":"b43","bones":[{"bone":"b42","weight":0.33},{"bone":"b44","weight":0.66}]},
+            {"name":"twU","kind":"twist","source":"b4","end":"b14","driver":"source","bones":[{"bone":"b12","weight":0.6}]}]}"#;
 
 const GRAPH: &str = r#"{"format":"etcito.anim-graph","version":1,"params":[{"name":"speed"},{"name":"phase"},{"name":"lean"}],"goals":["l","aim"],
   "layers":[{"source":{"kind":"blend1d","param":"speed","points":[{"at":0,"clip":"a"},{"at":4,"clip":"b"}]},"timing":{"param":"phase"}},
@@ -134,4 +137,6 @@ fn evaluate_allocates_nothing_and_is_reproducible() {
     assert_eq!(run(), run());
     // The pass did something: the aimed bones moved away from the rest.
     assert!(inst.local()[7].r[..3].iter().any(|v| v.abs() > 1e-4));
+    // Both twist chains ran (the profile's twist chains run when the graph has no `twists` field).
+    assert_eq!(graph.twists.len(), 2);
 }
