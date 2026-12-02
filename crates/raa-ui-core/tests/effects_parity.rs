@@ -59,7 +59,10 @@ fn effect_alpha_matches_the_typescript_golden() {
     for c in cases {
         let label = c["label"].as_str().unwrap();
         let e = effect(&c["e"]);
-        let bounds = Box2 { min: v2(&c["bounds"]["min"]), max: v2(&c["bounds"]["max"]) };
+        let bounds = Box2 {
+            min: v2(&c["bounds"]["min"]),
+            max: v2(&c["bounds"]["max"]),
+        };
         let d_shifted = c["dShifted"].as_f64();
         let got = effect_alpha_cpu(
             &e,

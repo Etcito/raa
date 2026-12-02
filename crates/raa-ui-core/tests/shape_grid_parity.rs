@@ -2,7 +2,7 @@
 //! golden dumped from uaa's TypeScript (`uaa/scripts/parity/shape-grid.ts`).
 use raa_ui_core::asset_types::{ColorOpacity, Effect, FillRule, Paint, RenderItem, RenderPart};
 use raa_ui_core::common::Box2;
-use raa_ui_core::shape_grid::{build_shape_grid, effect_reach, shape_distance_cpu, ShapeGrid};
+use raa_ui_core::shape_grid::{ShapeGrid, build_shape_grid, effect_reach, shape_distance_cpu};
 use serde_json::Value;
 
 fn v2(v: &Value) -> [f64; 2] {
@@ -22,14 +22,30 @@ fn item(v: &Value) -> RenderItem {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|l| l.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect())
+                    .map(|l| {
+                        l.as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|x| x.as_f64().unwrap())
+                            .collect()
+                    })
                     .collect(),
-                rule: if p["rule"] == "nonzero" { FillRule::NonZero } else { FillRule::EvenOdd },
-                paint: Paint::Solid { color: "#000000".to_string(), opacity: 1.0 },
+                rule: if p["rule"] == "nonzero" {
+                    FillRule::NonZero
+                } else {
+                    FillRule::EvenOdd
+                },
+                paint: Paint::Solid {
+                    color: "#000000".to_string(),
+                    opacity: 1.0,
+                },
             })
             .collect(),
         effects: Vec::new(),
-        bounds: Box2 { min: v2(&v["bounds"]["min"]), max: v2(&v["bounds"]["max"]) },
+        bounds: Box2 {
+            min: v2(&v["bounds"]["min"]),
+            max: v2(&v["bounds"]["max"]),
+        },
     }
 }
 
@@ -103,7 +119,11 @@ fn check_uints(g: &Value, name: &str, got: &[u32], label: &str) {
     let (len, vals) = sampled(g, name);
     assert_eq!(got.len(), len, "{label}: {name} len");
     for (k, i) in sample_indices(len, 1024).into_iter().enumerate() {
-        assert_eq!(got[i] as u64, vals[k].as_u64().unwrap(), "{label}: {name}[{i}]");
+        assert_eq!(
+            got[i] as u64,
+            vals[k].as_u64().unwrap(),
+            "{label}: {name}[{i}]"
+        );
     }
 }
 
@@ -111,7 +131,11 @@ fn check_i32s(g: &Value, name: &str, got: &[i32], label: &str) {
     let (len, vals) = sampled(g, name);
     assert_eq!(got.len(), len, "{label}: {name} len");
     for (k, i) in sample_indices(len, 1024).into_iter().enumerate() {
-        assert_eq!(got[i] as i64, vals[k].as_i64().unwrap(), "{label}: {name}[{i}]");
+        assert_eq!(
+            got[i] as i64,
+            vals[k].as_i64().unwrap(),
+            "{label}: {name}[{i}]"
+        );
     }
 }
 
@@ -119,20 +143,46 @@ fn check_f32s(g: &Value, name: &str, got: &[f32], label: &str) {
     let (len, vals) = sampled(g, name);
     assert_eq!(got.len(), len, "{label}: {name} len");
     for (k, i) in sample_indices(len, 1024).into_iter().enumerate() {
-        assert_eq!(got[i] as f64, vals[k].as_f64().unwrap(), "{label}: {name}[{i}]");
+        assert_eq!(
+            got[i] as f64,
+            vals[k].as_f64().unwrap(),
+            "{label}: {name}[{i}]"
+        );
     }
 }
 
 fn check_grid(g: &ShapeGrid, want: &Value, label: &str) {
-    assert_eq!(g.margin, want["margin"].as_f64().unwrap(), "{label}: margin");
+    assert_eq!(
+        g.margin,
+        want["margin"].as_f64().unwrap(),
+        "{label}: margin"
+    );
     assert_eq!(g.cell, want["cell"].as_f64().unwrap(), "{label}: cell");
-    assert_eq!(g.cols, want["cols"].as_u64().unwrap() as usize, "{label}: cols");
-    assert_eq!(g.rows, want["rows"].as_u64().unwrap() as usize, "{label}: rows");
+    assert_eq!(
+        g.cols,
+        want["cols"].as_u64().unwrap() as usize,
+        "{label}: cols"
+    );
+    assert_eq!(
+        g.rows,
+        want["rows"].as_u64().unwrap() as usize,
+        "{label}: rows"
+    );
     assert_eq!(g.bounds.min, v2(&want["bounds"]["min"]), "{label}: min");
     assert_eq!(g.bounds.max, v2(&want["bounds"]["max"]), "{label}: max");
     check_f32s(want, "segs", &g.segs, label);
-    check_uints(want, "segPart", &g.seg_part.iter().map(|v| *v as u32).collect::<Vec<_>>(), label);
-    check_uints(want, "partRule", &g.part_rule.iter().map(|v| *v as u32).collect::<Vec<_>>(), label);
+    check_uints(
+        want,
+        "segPart",
+        &g.seg_part.iter().map(|v| *v as u32).collect::<Vec<_>>(),
+        label,
+    );
+    check_uints(
+        want,
+        "partRule",
+        &g.part_rule.iter().map(|v| *v as u32).collect::<Vec<_>>(),
+        label,
+    );
     check_uints(want, "cellStart", &g.cell_start, label);
     check_uints(want, "cellSegs", &g.cell_segs, label);
     check_i32s(want, "cellWinding", &g.cell_winding, label);
@@ -155,7 +205,11 @@ fn shape_grid_and_distance_match_the_typescript_golden() {
             let got = shape_distance_cpu(&g, p);
             assert_eq!(got.d, pt["d"].as_f64().unwrap(), "{label}: d at {p:?}");
             assert_eq!(got.n, v2(&pt["n"]), "{label}: n at {p:?}");
-            assert_eq!(got.inside, pt["inside"].as_bool().unwrap(), "{label}: inside at {p:?}");
+            assert_eq!(
+                got.inside,
+                pt["inside"].as_bool().unwrap(),
+                "{label}: inside at {p:?}"
+            );
         }
     }
 }
@@ -166,6 +220,9 @@ fn effect_reach_matches_the_typescript_golden() {
     let reaches = golden["reaches"].as_array().unwrap();
     assert!(reaches.len() >= 7);
     for r in reaches {
-        assert_eq!(effect_reach(&effect(&r["effect"])), r["reach"].as_f64().unwrap());
+        assert_eq!(
+            effect_reach(&effect(&r["effect"])),
+            r["reach"].as_f64().unwrap()
+        );
     }
 }

@@ -155,14 +155,8 @@ fn for_each_hit<F: FnMut(usize, usize) -> bool>(
         let bx = segs[4 * s + 2] as f64;
         let by = segs[4 * s + 3] as f64;
         let ey = by - ay;
-        let j0 = clamp_index(
-            ((ay.min(by) - slab) / cell - 0.5).ceil() - 1.0,
-            rows,
-        );
-        let j1 = clamp_index(
-            ((ay.max(by) + slab) / cell - 0.5).floor() + 1.0,
-            rows,
-        );
+        let j0 = clamp_index(((ay.min(by) - slab) / cell - 0.5).ceil() - 1.0, rows);
+        let j1 = clamp_index(((ay.max(by) + slab) / cell - 0.5).floor() + 1.0, rows);
         for j in j0..=j1 {
             let cy = centre(j, cell);
             let mut t0 = 0.0;
@@ -182,14 +176,8 @@ fn for_each_hit<F: FnMut(usize, usize) -> bool>(
             }
             let xa = ax + (bx - ax) * t0;
             let xb = ax + (bx - ax) * t1;
-            let i0 = clamp_index(
-                ((xa.min(xb) - slab) / cell - 0.5).ceil() - 1.0,
-                cols,
-            );
-            let i1 = clamp_index(
-                ((xa.max(xb) + slab) / cell - 0.5).floor() + 1.0,
-                cols,
-            );
+            let i0 = clamp_index(((xa.min(xb) - slab) / cell - 0.5).ceil() - 1.0, cols);
+            let i1 = clamp_index(((xa.max(xb) + slab) / cell - 0.5).floor() + 1.0, cols);
             for i in i0..=i1 {
                 if seg_distance(centre(i, cell), cy, ax, ay, bx, by) <= reach
                     && !visit(j * cols + i, s)
@@ -202,14 +190,7 @@ fn for_each_hit<F: FnMut(usize, usize) -> bool>(
 }
 
 /// The average number of segments per non-empty cell; Infinity once it is surely > 2 * target.
-fn average_load(
-    segs: &[f32],
-    w: f64,
-    h: f64,
-    cell: f64,
-    margin: f64,
-    target: f64,
-) -> f64 {
+fn average_load(segs: &[f32], w: f64, h: f64, cell: f64, margin: f64, target: f64) -> f64 {
     let cols = cell_count(w, cell);
     let rows = cell_count(h, cell);
     let mut counts = vec![0u32; cols * rows];
@@ -467,7 +448,11 @@ pub fn shape_distance_cpu(g: &ShapeGrid, p: [f64; 2]) -> ShapeDistance {
     let mut inside = false;
     for k in 0..n_parts {
         let w = g.cell_winding[c * n_parts + k] as i64 + wind[k] as i64;
-        let ins = if g.part_rule[k] == 1 { w != 0 } else { (w & 1) != 0 };
+        let ins = if g.part_rule[k] == 1 {
+            w != 0
+        } else {
+            (w & 1) != 0
+        };
         let dist = best[k].min(g.margin);
         let dk = if ins { -dist } else { dist };
         inside |= ins;
@@ -497,11 +482,23 @@ pub fn shape_distance_cpu(g: &ShapeGrid, p: [f64; 2]) -> ShapeDistance {
 /// S5 reach (culling and bounds), in drawing metres.
 pub fn effect_reach(e: &Effect) -> f64 {
     match e {
-        Effect::DropShadow { offset, blur, spread, color: _, opacity: _ } => {
-            hypot(offset[0], offset[1]) + spread.max(0.0) + blur / 2.0
-        }
-        Effect::Glow { radius, color: _, opacity: _ } => *radius,
-        Effect::Outline { width, color: _, opacity: _ } => *width,
+        Effect::DropShadow {
+            offset,
+            blur,
+            spread,
+            color: _,
+            opacity: _,
+        } => hypot(offset[0], offset[1]) + spread.max(0.0) + blur / 2.0,
+        Effect::Glow {
+            radius,
+            color: _,
+            opacity: _,
+        } => *radius,
+        Effect::Outline {
+            width,
+            color: _,
+            opacity: _,
+        } => *width,
         _ => 0.0,
     }
 }

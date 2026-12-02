@@ -36,7 +36,11 @@ fn ss(a: f64, b: f64, x: f64) -> f64 {
 
 /// `B(x, b) = cov(x)` when `b <= tau`, else `1 - ss(-b/2, b/2, x)`.
 fn blur_cov(x: f64, b: f64, tau: f64) -> f64 {
-    if b <= tau { cov(x, tau) } else { 1.0 - ss(-b / 2.0, b / 2.0, x) }
+    if b <= tau {
+        cov(x, tau)
+    } else {
+        1.0 - ss(-b / 2.0, b / 2.0, x)
+    }
 }
 
 /// Alpha of one effect at `p` (S5). `d` and `n` are the signed distance and outward normal at `p`;
@@ -53,7 +57,13 @@ pub fn effect_alpha_cpu(
     let one = |a: f64| EffectAlpha { a, a2: None };
     Ok(match e {
         // dropShadow: alpha = opacity * B(d(p - offset) - spread, blur)
-        Effect::DropShadow { offset: _, blur, spread, color: _, opacity } => {
+        Effect::DropShadow {
+            offset: _,
+            blur,
+            spread,
+            color: _,
+            opacity,
+        } => {
             let d_shifted = d_shifted.ok_or_else(|| {
                 UaaError::new(
                     UaaErrorCode::RendererState,
@@ -64,14 +74,30 @@ pub fn effect_alpha_cpu(
             one(opacity * blur_cov(d_shifted - spread, *blur, tau))
         }
         // glow: alpha = opacity * (1 when d <= 0, else 1 - ss(0, radius, d))
-        Effect::Glow { radius, color: _, opacity } => {
-            one(opacity * if d <= 0.0 { 1.0 } else { 1.0 - ss(0.0, *radius, d) })
-        }
+        Effect::Glow {
+            radius,
+            color: _,
+            opacity,
+        } => one(opacity
+            * if d <= 0.0 {
+                1.0
+            } else {
+                1.0 - ss(0.0, *radius, d)
+            }),
         // outline: alpha = opacity * cov(d - width)
-        Effect::Outline { width, color: _, opacity } => one(opacity * cov(d - width, tau)),
+        Effect::Outline {
+            width,
+            color: _,
+            opacity,
+        } => one(opacity * cov(d - width, tau)),
         // bevel: L = (cos, sin angle), k = n . L, e = cov(d) * (1 - ss(0, width, -d));
         // highlight = highlight.opacity * max(k, 0) * e, shadow = shadow.opacity * max(-k, 0) * e
-        Effect::Bevel { width, angle_deg, highlight, shadow } => {
+        Effect::Bevel {
+            width,
+            angle_deg,
+            highlight,
+            shadow,
+        } => {
             let ang = (angle_deg * std::f64::consts::PI) / 180.0;
             let k = n[0] * ang.cos() + n[1] * ang.sin();
             let edge = cov(d, tau) * (1.0 - ss(0.0, *width, -d));
@@ -81,7 +107,12 @@ pub fn effect_alpha_cpu(
             }
         }
         // gloss: yc = y1 - extent * (y1 - y0); alpha = opacity * cov(d + inset) * ss(yc, y1 - inset, p.y)
-        Effect::Gloss { inset, extent, color: _, opacity } => {
+        Effect::Gloss {
+            inset,
+            extent,
+            color: _,
+            opacity,
+        } => {
             let y0 = item_bounds.min[1];
             let y1 = item_bounds.max[1];
             let yc = y1 - extent * (y1 - y0);
