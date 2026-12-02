@@ -62,6 +62,7 @@ impl Engine {
     /// Adds or replaces an asset block (`ASSET` section of the stream contract); returns its handle.
     #[wasm_bindgen(js_name = uiSetAsset)]
     pub fn ui_set_asset(&mut self, block: &[u32]) -> Result<u32, JsValue> {
+        self.live_runtime()?;
         let ui = self.ui.as_ref().ok_or_else(not_init)?;
         ui.borrow_mut().set_asset(block).map_err(stream_error)
     }
@@ -75,6 +76,7 @@ impl Engine {
     /// Uploads a dirty rect `[page, x, y, w, h]` of the MSDF atlas with its RGBA8 bytes.
     #[wasm_bindgen(js_name = uiAtlasRect)]
     pub fn ui_atlas_rect(&mut self, rect: &[u32], bytes: &[u8]) -> Result<(), JsValue> {
+        self.live_runtime()?;
         let ui = self.ui.as_ref().ok_or_else(not_init)?;
         ui.borrow_mut().atlas_rect(rect, bytes).map_err(stream_error)
     }
@@ -82,6 +84,7 @@ impl Engine {
     /// Stages the frame command buffer drawn at every present from now on.
     #[wasm_bindgen(js_name = uiSubmitFrame)]
     pub fn ui_submit_frame(&mut self, words: &[u32]) -> Result<(), JsValue> {
+        self.live_runtime()?;
         let ui = self.ui.as_ref().ok_or_else(not_init)?;
         ui.borrow_mut().submit_frame(words).map_err(stream_error)
     }

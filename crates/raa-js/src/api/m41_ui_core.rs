@@ -184,19 +184,55 @@ impl Engine {
         }
     }
 
-    /// Lowers the current screen and hands the frame to the brick (drawn at every present from now on). Allocation-light:
-    /// nothing crosses the JS boundary.
-    #[wasm_bindgen(js_name = uiCoreRender)]
-    pub fn ui_core_render(&mut self) -> Result<(), JsValue> {
+    /// After a GPU device loss: `uiDispose()`, `uiInit()` on the new device, then this re-sends the resident assets and atlas pages
+    /// from the runtime's CPU mirrors (nothing is regenerated) and submits the current frame again.
+    #[wasm_bindgen(js_name = uiCoreReplay)]
+    pub fn ui_core_replay(&mut self) -> Result<(), JsValue> {
+        self.live_runtime()?;
         let core = self.ui_core.as_mut().ok_or_else(not_created)?;
         let ui = self.ui.as_ref().ok_or_else(not_created)?;
         let mut brick = ui.borrow_mut();
         let mut sink = BrickSink { brick: &mut brick, error: None };
-        core.render(&mut sink).map_err(|e| lower(&e))?;
+        core.replay(&mut sink);
         if let Some(e) = sink.error {
             return Err(bad(format!("ui stream: {e}")));
         }
-        brick.submit_frame(core.frame()).map_err(|e| bad(format!("ui stream: {e}")))
+        let changed = core.render(&mut sink).map_err(|e| lower(&e))?;
+        if let Some(e) = sink.error {
+            return Err(bad(format!("ui stream: {e}")));
+        }
+        if changed {
+            brick.submit_frame(core.frame()).map_err(|e| bad(format!("ui stream: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Makes the next `uiCoreRender` lower and submit again (after `uiClear`, or a resize of the canvas the host handles itself).
+    #[wasm_bindgen(js_name = uiCoreInvalidate)]
+    pub fn ui_core_invalidate(&mut self) -> Result<(), JsValue> {
+        self.ui_core.as_mut().ok_or_else(not_created)?.invalidate();
+        Ok(())
+    }
+
+    /// Lowers the current screen and hands the frame to the brick (drawn at every present from now on). Allocation-light:
+    /// nothing crosses the JS boundary.
+    #[wasm_bindgen(js_name = uiCoreRender)]
+    pub fn ui_core_render(&mut self) -> Result<(), JsValue> {
+        // A lost device refuses with a typed `core.gpu` instead of panicking inside wgpu.
+        self.live_runtime()?;
+        let core = self.ui_core.as_mut().ok_or_else(not_created)?;
+        let ui = self.ui.as_ref().ok_or_else(not_created)?;
+        let mut brick = ui.borrow_mut();
+        let mut sink = BrickSink { brick: &mut brick, error: None };
+        // A frame whose inputs did not change is not lowered again: the brick keeps drawing the one it has.
+        let changed = core.render(&mut sink).map_err(|e| lower(&e))?;
+        if let Some(e) = sink.error {
+            return Err(bad(format!("ui stream: {e}")));
+        }
+        if changed {
+            brick.submit_frame(core.frame()).map_err(|e| bad(format!("ui stream: {e}")))?;
+        }
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = uiCoreUpdate)]

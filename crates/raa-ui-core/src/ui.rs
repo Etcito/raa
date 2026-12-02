@@ -154,6 +154,8 @@ pub struct UiCore {
     frame: Vec<u32>,
     frame_layout: FrameLayout,
     frame_used: usize,
+    /// Something the frame shows changed since the last render.
+    dirty: bool,
 }
 
 fn walk<'a>(ws: &'a [Widget], out: &mut Vec<&'a Widget>) {
@@ -247,6 +249,7 @@ impl UiCore {
             frame: vec![0; frame_layout.words()],
             frame_layout,
             frame_used: 0,
+            dirty: true,
         };
         ui.enter_screen(current, true);
         Ok(ui)
@@ -546,6 +549,7 @@ impl UiCore {
         if to == self.pending_to.unwrap_or(self.current) {
             return Ok(());
         }
+        self.dirty = true;
         if !animate {
             self.switch_to(to, false);
             return Ok(());
@@ -589,6 +593,7 @@ impl UiCore {
         if p.fill.is_some() {
             next.fill = p.fill;
         }
+        self.dirty = true;
         let after = next.visible.unwrap_or(true);
         self.props_map_mut().insert(widget_id.to_string(), next);
         if self.widget(widget_id).is_some() {
@@ -611,6 +616,9 @@ impl UiCore {
             rows,
         };
         let mask = binder.apply(&src, self.now);
+        if mask != 0 || binder.take_changed() {
+            self.dirty = true;
+        }
         if mask != 0 {
             self.refresh(mask & BIND_RELAYOUT != 0);
         }
@@ -631,6 +639,11 @@ impl UiCore {
         if self.destroyed || self.pending_to.is_some() {
             return;
         }
+        let before = (
+            self.hovered.clone(),
+            self.pressed.clone(),
+            self.focused.clone(),
+        );
         match e {
             UiInput::Nav(dir) => {
                 let from = self.focused.clone().filter(|f| self.layout.rects.has(f));
@@ -665,6 +678,16 @@ impl UiCore {
             }
             UiInput::Pointer { phase, x, y } => self.pointer(phase, x, y),
         }
+        if before
+            != (
+                self.hovered.clone(),
+                self.pressed.clone(),
+                self.focused.clone(),
+            )
+            || !self.events.is_empty()
+        {
+            self.dirty = true;
+        }
     }
 
     /// Advances the animation time and ends a finished screen transition.
@@ -673,6 +696,9 @@ impl UiCore {
             return;
         }
         self.now = now_ms;
+        if self.pending_to.is_some() || !self.anims.is_empty() {
+            self.dirty = true;
+        }
         if let Some(to) = self.pending_to {
             if self.exits_done() {
                 self.switch_to(to, true);
@@ -684,6 +710,7 @@ impl UiCore {
     }
 
     pub fn resize(&mut self, v: Viewport) {
+        self.dirty = true;
         self.viewport = v;
         self.refresh(true);
     }
@@ -727,12 +754,29 @@ impl UiCore {
         self.viewport
     }
 
-    /// Lowers the current draw list into the fixed frame buffer; the used words are [`Self::frame`].
-    pub fn render(&mut self, sink: &mut dyn LowerSink) -> Result<(), LowerError> {
+    /// Re-sends the resident assets and atlas pages to a new sink (after a device loss the host disposes the brick, creates a new
+    /// one and calls this, then renders): the runtime keeps its state, only the GPU side is rebuilt.
+    pub fn replay(&mut self, sink: &mut dyn LowerSink) {
+        self.lowerer.replay(sink);
+        self.dirty = true;
+    }
+
+    /// Forces the next [`Self::render`] to lower again (after the host cleared the brick).
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Lowers the current draw list into the fixed frame buffer; the used words are [`Self::frame`]. A frame whose inputs did
+    /// not change since the last render is not lowered again: it allocates nothing and returns `false` (the frame buffer and the
+    /// brick still hold the same frame).
+    pub fn render(&mut self, sink: &mut dyn LowerSink) -> Result<bool, LowerError> {
         if self.destroyed {
             return Err(
                 UaaError::new(UaaErrorCode::RendererState, "", "render after destroy").into(),
             );
+        }
+        if !self.dirty && self.frame_used > 0 {
+            return Ok(false);
         }
         let mut states = HashMap::new();
         for id in &self.widget_ids {
@@ -759,7 +803,8 @@ impl UiCore {
         )?;
         self.lowerer.lower(&list, &v, &mut w, sink)?;
         self.frame_used = w.finish();
-        Ok(())
+        self.dirty = false;
+        Ok(true)
     }
 
     /// The frame buffer (always `frame_layout().words()` long; valid after [`Self::render`]).

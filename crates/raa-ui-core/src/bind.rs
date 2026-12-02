@@ -76,6 +76,8 @@ pub struct Binder {
     props: HashMap<String, WidgetProps>,
     missing: Vec<String>,
     resolved: bool,
+    /// A prop changed since the last [`Binder::take_changed`].
+    changed: bool,
     last_names_ptr: usize,
     last_names_len: usize,
     last_rows_ptr: usize,
@@ -304,6 +306,7 @@ pub fn create_binder(doc: &UiDoc, props: HashMap<String, WidgetProps>) -> Option
         props,
         missing: Vec::new(),
         resolved: false,
+        changed: false,
         last_names_ptr: 0,
         last_names_len: 0,
         last_rows_ptr: 0,
@@ -378,6 +381,11 @@ impl Binder {
         self.resolved = true;
     }
 
+    /// Whether a prop changed since the last call (the mask only reports layout and flag changes).
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
     /// Applies a push; returns a mask of [`BIND_RELAYOUT`] and [`BIND_FLAGS`].
     pub fn apply(&mut self, src: &BindSource<'_>, now_ms: f64) -> u32 {
         let names_ptr = src.names.as_ptr() as usize;
@@ -391,7 +399,12 @@ impl Binder {
         }
         let values = src.values;
         let mut mask = 0u32;
-        let Binder { entries, props, .. } = self;
+        let Binder {
+            entries,
+            props,
+            changed: changed_flag,
+            ..
+        } = self;
         for e in entries.iter_mut() {
             let spec = &e.spec;
             let v = read(values, e.base, e.v_slot);
@@ -456,14 +469,17 @@ impl Binder {
             if p.visible != Some(visible) {
                 p.visible = Some(visible);
                 mask |= BIND_RELAYOUT;
+                *changed_flag = true;
             }
             if (spec.opacity.is_some() || timed.is_some()) && p.opacity != Some(opacity) {
                 p.opacity = Some(opacity);
+                *changed_flag = true;
             }
             if changed && let Some(parts) = e.parts.as_ref() {
                 format_text(parts, v, m, &mut e.text_buf);
                 if p.text.as_deref() != Some(e.text_buf.as_str()) {
                     p.text = Some(e.text_buf.clone());
+                    *changed_flag = true;
                 }
             }
             if e.kind == WidgetType::Progress && changed {
@@ -474,6 +490,7 @@ impl Binder {
                 });
                 if p.value != Some(frac) {
                     p.value = Some(frac);
+                    *changed_flag = true;
                 }
                 if let Some(low_fill) = &spec.low_fill {
                     let fill = if frac < spec.low_below.unwrap_or(0.0) {
@@ -483,6 +500,7 @@ impl Binder {
                     };
                     if p.fill != fill {
                         p.fill = fill;
+                        *changed_flag = true;
                     }
                 }
             }

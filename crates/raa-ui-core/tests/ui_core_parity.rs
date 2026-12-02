@@ -239,7 +239,9 @@ fn ui_core_matches_the_typescript_runtime() {
             let ctx = format!("{name} op {oi} ({})", op["op"]);
             let mut rec = Rec::default();
             match op["op"].as_str().unwrap() {
-                "render" => ui.render(&mut rec).unwrap(),
+                "render" => {
+                    ui.render(&mut rec).unwrap();
+                }
                 "update" => ui.update(op["t"].as_f64().unwrap()),
                 "show" => ui
                     .show(

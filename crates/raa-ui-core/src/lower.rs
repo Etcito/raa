@@ -217,6 +217,8 @@ pub fn linear_color(color: &str, opacity: f64) -> [f64; 4] {
 struct Resident {
     handle: u32,
     prep: PreparedAsset,
+    /// The asset block as uploaded, kept for [`Lowerer::replay`].
+    block: Vec<u32>,
 }
 
 struct TextStyle {
@@ -304,9 +306,16 @@ impl Lowerer {
         let prep = prepare_asset_with(asset, true);
         let handle = self.next_handle;
         self.next_handle += 1;
-        sink.set_asset(&asset_block(&prep, handle, hash_words(&asset.hash)));
-        self.resident
-            .insert(asset.hash.clone(), Resident { handle, prep });
+        let block = asset_block(&prep, handle, hash_words(&asset.hash));
+        sink.set_asset(&block);
+        self.resident.insert(
+            asset.hash.clone(),
+            Resident {
+                handle,
+                prep,
+                block,
+            },
+        );
         handle
     }
 
@@ -616,6 +625,21 @@ impl Lowerer {
             scissor,
         )?;
         Ok(())
+    }
+
+    /// Re-sends every resident asset block and every atlas page to a fresh sink (a new brick after a GPU device loss or a
+    /// canvas recreation); the CPU mirrors here are the source, nothing is regenerated. The next frame must be lowered again.
+    pub fn replay(&mut self, sink: &mut dyn LowerSink) {
+        let mut blocks: Vec<&Resident> = self.resident.values().collect();
+        blocks.sort_by_key(|r| r.handle);
+        for r in blocks {
+            sink.set_asset(&r.block);
+        }
+        for i in 0..self.atlas.page_count() {
+            self.atlas.take_dirty_page(i);
+            let px = self.atlas.page_pixels(i);
+            sink.atlas_rect([i as u32, 0, 0, ATLAS_SIZE as u32, ATLAS_SIZE as u32], px);
+        }
     }
 
     fn upload_pages(&mut self, sink: &mut dyn LowerSink) {
