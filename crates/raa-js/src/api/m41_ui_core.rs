@@ -244,14 +244,43 @@ impl Engine {
     /// Load-time warm-up, to await before the first frame: every asset of the document is prepared and uploaded, every
     /// MSDF glyph of the document's texts (plus `warmCharset` for every font) is generated and uploaded. Returns
     /// `{assets, glyphs, pages}`. The host then waits for `uiPipelinesReady()` (async pipeline mode) before it starts drawing.
-    #[wasm_bindgen(js_name = uiCoreWarmup)]
-    pub fn ui_core_warmup(&mut self) -> Result<JsValue, JsValue> {
+    /// Queues the glyphs of the listed screens for [`Self::ui_core_warm_step`] (the order given; screens already queued or warmed are skipped).
+    #[wasm_bindgen(js_name = uiCoreWarmEnqueue)]
+    pub fn ui_core_warm_enqueue(&mut self, screens: Array) -> Result<(), JsValue> {
+        let core = self.ui_core.as_mut().ok_or_else(not_created)?;
+        let ids: Vec<String> = screens.iter().filter_map(|v| v.as_string()).collect();
+        core.warm_enqueue(Some(&ids));
+        Ok(())
+    }
+
+    /// Prepares up to `max_glyphs` queued glyphs and uploads them; returns the glyphs still queued (0 = nothing left).
+    #[wasm_bindgen(js_name = uiCoreWarmStep)]
+    pub fn ui_core_warm_step(&mut self, max_glyphs: u32) -> Result<u32, JsValue> {
         self.live_runtime()?;
         let core = self.ui_core.as_mut().ok_or_else(not_created)?;
         let ui = self.ui.as_ref().ok_or_else(not_created)?;
         let mut brick = ui.borrow_mut();
         let mut sink = BrickSink { brick: &mut brick, error: None };
-        let r = core.warmup(&mut sink).map_err(|e| lower(&e))?;
+        let left = core
+            .warm_step(&mut sink, max_glyphs as usize)
+            .map_err(|e| lower(&e))?;
+        if let Some(e) = sink.error {
+            return Err(bad(format!("ui stream: {e}")));
+        }
+        Ok(left as u32)
+    }
+
+    #[wasm_bindgen(js_name = uiCoreWarmup)]
+    pub fn ui_core_warmup(&mut self, screens: Option<Array>) -> Result<JsValue, JsValue> {
+        self.live_runtime()?;
+        let core = self.ui_core.as_mut().ok_or_else(not_created)?;
+        let ui = self.ui.as_ref().ok_or_else(not_created)?;
+        let mut brick = ui.borrow_mut();
+        let mut sink = BrickSink { brick: &mut brick, error: None };
+        let ids: Option<Vec<String>> = screens.map(|a| a.iter().filter_map(|v| v.as_string()).collect());
+        let r = core
+            .warmup_screens(&mut sink, ids.as_deref())
+            .map_err(|e| lower(&e))?;
         if let Some(e) = sink.error {
             return Err(bad(format!("ui stream: {e}")));
         }

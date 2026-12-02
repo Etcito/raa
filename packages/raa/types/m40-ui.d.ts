@@ -117,8 +117,12 @@ export interface Engine {
   /** Creates the runtime (and the brick when needed); replaces a previous one. Throws on an invalid document, asset or font. */
   uiCoreCreate(config: UiCoreConfig): void;
   uiCoreDestroy(): void;
-  /** Load-time warm-up, await it before the first frame: assets prepared and uploaded, glyphs generated and uploaded. */
-  uiCoreWarmup(): { assets: number; glyphs: number; pages: number };
+  /** Load-time warm-up, await it before the first frame: assets prepared and uploaded, glyphs generated and uploaded. With `screens` only those screens' glyphs and images are prepared (the others: enqueue them and step). */
+  uiCoreWarmup(screens?: string[]): { assets: number; glyphs: number; pages: number };
+  /** Queues the glyphs of these screens for `uiCoreWarmStep` (in this order; screens already queued or warmed are skipped). */
+  uiCoreWarmEnqueue(screens: string[]): void;
+  /** Prepares up to `maxGlyphs` queued glyphs and uploads them; returns the glyphs still queued (0 = done). A screen shown before its glyphs are ready generates them in its frame. */
+  uiCoreWarmStep(maxGlyphs: number): number;
   /** Lowers the current screen and hands it to the brick; drawn at every present until `uiClear` / `uiCoreDestroy`. Works while the 3D simulation is paused. */
   /** Returns true when the frame changed (and was submitted), false when nothing changed and the previous frame stays. */
   uiCoreRender(): boolean;

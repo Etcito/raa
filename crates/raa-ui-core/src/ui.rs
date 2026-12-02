@@ -186,6 +186,9 @@ pub struct UiCore {
     sample_map: HashMap<String, Option<AnimSample>>,
     scratch: DrawScratch,
     warm_charset: String,
+    /// Screens whose glyphs are queued or prepared, and the glyphs still to prepare per (family, weight).
+    warm_queued: HashSet<usize>,
+    warm_queue: std::collections::VecDeque<(String, u32, Vec<char>)>,
 }
 
 fn walk<'a>(ws: &'a [Widget], out: &mut Vec<&'a Widget>) {
@@ -307,6 +310,8 @@ impl UiCore {
             sample_map: HashMap::new(),
             scratch: DrawScratch::default(),
             warm_charset: opts.warm_charset.clone(),
+            warm_queued: HashSet::new(),
+            warm_queue: std::collections::VecDeque::new(),
         };
         ui.lowerer.set_glyph_budget(opts.glyph_budget);
         ui.enter_screen(current, true);
@@ -846,6 +851,17 @@ impl UiCore {
     /// at load (awaited by the host, together with the pipeline readiness); afterwards a frame only generates a glyph the
     /// warm-up did not cover, within the per-frame budget.
     pub fn warmup(&mut self, sink: &mut dyn LowerSink) -> Result<WarmupReport, LowerError> {
+        self.warmup_screens(sink, None)
+    }
+
+    /// Like [`Self::warmup`] for the listed screens only (None = every screen): their glyphs and images are prepared now, the
+    /// other screens' stay unprepared (a frame generates a missing glyph itself) until [`Self::warm_enqueue`] and
+    /// [`Self::warm_step`] prepare them in small steps. Every asset of the document is always prepared.
+    pub fn warmup_screens(
+        &mut self,
+        sink: &mut dyn LowerSink,
+        screens: Option<&[String]>,
+    ) -> Result<WarmupReport, LowerError> {
         let mut report = WarmupReport::default();
         for id in &self.doc.assets {
             if let Some(asset) = self.assets.get(id) {
@@ -853,7 +869,83 @@ impl UiCore {
                 report.assets += 1;
             }
         }
-        // Texts per (family, weight): document labels and slot texts, the slot fonts of every asset state, and the charset.
+        self.warm_enqueue(screens);
+        let before = self.lowerer.atlas().glyph_count();
+        self.warm_work(usize::MAX)?;
+        report.glyphs += self.lowerer.atlas().glyph_count() - before;
+        self.warm_images(screens)?;
+        self.lowerer.upload_pages(sink);
+        report.pages = self.lowerer.atlas().page_count();
+        self.dirty = true;
+        Ok(report)
+    }
+
+    fn screen_order(&self, screens: Option<&[String]>) -> Vec<usize> {
+        match screens {
+            None => (0..self.doc.screens.len()).collect(),
+            Some(ids) => ids
+                .iter()
+                .filter_map(|id| self.doc.screens.iter().position(|s| &s.id == id))
+                .collect(),
+        }
+    }
+
+    /// Queues the glyphs of the listed screens (None = all) that are not queued or prepared yet, in the given order.
+    pub fn warm_enqueue(&mut self, screens: Option<&[String]>) {
+        for index in self.screen_order(screens) {
+            if !self.warm_queued.insert(index) {
+                continue;
+            }
+            for ((family, weight), text) in self.warm_texts(index) {
+                let mut chars: Vec<char> = Vec::new();
+                for ch in text.chars().chain(self.warm_charset.chars()) {
+                    if !chars.contains(&ch) {
+                        chars.push(ch);
+                    }
+                }
+                self.warm_queue.push_back((family, weight, chars));
+            }
+        }
+    }
+
+    /// Glyphs still queued.
+    pub fn warm_queue_len(&self) -> usize {
+        self.warm_queue.iter().map(|(_, _, c)| c.len()).sum()
+    }
+
+    /// Prepares up to `max_glyphs` queued glyphs and uploads what changed; returns the glyphs still queued.
+    pub fn warm_step(
+        &mut self,
+        sink: &mut dyn LowerSink,
+        max_glyphs: usize,
+    ) -> Result<usize, LowerError> {
+        self.warm_work(max_glyphs)?;
+        self.lowerer.upload_pages(sink);
+        self.dirty = true;
+        Ok(self.warm_queue_len())
+    }
+
+    fn warm_work(&mut self, mut left: usize) -> Result<(), LowerError> {
+        while left > 0 {
+            let Some(entry) = self.warm_queue.front_mut() else {
+                break;
+            };
+            let take = entry.2.len().min(left);
+            let batch: String = entry.2.drain(..take).collect();
+            let (family, weight) = (entry.0.clone(), entry.1);
+            if entry.2.is_empty() {
+                self.warm_queue.pop_front();
+            }
+            left -= take;
+            if let Some(font) = self.fonts.get(&family, weight) {
+                self.lowerer.warm_glyphs(font, &batch)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The texts a screen shows per (family, weight): labels, binding formats and the slot texts of its asset states.
+    fn warm_texts(&self, screen_index: usize) -> Vec<((String, u32), String)> {
         let mut texts: Vec<((String, u32), String)> = Vec::new();
         fn add(texts: &mut Vec<((String, u32), String)>, family: &str, weight: u32, text: &str) {
             if let Some((_, t)) = texts
@@ -865,62 +957,55 @@ impl UiCore {
                 texts.push(((family.to_string(), weight), text.to_string()));
             }
         }
-        for screen in &self.doc.screens {
-            let mut all = Vec::new();
-            walk(&screen.widgets, &mut all);
-            for w in all {
-                // `uppercase` applies to a label's text and to the text slots of a button or badge.
-                let up = |s: &str| {
-                    if w.uppercase == Some(true) {
-                        s.to_uppercase()
-                    } else {
-                        s.to_string()
-                    }
-                };
-                if let Some(f) = &w.font {
-                    // The label's own text and the literal characters of its binding format.
-                    add(
-                        &mut texts,
-                        &f.family,
-                        f.weight as u32,
-                        &up(w.text.as_deref().unwrap_or("")),
-                    );
-                    if let Some(fmt) = w.bind.as_ref().and_then(|b| b.format.as_deref()) {
-                        add(&mut texts, &f.family, f.weight as u32, &up(fmt));
-                    }
+        let mut all = Vec::new();
+        walk(&self.doc.screens[screen_index].widgets, &mut all);
+        for w in all {
+            // `uppercase` applies to a label's text and to the text slots of a button or badge.
+            let up = |s: &str| {
+                if w.uppercase == Some(true) {
+                    s.to_uppercase()
+                } else {
+                    s.to_string()
                 }
-                let asset_ids = [w.asset.as_deref(), w.track.as_deref(), w.fill.as_deref()];
-                for id in asset_ids.into_iter().flatten() {
-                    let Some(asset) = self.assets.get(id) else {
-                        continue;
-                    };
-                    for list in &asset.states {
-                        for slot in &list.text_slots {
-                            let doc_text = w
-                                .slot_text
-                                .iter()
-                                .find(|(k, _)| *k == slot.id)
-                                .map_or("", |(_, t)| t.as_str());
-                            add(&mut texts, &slot.font.family, slot.font.weight, &up(doc_text));
-                        }
+            };
+            if let Some(f) = &w.font {
+                // The label's own text and the literal characters of its binding format.
+                add(
+                    &mut texts,
+                    &f.family,
+                    f.weight as u32,
+                    &up(w.text.as_deref().unwrap_or("")),
+                );
+                if let Some(fmt) = w.bind.as_ref().and_then(|b| b.format.as_deref()) {
+                    add(&mut texts, &f.family, f.weight as u32, &up(fmt));
+                }
+            }
+            let asset_ids = [w.asset.as_deref(), w.track.as_deref(), w.fill.as_deref()];
+            for id in asset_ids.into_iter().flatten() {
+                let Some(asset) = self.assets.get(id) else {
+                    continue;
+                };
+                for list in &asset.states {
+                    for slot in &list.text_slots {
+                        let doc_text = w
+                            .slot_text
+                            .iter()
+                            .find(|(k, _)| *k == slot.id)
+                            .map_or("", |(_, t)| t.as_str());
+                        add(&mut texts, &slot.font.family, slot.font.weight, &up(doc_text));
                     }
                 }
             }
         }
-        for ((family, weight), text) in &mut texts {
-            text.push_str(&self.warm_charset);
-            let Some(font) = self.fonts.get(family, *weight) else {
-                continue;
-            };
-            let before = self.lowerer.atlas().glyph_count();
-            self.lowerer.warm_glyphs(font, text)?;
-            report.glyphs += self.lowerer.atlas().glyph_count() - before;
-        }
-        // The images of the `image` widgets are uploaded at load with the glyphs.
+        texts
+    }
+
+    /// The images of the `image` widgets of the listed screens (None = all) are uploaded with the glyphs.
+    fn warm_images(&mut self, screens: Option<&[String]>) -> Result<(), LowerError> {
         let mut files: Vec<String> = Vec::new();
-        for screen in &self.doc.screens {
+        for index in self.screen_order(screens) {
             let mut all = Vec::new();
-            walk(&screen.widgets, &mut all);
+            walk(&self.doc.screens[index].widgets, &mut all);
             for w in all {
                 if let Some(f) = &w.file
                     && w.kind == WidgetType::Image
@@ -935,10 +1020,7 @@ impl UiCore {
                 self.lowerer.warm_image(&f, img)?;
             }
         }
-        self.lowerer.upload_pages(sink);
-        report.pages = self.lowerer.atlas().page_count();
-        self.dirty = true;
-        Ok(report)
+        Ok(())
     }
 
     /// Forces the next [`Self::render`] to lower again (after the host cleared the brick).
