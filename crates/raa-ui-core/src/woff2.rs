@@ -405,6 +405,6 @@ pub fn woff2_compressed_stream(bytes: &[u8]) -> Result<Vec<u8>, UaaError> {
     });
     match captured.into_inner() {
         Some(s) => Ok(s),
-        None => Err(r.err().expect("no stream means a header error")),
+        None => Err(r.expect_err("no stream means a header error")),
     }
 }
