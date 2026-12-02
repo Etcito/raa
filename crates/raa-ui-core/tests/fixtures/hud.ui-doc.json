@@ -1,0 +1,330 @@
+{
+  "format": "uaa.ui-doc",
+  "version": 2,
+  "id": "hud",
+  "design": {
+    "portrait": [720, 1280],
+    "landscape": [1280, 720]
+  },
+  "assets": ["bar.health", "bar.health-low", "icon.tally", "panel.flash"],
+  "start": "hud",
+  "values": ["player.hurt", "player.hp", "player.max_hp", "round.number", "round.remaining", "player.kills", "round.countdown", "round.phase", "player.down"],
+  "screens": [
+    {
+      "id": "hud",
+      "widgets": [
+        {
+          "id": "hurt-flash",
+          "type": "panel",
+          "rect": {
+            "anchorMin": [0, 0],
+            "anchorMax": [1, 1],
+            "offsetMin": [0, 0],
+            "offsetMax": [0, 0]
+          },
+          "asset": "panel.flash",
+          "bind": {
+            "scope": "player",
+            "value": "player.hurt",
+            "opacity": {
+              "scale": 0.45
+            }
+          }
+        },
+        {
+          "id": "health",
+          "type": "progress",
+          "rect": {
+            "anchorMin": [0, 1],
+            "anchorMax": [0, 1],
+            "offsetMin": [24, -42],
+            "offsetMax": [264, -24]
+          },
+          "fill": "bar.health",
+          "value": 1,
+          "bind": {
+            "scope": "player",
+            "value": "player.hp",
+            "max": "player.max_hp",
+            "lowBelow": 0.3,
+            "lowFill": "bar.health-low"
+          }
+        },
+        {
+          "id": "health-text",
+          "type": "label",
+          "rect": {
+            "anchorMin": [0, 1],
+            "anchorMax": [0, 1],
+            "offsetMin": [24, -66],
+            "offsetMax": [264, -44]
+          },
+          "text": "",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "left",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "player",
+            "value": "player.hp",
+            "max": "player.max_hp",
+            "format": "HP {value:0} / {max:0}"
+          }
+        },
+        {
+          "id": "round",
+          "type": "label",
+          "rect": {
+            "anchorMin": [0.5, 0],
+            "anchorMax": [0.5, 0],
+            "offsetMin": [-100, 18],
+            "offsetMax": [100, 46]
+          },
+          "text": "",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "center",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "shared",
+            "value": "round.number",
+            "format": "Round {value:0}",
+            "hiddenWhenZero": true
+          }
+        },
+        {
+          "id": "remaining",
+          "type": "label",
+          "rect": {
+            "anchorMin": [1, 0],
+            "anchorMax": [1, 0],
+            "offsetMin": [-224, 18],
+            "offsetMax": [-24, 46]
+          },
+          "text": "",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "right",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "shared",
+            "value": "round.remaining",
+            "format": "Undead {value:0}"
+          }
+        },
+        {
+          "id": "kills",
+          "type": "label",
+          "rect": {
+            "anchorMin": [1, 1],
+            "anchorMax": [1, 1],
+            "offsetMin": [-224, -52],
+            "offsetMax": [-24, -24]
+          },
+          "text": "",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "right",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "player",
+            "value": "player.kills",
+            "format": "Kills {value:0}"
+          }
+        },
+        {
+          "id": "countdown",
+          "type": "label",
+          "rect": {
+            "anchorMin": [0.5, 0.5],
+            "anchorMax": [0.5, 0.5],
+            "offsetMin": [-160, -100],
+            "offsetMax": [160, -60]
+          },
+          "text": "",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "center",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "shared",
+            "value": "round.countdown",
+            "format": "Next round in {value:0}",
+            "visibleWhen": {
+              "value": "round.phase",
+              "equals": 1
+            }
+          }
+        },
+        {
+          "id": "down",
+          "type": "label",
+          "rect": {
+            "anchorMin": [0.5, 0.5],
+            "anchorMax": [0.5, 0.5],
+            "offsetMin": [-160, -20],
+            "offsetMax": [160, 20]
+          },
+          "text": "YOU ARE DOWN",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "center",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "player",
+            "visibleWhen": {
+              "value": "player.down",
+              "equals": 1
+            }
+          }
+        },
+        {
+          "id": "game-over",
+          "type": "label",
+          "rect": {
+            "anchorMin": [0.5, 0.5],
+            "anchorMax": [0.5, 0.5],
+            "offsetMin": [-160, 40],
+            "offsetMax": [160, 80]
+          },
+          "text": "GAME OVER",
+          "font": {
+            "family": "SDFM Rounded",
+            "weight": 700
+          },
+          "size": 22,
+          "color": "#ffffff",
+          "align": "center",
+          "outline": {
+            "width": 2,
+            "color": "#000000"
+          },
+          "bind": {
+            "scope": "shared",
+            "visibleWhen": {
+              "value": "round.phase",
+              "equals": 3
+            }
+          }
+        },
+        {
+          "id": "tally",
+          "type": "list",
+          "rect": {
+            "anchorMin": [0.5, 0],
+            "anchorMax": [0.5, 0],
+            "offsetMin": [-80, 52],
+            "offsetMax": [80, 84]
+          },
+          "direction": "horizontal",
+          "spacing": 4,
+          "itemSize": [28, 28],
+          "children": [
+            {
+              "id": "tally-1",
+              "type": "icon",
+              "rect": {
+                "anchorMin": [0.5, 0.5],
+                "anchorMax": [0.5, 0.5],
+                "offsetMin": [-50, -20],
+                "offsetMax": [50, 20]
+              },
+              "asset": "icon.tally"
+            },
+            {
+              "id": "tally-2",
+              "type": "icon",
+              "rect": {
+                "anchorMin": [0.5, 0.5],
+                "anchorMax": [0.5, 0.5],
+                "offsetMin": [-50, -20],
+                "offsetMax": [50, 20]
+              },
+              "asset": "icon.tally"
+            },
+            {
+              "id": "tally-3",
+              "type": "icon",
+              "rect": {
+                "anchorMin": [0.5, 0.5],
+                "anchorMax": [0.5, 0.5],
+                "offsetMin": [-50, -20],
+                "offsetMax": [50, 20]
+              },
+              "asset": "icon.tally"
+            },
+            {
+              "id": "tally-4",
+              "type": "icon",
+              "rect": {
+                "anchorMin": [0.5, 0.5],
+                "anchorMax": [0.5, 0.5],
+                "offsetMin": [-50, -20],
+                "offsetMax": [50, 20]
+              },
+              "asset": "icon.tally"
+            },
+            {
+              "id": "tally-5",
+              "type": "icon",
+              "rect": {
+                "anchorMin": [0.5, 0.5],
+                "anchorMax": [0.5, 0.5],
+                "offsetMin": [-50, -20],
+                "offsetMax": [50, 20]
+              },
+              "asset": "icon.tally"
+            }
+          ],
+          "bind": {
+            "scope": "shared",
+            "value": "round.number",
+            "lit": true
+          }
+        }
+      ]
+    }
+  ]
+}

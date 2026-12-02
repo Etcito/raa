@@ -19,7 +19,9 @@ pub mod text_layout;
 pub mod woff2;
 pub mod woff2_glyf;
 
+pub mod anim;
 pub mod bind;
+pub mod doc_types;
 pub mod focus;
 pub mod layout;
 pub mod mapping;

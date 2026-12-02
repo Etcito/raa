@@ -75,3 +75,24 @@ impl core::fmt::Display for UaaError {
     }
 }
 impl std::error::Error for UaaError {}
+
+/// One segment of a glyph contour (font units, y up): a line or an exact cubic (uaa fonts.ts).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GlyphSeg {
+    Line { p: Vec2 },
+    Cubic { c1: Vec2, c2: Vec2, p: Vec2 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphContour {
+    pub start: Vec2,
+    pub segs: Vec<GlyphSeg>,
+}
+
+/// uaa `GlyphOutline`: glyph index, advance and contours in font units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphOutline {
+    pub index: u32,
+    pub advance: f64,
+    pub contours: Vec<GlyphContour>,
+}

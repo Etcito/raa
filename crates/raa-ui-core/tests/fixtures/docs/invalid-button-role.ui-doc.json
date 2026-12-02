@@ -1,0 +1,580 @@
+{
+  "format": "uaa.ui-doc",
+  "version": 1,
+  "id": "basic",
+  "design": {
+    "portrait": [
+      360,
+      640
+    ],
+    "landscape": [
+      640,
+      360
+    ]
+  },
+  "assets": [
+    "badge.round",
+    "bar.progress",
+    "button.inflatable",
+    "icon.star",
+    "panel.card"
+  ],
+  "start": "main",
+  "screens": [
+    {
+      "id": "main",
+      "initialFocus": "play",
+      "enter": {
+        "kind": "fade",
+        "duration": 200
+      },
+      "exit": {
+        "kind": "fade",
+        "duration": 150
+      },
+      "widgets": [
+        {
+          "id": "card",
+          "type": "panel",
+          "asset": "panel.card",
+          "rect": {
+            "anchorMin": [
+              0.5,
+              0
+            ],
+            "anchorMax": [
+              0.5,
+              0
+            ],
+            "offsetMin": [
+              -150,
+              20
+            ],
+            "offsetMax": [
+              150,
+              120
+            ]
+          },
+          "anim": {
+            "enter": {
+              "kind": "pop",
+              "duration": 250
+            }
+          },
+          "children": [
+            {
+              "id": "title",
+              "type": "label",
+              "text": "Royal Fiesta",
+              "font": {
+                "family": "SDFM Rounded",
+                "weight": 700
+              },
+              "size": 28,
+              "color": "#ffffff",
+              "align": "center",
+              "outline": {
+                "width": 2,
+                "color": "#000000"
+              },
+              "shadow": {
+                "offset": [
+                  0,
+                  2
+                ],
+                "blur": 4,
+                "color": "#000000",
+                "opacity": 0.5
+              },
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  1,
+                  1
+                ],
+                "offsetMin": [
+                  10,
+                  10
+                ],
+                "offsetMax": [
+                  -10,
+                  -10
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "menu",
+          "type": "list",
+          "direction": "vertical",
+          "spacing": 12,
+          "itemSize": [
+            220,
+            56
+          ],
+          "rect": {
+            "anchorMin": [
+              0.5,
+              0
+            ],
+            "anchorMax": [
+              0.5,
+              0
+            ],
+            "offsetMin": [
+              -110,
+              140
+            ],
+            "offsetMax": [
+              110,
+              340
+            ]
+          },
+          "anim": {
+            "enter": {
+              "kind": "slide",
+              "from": "left",
+              "duration": 300
+            }
+          },
+          "children": [
+            {
+              "id": "play",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "panel.card",
+              "text": {
+                "label": "Play"
+              },
+              "action": "act-play",
+              "anim": {
+                "focus": {
+                  "kind": "bounce"
+                },
+                "press": {
+                  "kind": "pop"
+                }
+              }
+            },
+            {
+              "id": "options",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "Options"
+              },
+              "action": "act-options",
+              "disabled": true
+            },
+            {
+              "id": "quit",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "Quit"
+              },
+              "action": "act-quit"
+            }
+          ]
+        },
+        {
+          "id": "badge",
+          "type": "badge",
+          "asset": "badge.round",
+          "rect": {
+            "anchorMin": [
+              1,
+              0
+            ],
+            "anchorMax": [
+              1,
+              0
+            ],
+            "offsetMin": [
+              -60,
+              10
+            ],
+            "offsetMax": [
+              -10,
+              60
+            ]
+          },
+          "portrait": {
+            "offsetMin": [
+              -70,
+              10
+            ]
+          },
+          "landscape": {
+            "anchorMin": [
+              1,
+              1
+            ],
+            "anchorMax": [
+              1,
+              1
+            ],
+            "offsetMin": [
+              -60,
+              -60
+            ],
+            "offsetMax": [
+              -10,
+              -10
+            ]
+          }
+        },
+        {
+          "id": "star",
+          "type": "icon",
+          "asset": "icon.star",
+          "rect": {
+            "anchorMin": [
+              0,
+              0
+            ],
+            "anchorMax": [
+              0,
+              0
+            ],
+            "offsetMin": [
+              10,
+              10
+            ],
+            "offsetMax": [
+              50,
+              50
+            ]
+          }
+        },
+        {
+          "id": "progress",
+          "type": "progress",
+          "fill": "bar.progress",
+          "value": 0.5,
+          "rect": {
+            "anchorMin": [
+              0.5,
+              1
+            ],
+            "anchorMax": [
+              0.5,
+              1
+            ],
+            "offsetMin": [
+              -120,
+              -60
+            ],
+            "offsetMax": [
+              120,
+              -30
+            ]
+          }
+        },
+        {
+          "id": "extras",
+          "type": "group",
+          "rect": {
+            "anchorMin": [
+              0,
+              1
+            ],
+            "anchorMax": [
+              0,
+              1
+            ],
+            "offsetMin": [
+              10,
+              -50
+            ],
+            "offsetMax": [
+              60,
+              -10
+            ]
+          },
+          "children": [
+            {
+              "id": "hud-star",
+              "type": "icon",
+              "asset": "icon.star",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  1,
+                  1
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "backdrop",
+          "type": "panel",
+          "asset": "panel.card",
+          "safeArea": false,
+          "rect": {
+            "anchorMin": [
+              0,
+              0
+            ],
+            "anchorMax": [
+              1,
+              1
+            ],
+            "offsetMin": [
+              0,
+              0
+            ],
+            "offsetMax": [
+              0,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "grid",
+      "initialFocus": "g1",
+      "widgets": [
+        {
+          "id": "levels",
+          "type": "list",
+          "direction": "vertical",
+          "spacing": 10,
+          "itemSize": [
+            120,
+            56
+          ],
+          "columns": 2,
+          "rect": {
+            "anchorMin": [
+              0.5,
+              0
+            ],
+            "anchorMax": [
+              0.5,
+              0
+            ],
+            "offsetMin": [
+              -130,
+              40
+            ],
+            "offsetMax": [
+              130,
+              260
+            ]
+          },
+          "children": [
+            {
+              "id": "g1",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "One"
+              },
+              "action": "act-g1"
+            },
+            {
+              "id": "g2",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "Two"
+              },
+              "action": "act-g2"
+            },
+            {
+              "id": "g3",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "Three"
+              },
+              "action": "act-g3"
+            },
+            {
+              "id": "g4",
+              "type": "button",
+              "rect": {
+                "anchorMin": [
+                  0,
+                  0
+                ],
+                "anchorMax": [
+                  0,
+                  0
+                ],
+                "offsetMin": [
+                  0,
+                  0
+                ],
+                "offsetMax": [
+                  0,
+                  0
+                ]
+              },
+              "asset": "button.inflatable",
+              "text": {
+                "label": "Four"
+              },
+              "action": "act-g4"
+            }
+          ]
+        },
+        {
+          "id": "back",
+          "type": "button",
+          "rect": {
+            "anchorMin": [
+              0.5,
+              1
+            ],
+            "anchorMax": [
+              0.5,
+              1
+            ],
+            "offsetMin": [
+              -80,
+              -80
+            ],
+            "offsetMax": [
+              80,
+              -24
+            ]
+          },
+          "asset": "button.inflatable",
+          "text": {
+            "label": "Back"
+          },
+          "action": "act-back",
+          "nav": {
+            "up": "g3"
+          }
+        }
+      ]
+    }
+  ]
+}
