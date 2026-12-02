@@ -27,6 +27,21 @@ fn fraction_condition_and_label_keys_validate() {
 }
 
 #[test]
+fn button_and_badge_accept_uppercase_and_refuse_a_non_boolean() {
+    for t in ["button", "badge"] {
+        let mut w = json!({"id": "b", "type": t, "rect": RECT(), "asset": "a", "text": {"label": "x"}, "uppercase": true});
+        if t == "button" {
+            w["action"] = json!("go");
+        }
+        let issues = validate_ui_doc(&doc(w.clone()), None);
+        assert!(!issues.iter().any(|i| i.message.contains("uppercase")), "{t}: {issues:?}");
+        w["uppercase"] = json!("yes");
+        let issues = validate_ui_doc(&doc(w), None);
+        assert!(issues.iter().any(|i| i.message.contains("uppercase")), "{t}: {issues:?}");
+    }
+}
+
+#[test]
 fn fraction_condition_hides_by_ratio() {
     let g = json!({"id": "g", "type": "group", "rect": RECT(), "bind": {"visibleWhen": {"value": "hp", "of": "max", "max": 0.3}}});
     let mut binder = create_binder(&from_json(&doc(g)), HashMap::new()).expect("binder");

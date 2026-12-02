@@ -66,9 +66,9 @@ const DIRECTIONS: &[&str] = &["vertical", "horizontal"];
 
 fn type_keys(t: &str) -> &'static [&'static str] {
     match t {
-        "button" => &["asset", "text", "action", "disabled"],
+        "button" => &["asset", "text", "action", "disabled", "uppercase"],
         "panel" => &["asset"],
-        "badge" => &["asset", "text"],
+        "badge" => &["asset", "text", "uppercase"],
         "icon" => &["asset"],
         "label" => &[
             "text", "font", "size", "color", "align", "outline", "shadow", "tracking", "uppercase",
@@ -477,10 +477,16 @@ impl<'a> Checker<'a> {
                 if o.get("disabled").is_some() {
                     self.boolv(o.get("disabled"), &k("disabled"));
                 }
+                if o.get("uppercase").is_some() {
+                    self.boolv(o.get("uppercase"), &k("uppercase"));
+                }
             }
             "badge" => {
                 self.slot_text(o.get("text"), &k("text"));
                 self.asset(o.get("asset"), &k("asset"), None, o.get("text"), &k("text"));
+                if o.get("uppercase").is_some() {
+                    self.boolv(o.get("uppercase"), &k("uppercase"));
+                }
             }
             "panel" | "icon" => {
                 self.asset(o.get("asset"), &k("asset"), None, None, "");

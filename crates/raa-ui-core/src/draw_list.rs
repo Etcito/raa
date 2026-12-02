@@ -383,6 +383,14 @@ fn asset_command<'c, 'a>(
         if text.is_empty() {
             continue;
         }
+        // The widget's `uppercase` also applies to the text slots of a button or badge.
+        let upper;
+        let text = if widget.uppercase == Some(true) {
+            upper = text.to_uppercase();
+            upper.as_str()
+        } else {
+            text
+        };
         let font = require_font(input.fonts, &slot.font.family, slot.font.weight, &widget.id)?;
         let centre = [
             (slot.bx.min[0] + slot.bx.max[0]) / 2.0,

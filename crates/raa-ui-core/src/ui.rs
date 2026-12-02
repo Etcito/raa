@@ -869,15 +869,16 @@ impl UiCore {
             let mut all = Vec::new();
             walk(&screen.widgets, &mut all);
             for w in all {
+                // `uppercase` applies to a label's text and to the text slots of a button or badge.
+                let up = |s: &str| {
+                    if w.uppercase == Some(true) {
+                        s.to_uppercase()
+                    } else {
+                        s.to_string()
+                    }
+                };
                 if let Some(f) = &w.font {
                     // The label's own text and the literal characters of its binding format.
-                    let up = |s: &str| {
-                        if w.uppercase == Some(true) {
-                            s.to_uppercase()
-                        } else {
-                            s.to_string()
-                        }
-                    };
                     add(
                         &mut texts,
                         &f.family,
@@ -900,7 +901,7 @@ impl UiCore {
                                 .iter()
                                 .find(|(k, _)| *k == slot.id)
                                 .map_or("", |(_, t)| t.as_str());
-                            add(&mut texts, &slot.font.family, slot.font.weight, doc_text);
+                            add(&mut texts, &slot.font.family, slot.font.weight, &up(doc_text));
                         }
                     }
                 }
