@@ -1,8 +1,9 @@
 //! Directional gas jet for a weapon flame. It reuses the bounded Eulerian
 //! transport of `fluid.rs` (semi-Lagrangian advection, pressure projection and
 //! a depth-clipped volume pass) but keeps its own oriented local domain: +z is
-//! the nozzle direction. Allocated on the first active frame and dropped when
-//! the weapon stops streaming, so an idle Play holds no jet resources.
+//! the nozzle direction. The 3D fields are allocated on the first active frame
+//! (a load-time warm-up burst) and then kept: an idle jet only arms the reset of
+//! its next burst, so nothing is created on the GPU while a Play runs.
 use raa_core::{GpuContext, wgpu};
 use raa_lit::LitHandle;
 use raa_pipeline::{HDR_FORMAT, RecordCtx};
@@ -218,8 +219,8 @@ impl Jet {
         }
     }
 
-    /// Keeps the compiled pipelines across bursts and recreates only the 3D
-    /// fields, their step bind groups and the depth-dependent draw groups.
+    /// Keeps the compiled pipelines and the 3D fields across bursts; creates the
+    /// fields and their step bind groups once, on the first active frame.
     fn ensure_fields(&mut self, gpu: &GpuContext) {
         if self.field.is_some() {
             return;
@@ -257,11 +258,9 @@ impl Jet {
         self.started = false;
     }
 
-    /// Drops the 3D fields while keeping the compiled pipelines for the next burst.
-    pub(crate) fn release_fields(&mut self) {
-        self.field = None;
-        self.step_groups = None;
-        self.draw_groups = None;
+    /// The weapon stopped streaming: keeps the fields and bind groups and arms the
+    /// reset (the first step of a burst reads zeros, so stale cells are never seen).
+    pub(crate) fn idle(&mut self) {
         self.started = false;
     }
 

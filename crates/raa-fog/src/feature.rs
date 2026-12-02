@@ -263,7 +263,7 @@ impl FeaturePass for FogPass {
             fluid.resize();
         }
         if let Some(jet) = &mut self.jet {
-            jet.release_fields();
+            jet.resize();
         }
         self.bound_group = None;
     }
@@ -372,14 +372,14 @@ impl FeaturePass for FogPass {
                     self.dt,
                 );
         }
-        // The jet keeps its compiled pipelines across bursts and releases only its
-        // 3D fields. A fresh burst clears and injects on the same first step.
+        // The jet keeps its compiled pipelines and its 3D fields across bursts. A fresh
+        // burst clears and injects on the same first step.
         if state.jet[3] > 0.0 || state.jet[10] > 0.0 {
             self.jet
                 .get_or_insert_with(|| crate::jet::Jet::new(ctx.gpu, &self.lit))
                 .record(ctx, &self.lit, &state.jet, self.dt);
         } else if let Some(jet) = &mut self.jet {
-            jet.release_fields();
+            jet.idle();
         }
         // Both draws write the fog destination. Explicit graph wiring keeps src and dst
         // fixed until after_record, while the default chain advances here.
