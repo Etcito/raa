@@ -164,7 +164,8 @@ fn compute_pipeline(
     layout: &wgpu::BindGroupLayout,
 ) -> Lazy<wgpu::ComputePipeline> {
     let (device, layout) = (gpu.device().clone(), layout.clone());
-    Lazy::new(move || {
+    // Redone every frame: while it compiles the frame skips the simulation step.
+    Lazy::new(move || raa_core::per_frame_pipelines(|| {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("raa-particles.sim"),
             source: wgpu::ShaderSource::Wgsl(sim_module_wgsl().into()),
@@ -182,7 +183,7 @@ fn compute_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         })
-    })
+    }))
 }
 
 fn state_busy() -> RaaError {

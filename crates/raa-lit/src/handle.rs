@@ -581,6 +581,12 @@ pub(crate) struct LitShared {
     /// True when the latest `LitRenderer::prepare` saw the enabled pipeline entry `taa`
     /// (S43): the prepass then carries `VARIANT_FLAG_MOTION_DEFORM` and the frame is jittered.
     pub(crate) temporal_consumer: bool,
+    /// True when the latest `LitRenderer::prepare` saw an enabled pipeline entry that may read
+    /// the prepass `normal`, `material` or `motion` target (anything but the depth-only readers
+    /// of `renderer::DEPTH_ONLY_READERS`). False: the prepass draws its depth-only variants.
+    pub(crate) gbuffer_consumer: bool,
+    /// `LitRenderer::set_prepass_depth_only_when_unread` (default off).
+    pub(crate) prepass_auto_depth_only: bool,
     /// Forward lightingOutput "layers" / "layers-signals" / "layers-interlaced" (camera
     /// forward only); set by `LitRenderer::set_forward_layers`.
     pub(crate) forward_layers: crate::passes::ForwardLayers,
@@ -801,6 +807,8 @@ impl LitShared {
             lod_bias: HashMap::new(),
             stats: InstanceFrameStats::default(),
             temporal_consumer: false,
+            gbuffer_consumer: true,
+            prepass_auto_depth_only: false,
             forward_layers: crate::passes::ForwardLayers::Off,
             camera_jitter: [0.0; 2],
             store,
@@ -2417,6 +2425,10 @@ impl LitHandle {
 
     pub(crate) fn temporal_consumer(&self) -> bool {
         self.shared.borrow().temporal_consumer
+    }
+
+    pub(crate) fn gbuffer_consumer(&self) -> bool {
+        self.shared.borrow().gbuffer_consumer
     }
 
     /// The forward layers mode of the camera forward pass.

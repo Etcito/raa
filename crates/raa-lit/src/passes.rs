@@ -504,7 +504,11 @@ impl FeaturePass for Prepass {
         });
         pass.set_bind_group(0, &frame, &[]);
         pass.set_bind_group(1, ctx.lighting.bind_group(), &[]);
-        let extra_flags = if self.lit.temporal_consumer() {
+        // No enabled entry reads normal, material or motion: the depth-only variants (zeros
+        // written, the cleared value), so the materials' full evaluation never compiles here.
+        let extra_flags = if !self.lit.gbuffer_consumer() {
+            VARIANT_FLAG_DEPTH_ONLY
+        } else if self.lit.temporal_consumer() {
             raa_shader::VARIANT_FLAG_MOTION_DEFORM
         } else {
             0

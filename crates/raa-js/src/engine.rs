@@ -204,6 +204,9 @@ impl WebApp for EngineApp {
             ..ToneMapping::default()
         };
         tonemap.set(initial_tonemap)?;
+        // A graph that reads no prepass normal/material/motion compiles and draws the depth-only
+        // prepass variants (a procedural material's full prepass variant took 25-29 s to compile).
+        lit.set_prepass_depth_only_when_unread(true);
         lit.local_lights_mut().set_cutoff(raa_lit::LightCutoff {
             threshold: raa_lit::DEFAULT_DISPLAY_THRESHOLD,
             min_radiance: raa_tonemap::curves::visible_radiance(

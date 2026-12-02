@@ -132,6 +132,34 @@ fn jitter_consumer(taa_enabled: Option<bool>) -> bool {
     taa_enabled == Some(true)
 }
 
+/// The pipeline entries (sub-passes `name#part` included) that read at most the prepass depth,
+/// never its `normal`, `material` or `motion` target. When every enabled entry is one of these,
+/// the prepass draws the depth-only variants of the materials (their fragment writes zeros, the
+/// value the targets are cleared to): a procedural material's full evaluation in the prepass
+/// variant took 25-29 s to compile in Chrome (D3D12) for a forward-only graph that never reads it.
+/// Any other entry (screen-space AO, reflections, GI, TAA, VG, editor overlays, a graph node)
+/// keeps the full prepass.
+pub(crate) const DEPTH_ONLY_READERS: &[&str] = &[
+    "skin",
+    "sky.env",
+    "shadow.csm",
+    "prepass",
+    "light.tiles",
+    "particles.sim",
+    "forward",
+    "particles.opaque",
+    "particles.blend",
+    "sky.background",
+    "fog",
+    "tonemap",
+];
+
+fn gbuffer_consumer(p: &Pipeline) -> bool {
+    p.passes().iter().any(|e| {
+        e.enabled && !DEPTH_ONLY_READERS.contains(&e.name.split('#').next().unwrap_or(""))
+    })
+}
+
 /// The enabled pipeline entries whose reads keep a signal pass running on a G frame of forward
 /// "layers-interlaced" (names of raa-shafts and raa-vg).
 ///
@@ -1958,6 +1986,14 @@ impl LitRenderer {
         self.shared.borrow_mut().forward_layers = mode;
     }
 
+    /// Opt-in (the web engine turns it on): when no enabled pipeline entry may read the prepass
+    /// `normal`, `material` or `motion` target (`DEPTH_ONLY_READERS`) and no temporal consumer
+    /// runs, the prepass draws the depth-only variants. Off (default), the prepass always writes
+    /// the full targets, which a host or a test may read directly.
+    pub fn set_prepass_depth_only_when_unread(&mut self, on: bool) {
+        self.shared.borrow_mut().prepass_auto_depth_only = on;
+    }
+
     /// The forward layers mode set by [`set_forward_layers`](Self::set_forward_layers).
     pub fn forward_layers(&self) -> crate::ForwardLayers {
         self.shared.borrow().forward_layers
@@ -2121,7 +2157,7 @@ impl LitRenderer {
         if let Some((index, observation, submitted)) = self.pending_resolve.take() {
             ReadbackCoordinator::resolve(&self.readback, gpu, index, observation, submitted);
         }
-        let (viewport, display_size, encode_srgb, tiling, taa_enabled, readers) = {
+        let (viewport, display_size, encode_srgb, tiling, taa_enabled, readers, gbuffer) = {
             let p = self.pipeline.try_borrow().map_err(|_| pipeline_busy())?;
             (
                 p.targets().map_or((1, 1), |t| t.size()),
@@ -2130,6 +2166,7 @@ impl LitRenderer {
                 p.entry_enabled(LIGHT_TILES_NAME).unwrap_or(false),
                 jitter_consumer(p.entry_enabled(TAA_PASS_NAME)),
                 SignalReaders::of(&p),
+                gbuffer_consumer(&p),
             )
         };
         if !self.scene_frame.open {
@@ -2157,6 +2194,7 @@ impl LitRenderer {
         let mut guard = self.shared.try_borrow_mut().map_err(|_| pipeline_busy())?;
         let s: &mut LitShared = &mut guard;
         s.temporal_consumer = taa_enabled || jitter;
+        s.gbuffer_consumer = !s.prepass_auto_depth_only || gbuffer || s.temporal_consumer;
         s.camera_jitter = camera.current_jitter;
         // Commit the previous invocation before this one stages its records.
         self.scene_frame.flush(&mut s.store);

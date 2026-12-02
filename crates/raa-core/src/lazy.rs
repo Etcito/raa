@@ -74,6 +74,36 @@ pub fn lazy_compute_pipeline(
     })
 }
 
+/// Runs `f` with the compute pipelines it creates marked per-frame (the async pipeline mode,
+/// `wgpu::webgpu::async_pipelines::per_frame`): made while a frame records, a pass redone every
+/// frame skips its dispatches while they compile instead of building them a second time,
+/// synchronously, on the browser's GPU thread at the first use (a hitch, and a menu that stops
+/// drawing while the level's shaders compile behind it). Not for one-shot work.
+pub fn per_frame_pipelines<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::webgpu::async_pipelines::per_frame(f)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        f()
+    }
+}
+
+/// Runs `f` with the pipelines it creates built synchronously at once: one-shot work that
+/// submits right after creating its pipeline (an install-time bake) would otherwise compile it
+/// twice (an asynchronous request, then a synchronous build at the first use).
+pub fn immediate_pipelines<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::webgpu::async_pipelines::immediate(f)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        f()
+    }
+}
+
 impl<T> fmt::Debug for Lazy<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Lazy")

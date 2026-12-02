@@ -74,14 +74,15 @@ pub(crate) fn create_brdf_lut(gpu: &GpuContext) -> BrdfLut {
         label: Some("raa-ibl.brdf_lut"),
         source: wgpu::ShaderSource::Wgsl(BRDF_LUT_WGSL.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    // Submitted right below: built at once (an async request was compiled twice).
+    let pipeline = raa_core::immediate_pipelines(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("raa-ibl.brdf_lut"),
         layout: Some(&pipeline_layout),
         module: &module,
         entry_point: Some("cs_main"),
         compilation_options: Default::default(),
         cache: None,
-    });
+    }));
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("raa-ibl.brdf_lut"),
         layout: &layout,

@@ -24,6 +24,9 @@ pub(crate) struct Jet {
     relax: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
+    /// The draw's group-1 layout, kept: `get_bind_group_layout` on a pipeline still compiling
+    /// would build it a second time, synchronously.
+    draw_private: wgpu::BindGroupLayout,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     controls: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -211,6 +214,7 @@ impl Jet {
             relax,
             project,
             draw,
+            draw_private,
             draw_groups: None,
             controls,
             sampler,
@@ -377,7 +381,7 @@ impl Jet {
                     .device()
                     .create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("jet.volume"),
-                        layout: &self.draw.get_bind_group_layout(1),
+                        layout: &self.draw_private,
                         entries: &[
                             binding(0, self.controls.as_entire_binding()),
                             binding(1, wgpu::BindingResource::TextureView(&field[i])),

@@ -362,7 +362,7 @@ impl FeaturePass for FogPass {
         }
         if state.sources[..20].chunks_exact(4).any(|s| s[3] > 0.0) {
             self.fluid
-                .get_or_insert_with(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit))
+                .get_or_insert_with(|| raa_core::per_frame_pipelines(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit)))
                 .record(
                     ctx,
                     &self.lit,
@@ -373,10 +373,11 @@ impl FeaturePass for FogPass {
                 );
         }
         // The jet keeps its compiled pipelines and its 3D fields across bursts. A fresh
-        // burst clears and injects on the same first step.
+        // burst clears and injects on the same first step. The fields' pipelines are per-frame
+        // work: a step skipped while they compile only delays the burst (fresh fields are zero).
         if state.jet[3] > 0.0 || state.jet[10] > 0.0 {
             self.jet
-                .get_or_insert_with(|| crate::jet::Jet::new(ctx.gpu, &self.lit))
+                .get_or_insert_with(|| raa_core::per_frame_pipelines(|| crate::jet::Jet::new(ctx.gpu, &self.lit)))
                 .record(ctx, &self.lit, &state.jet, self.dt);
         } else if let Some(jet) = &mut self.jet {
             jet.idle();

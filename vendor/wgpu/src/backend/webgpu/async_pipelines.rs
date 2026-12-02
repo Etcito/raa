@@ -71,6 +71,7 @@ static CREATED_SYNC: AtomicU64 = AtomicU64::new(0);
 static FORCED_SYNC: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static PER_FRAME: AtomicBool = AtomicBool::new(false);
+static IMMEDIATE: AtomicBool = AtomicBool::new(false);
 static SKIPPED_DRAWS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// f64 bits.
@@ -100,6 +101,16 @@ pub fn per_frame<R>(f: impl FnOnce() -> R) -> R {
     let previous = PER_FRAME.swap(true, Relaxed);
     let result = f();
     PER_FRAME.store(previous, Relaxed);
+    result
+}
+
+/// Runs `f` with the pipelines it creates built synchronously at once: for one-shot work that
+/// uses its pipeline right after creating it (a bake submitted at install). An asynchronous
+/// request there was compiled twice: on a worker, and synchronously again at the first use.
+pub fn immediate<R>(f: impl FnOnce() -> R) -> R {
+    let previous = IMMEDIATE.swap(true, Relaxed);
+    let result = f();
+    IMMEDIATE.store(previous, Relaxed);
     result
 }
 
@@ -235,7 +246,7 @@ pub(crate) fn create<P: AsyncPipeline>(
     desc: P::Desc,
     may_defer: bool,
 ) -> Slot<P, P::Desc> {
-    if !(may_defer && enabled()) {
+    if !(may_defer && enabled()) || IMMEDIATE.load(Relaxed) {
         note_sync();
         return Rc::new(RefCell::new(SlotState::Ready(P::create_sync(
             device, &desc,
