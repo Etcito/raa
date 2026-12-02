@@ -57,10 +57,25 @@ pub mod layout {
     /// f32 per effect record (one per item).
     pub const EFFECT_F32: usize = 48;
     pub const FX_SHADOW: usize = 0;
+    pub const FX_SHADOW_OFFSET: usize = 1;
+    pub const FX_SHADOW_BLUR: usize = 3;
+    pub const FX_SHADOW_SPREAD: usize = 4;
+    pub const FX_SHADOW_COLOR: usize = 5;
     pub const FX_GLOW: usize = 9;
+    pub const FX_GLOW_RADIUS: usize = 10;
+    pub const FX_GLOW_COLOR: usize = 11;
     pub const FX_OUTLINE: usize = 15;
+    pub const FX_OUTLINE_WIDTH: usize = 16;
+    pub const FX_OUTLINE_COLOR: usize = 17;
     pub const FX_BEVEL: usize = 21;
+    pub const FX_BEVEL_WIDTH: usize = 22;
+    pub const FX_BEVEL_L: usize = 23;
+    pub const FX_BEVEL_HIGHLIGHT: usize = 25;
+    pub const FX_BEVEL_SHADOW: usize = 29;
     pub const FX_GLOSS: usize = 33;
+    pub const FX_GLOSS_INSET: usize = 34;
+    pub const FX_GLOSS_EXTENT: usize = 35;
+    pub const FX_GLOSS_COLOR: usize = 36;
     pub const FX_Y0: usize = 40;
     pub const FX_Y1: usize = 41;
     pub const FX_OPACITY: usize = 42;

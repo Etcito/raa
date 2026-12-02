@@ -8,3 +8,6 @@ description = "The pure-data UI command stream between uaa (UI core) and the raa
 publish = false
 
 [dependencies]
+
+[dev-dependencies]
+serde_json = "1"

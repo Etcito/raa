@@ -1371,8 +1371,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "raa-ui-core"
+version = "0.5.0"
+dependencies = [
+ "raa-ui-stream",
+ "serde_json",
+]
+
+[[package]]
 name = "raa-ui-stream"
 version = "0.5.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "raa-vg"
