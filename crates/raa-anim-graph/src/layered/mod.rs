@@ -93,6 +93,7 @@ impl Armature {
             limits: Vec::new(),
             attach: Default::default(),
             parent_bone: None,
+            retarget_rest: Vec::new(),
             inverse_binds: Vec::new(),
         };
         rig.inverse_binds = rig.inverse_bind_matrices().map_err(|e| e.to_string())?;

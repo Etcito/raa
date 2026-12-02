@@ -216,3 +216,47 @@ fn ref_pelvis_rest_keeps_each_rig_rest_offset_and_scales_the_motion() {
         ("clip.retarget", "/retarget/refPelvisRest")
     );
 }
+
+/// A bone whose rest rotation differs from the shared skeleton's (`retargetRest`, joints fitted to the character's mesh): a
+/// retargeted clip's rotation relative to the shared rest is applied to the bone's own rest (v' = rest.r * inverse(retargetRest) * v),
+/// so the bone turns by the same local amount from its own rest; a clip without `retarget` plays raw.
+#[test]
+fn retarget_rest_applies_the_shared_relative_rotation_to_the_own_rest() {
+    // the thigh's own rest is turned 30 degrees about Y from the shared rest (identity)
+    let (s, c) = (15f64.to_radians().sin(), 15f64.to_radians().cos());
+    let fitted = rig(1.0, 0.2).replace(
+        r#"{"name":"thigh_l","parent":"pelvis","rest":{"t":[0.1,0,0],"r":[0,0,0,1],"s":[1,1,1]}}"#,
+        &format!(r#"{{"name":"thigh_l","parent":"pelvis","rest":{{"t":[0.1,0,0],"r":[0,{s},0,{c}],"s":[1,1,1]}},"retargetRest":[0,0,0,1]}}"#),
+    );
+    assert!(fitted.contains("retargetRest"));
+    let shared = Rig::load(&rig(1.0, 0.2)).unwrap();
+    let own = Rig::load(&fitted).unwrap();
+    assert_eq!(own.retarget_rest[2], Some([0.0, 0.0, 0.0, 1.0]));
+    assert!(own.to_canonical_json().contains("retargetRest"));
+    let text = clip(3, BLOCKS);
+    let a = Clip::load(&text, &shared).unwrap();
+    let b = Clip::load(&text, &own).unwrap();
+    let mul = |a: [f32; 4], b: [f32; 4]| [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ];
+    let rest = [0.0, s as f32, 0.0, c as f32];
+    for tick in 0..=20 {
+        let (pa, pb) = (a.pose_at(&shared, tick).unwrap(), b.pose_at(&own, tick).unwrap());
+        let want = mul(rest, pa.local[2].r);
+        let dot: f32 = (0..4).map(|k| want[k] * pb.local[2].r[k]).sum();
+        assert!(dot.abs() > 1.0 - 1e-5, "tick {tick}: {:?} vs {want:?}", pb.local[2].r);
+        // other bones unchanged
+        for k in [0, 1, 3, 4] {
+            for e in 0..4 {
+                assert!((pa.local[k].r[e] - pb.local[k].r[e]).abs() < 1e-6);
+            }
+        }
+    }
+    // no retarget block: raw keys
+    let raw = Clip::load(&clip(3, ""), &own).unwrap();
+    let p = raw.pose_at(&own, 10).unwrap();
+    assert!((p.local[2].r[0] - 0.258819).abs() < 1e-5);
+}

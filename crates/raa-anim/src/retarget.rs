@@ -339,6 +339,26 @@ pub(crate) fn retarget_tracks(
         None => None,
     };
     for track in tracks.iter_mut() {
+        if track.channel == Channel::Rotation {
+            // A bone whose rest differs from the shared skeleton's (retargetRest): the key's rotation relative to the shared rest
+            // is applied to this rig's own rest, v' = rest.r * inverse(retargetRest) * v. A constant left factor keeps the
+            // interpolation (slerp and component-space handles are linear in it) and the key-to-key sign alignment.
+            let Some(bone) = rig.bones.iter().position(|b| b.name == track.bone) else {
+                continue;
+            };
+            if let Some(Some(shared)) = rig.retarget_rest.get(bone) {
+                let own = rig.bones[bone].rest.r;
+                let inv = [-shared[0], -shared[1], -shared[2], shared[3]];
+                let c = quat_mul(own, inv);
+                let left = [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32];
+                for key in track.runtime.iter_mut() {
+                    key.v = quat_mul_f32(left, key.v);
+                    key.hl = quat_mul_f32(left, key.hl);
+                    key.hr = quat_mul_f32(left, key.hr);
+                }
+            }
+            continue;
+        }
         if track.channel != Channel::Translation {
             continue;
         }
@@ -387,4 +407,22 @@ pub(crate) fn retarget_tracks(
         }
     }
     Ok(s)
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_mul_f32(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
 }

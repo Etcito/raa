@@ -89,6 +89,10 @@ pub struct Rig {
     pub attach: BTreeMap<String, Attachment>,
     /// A cosmetic armature mounted on a character: the character bone its root follows (e.g. `head`).
     pub parent_bone: Option<String>,
+    /// Per bone (empty = none): the local rest rotation the bone has on the shared skeleton that retargeted clips are authored for,
+    /// when this rig's own rest differs (`retargetRest`, joints fitted to the character's mesh). crate::retarget plays a rotation key
+    /// v of such a clip as `rest.r * inverse(retargetRest) * v`.
+    pub retarget_rest: Vec<Option<[f64; 4]>>,
     /// Analytic inverse binds, computed once at load (empty when the rest pose is not representable, in which
     /// case [`Rig::pose`] computes and refuses it). Poses read this instead of recomputing it per solve.
     pub inverse_binds: Vec<crate::pose::Mat4>,
@@ -136,10 +140,11 @@ impl Rig {
             ));
         }
         let mut bones: Vec<Bone> = Vec::with_capacity(values.len());
+        let mut retarget_rest: Vec<Option<[f64; 4]>> = Vec::with_capacity(values.len());
         let mut roots = 0;
         for (i, value) in values.iter().enumerate() {
             let path = format!("/bones/{i}");
-            let obj = object(value, &path, &["name", "parent", "rest", "jiggle", "deform"])?;
+            let obj = object(value, &path, &["name", "parent", "rest", "jiggle", "deform", "retargetRest"])?;
             if let Some(d) = optional(obj, "deform") {
                 if !matches!(d, JsonValue::Bool(_)) {
                     return Err(error("rig.schema", &pointer_child(&path, "deform"), "expected true or false"));
@@ -208,6 +213,18 @@ impl Rig {
                     ));
                 }
             }
+            let shared_rest = match optional(obj, "retargetRest") {
+                None => None,
+                Some(value) => {
+                    let q: [f64; 4] = vector(value, &pointer_child(&path, "retargetRest"))?;
+                    let n = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    if !n.is_finite() || (n - 1.0).abs() > 1e-3 {
+                        return Err(error("rig.schema", &pointer_child(&path, "retargetRest"), "quaternion norm must be within 1e-3 of 1"));
+                    }
+                    Some(q)
+                }
+            };
+            retarget_rest.push(shared_rest);
             let jiggle = match optional(obj, "jiggle") {
                 None => None,
                 Some(value) => Some(jiggle(value, &pointer_child(&path, "jiggle"))?),
@@ -241,6 +258,7 @@ impl Rig {
             limits,
             attach,
             parent_bone,
+            retarget_rest: if retarget_rest.iter().any(Option::is_some) { retarget_rest } else { Vec::new() },
             inverse_binds: Vec::new(),
         };
         rig.inverse_binds = rig.compute_inverse_binds().unwrap_or_default();
@@ -316,7 +334,8 @@ impl Rig {
                 JsonValue::Array(
                     self.bones
                         .iter()
-                        .map(|bone| {
+                        .enumerate()
+                        .map(|(index, bone)| {
                             let mut fields = vec![
                                 key("name", JsonValue::String(bone.name.clone())),
                                 key("parent", bone.parent.map_or(JsonValue::Null, bone_name)),
@@ -329,6 +348,9 @@ impl Rig {
                                     ]),
                                 ),
                             ];
+                            if let Some(Some(q)) = self.retarget_rest.get(index) {
+                                fields.push(key("retargetRest", numbers(q)));
+                            }
                             if let Some(j) = bone.jiggle {
                                 fields.push(key(
                                     "jiggle",

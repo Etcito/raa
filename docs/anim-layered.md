@@ -125,7 +125,10 @@ translation the clip animates (IK helpers). `meta.stride` (metres per cycle) and
   character keeps its own rest pelvis offset, only the motion scales; handle offsets times `s`); without it `t = s * v`;
 * translation track of the rig root: times `s`;
 * translation track of any other bone: ignored, the bone keeps the rig's rest translation (its own bone length);
-* rotation and scale tracks: untouched.
+* rotation tracks of a bone with `retargetRest` (the rig's bone keeps the shared skeleton's local rest rotation there
+  because its own rest was fitted to the character's mesh): `v' = rest.r * inverse(retargetRest) * v` (and the same left
+  factor on the BEZIER handle offsets), so the bone turns from its own rest by the clip's rotation relative to the shared
+  rest; every other rotation and scale track: untouched.
 
 `Clip::retarget_scale` is `s` (1 without `retarget`); `Clip::stride()` / `speed()` are `meta * s`; `BakedClip::scale`
 and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to hosts. Refusals: `clip.retarget`
