@@ -966,6 +966,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "raa-governor"
+version = "0.5.0"
+
+[[package]]
 name = "raa-grading"
 version = "0.5.0"
 dependencies = [
@@ -1070,6 +1074,7 @@ dependencies = [
  "raa-fur",
  "raa-geom",
  "raa-gi",
+ "raa-governor",
  "raa-grading",
  "raa-graph",
  "raa-gtao",

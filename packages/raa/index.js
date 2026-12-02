@@ -83,6 +83,15 @@ export function uiWoff2Stream(bytes) {
   return glue.uiWoff2Stream(bytes);
 }
 
+/**
+ * A frame-time quality governor (crate raa-governor): `push(frameMs)` per frame answers the new ladder level or -1. Needs a
+ * loadRaa() that has resolved. Types: types/m42-quality-governor.d.ts.
+ * @param {import('./types/m42-quality-governor.d.ts').QualityGovernorOptions} options
+ */
+export function createQualityGovernor(options) {
+  return new glue.QualityGovernor(options);
+}
+
 /** A freed bake refuses every call (S31): `vg.invalid` naming `bake`. */
 function freedError() {
   const error = new Error('bake: the bake was freed');

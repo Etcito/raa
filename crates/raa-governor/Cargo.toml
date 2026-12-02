@@ -1,0 +1,10 @@
+[package]
+name = "raa-governor"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+rust-version.workspace = true
+description = "Frame-time quality governor: steps a quality ladder to hold a frame-time target, with hysteresis and no oscillation (pure, integer math)."
+publish = false
+
+[dependencies]
