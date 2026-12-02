@@ -310,6 +310,9 @@ static NO_PROPS: WidgetProps = WidgetProps {
     visible: None,
     opacity: None,
     fill: None,
+    scale: None,
+    offset: None,
+    place: None,
 };
 
 struct Ctx<'a> {
@@ -425,6 +428,25 @@ pub fn for_each_command<'a>(
         let sample = input.anims.get(id).copied().flatten();
         let props = input.props.get(id).unwrap_or(&NO_PROPS);
         let prop_opacity = props.opacity.unwrap_or(1.0);
+        // A bound transform (bind.transform) joins the animation sample: scale about the pivot, then a translation in px.
+        let sample = if props.scale.is_some() || props.offset.is_some() || props.place.is_some() {
+            let s = sample.unwrap_or(AnimSample {
+                scale: 1.0,
+                dx: 0.0,
+                dy: 0.0,
+                opacity: 1.0,
+            });
+            let off = props.offset.unwrap_or([0.0, 0.0]);
+            let pl = props.place.unwrap_or([0.0, 0.0]);
+            Some(AnimSample {
+                scale: props.scale.unwrap_or(1.0) * s.scale,
+                dx: s.dx + off[0] * dp_to_px + pl[0] * input.viewport.width,
+                dy: s.dy + off[1] * dp_to_px + pl[1] * input.viewport.height,
+                opacity: s.opacity,
+            })
+        } else {
+            sample
+        };
         let own = match sample {
             None => {
                 if prop_opacity == 1.0 {

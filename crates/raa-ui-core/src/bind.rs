@@ -28,6 +28,10 @@ pub struct WidgetProps {
     pub visible: Option<bool>,
     pub opacity: Option<f64>,
     pub fill: Option<String>,
+    /// bind.transform: uniform scale about the pivot, a translation in dp and a 0..1 viewport fraction.
+    pub scale: Option<f64>,
+    pub offset: Option<[f64; 2]>,
+    pub place: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone)]
@@ -485,6 +489,27 @@ impl Binder {
             if (spec.opacity.is_some() || timed.is_some()) && p.opacity != Some(opacity) {
                 p.opacity = Some(opacity);
                 *changed_flag = true;
+            }
+            if let Some(tr) = spec.transform {
+                let scale = tr.scale_base + v * tr.scale_per;
+                if p.scale != Some(scale) {
+                    p.scale = Some(scale);
+                    *changed_flag = true;
+                }
+                if let Some(o) = tr.offset {
+                    let off = [v * o[0], v * o[1]];
+                    if p.offset != Some(off) {
+                        p.offset = Some(off);
+                        *changed_flag = true;
+                    }
+                }
+                if tr.place {
+                    let pl = [v, m];
+                    if p.place != Some(pl) {
+                        p.place = Some(pl);
+                        *changed_flag = true;
+                    }
+                }
             }
             if changed && let Some(parts) = e.parts.as_ref() {
                 format_text(parts, v, m, &mut e.text_buf);

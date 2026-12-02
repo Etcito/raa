@@ -118,6 +118,15 @@ pub struct BindOpacity {
     pub scale: f64,
 }
 
+/// `bind.transform`: a draw transform driven by the value (uaa `BindTransform`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BindTransform {
+    pub scale_base: f64,
+    pub scale_per: f64,
+    pub offset: Option<Vec2>,
+    pub place: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BindSpec {
     pub value: Option<String>,
@@ -131,6 +140,7 @@ pub struct BindSpec {
     pub low_fill: Option<String>,
     pub lit: bool,
     pub timed: Option<BindTimed>,
+    pub transform: Option<BindTransform>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,6 +424,17 @@ fn bind_spec(v: &Value) -> BindSpec {
             Some(BindTimed {
                 hold_ms: f(&v["timed"]["holdMs"]),
                 fade_ms: f(&v["timed"]["fadeMs"]),
+            })
+        },
+        transform: if v["transform"].is_null() {
+            None
+        } else {
+            let t = &v["transform"];
+            Some(BindTransform {
+                scale_base: opt_f(&t["scaleBase"]).unwrap_or(1.0),
+                scale_per: opt_f(&t["scalePer"]).unwrap_or(0.0),
+                offset: opt_vec2(&t["offset"]),
+                place: t["place"].as_bool() == Some(true),
             })
         },
     }

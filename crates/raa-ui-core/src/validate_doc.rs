@@ -32,6 +32,7 @@ const BIND_KEYS: &[&str] = &[
     "lowFill",
     "lit",
     "timed",
+    "transform",
 ];
 const COND_KEYS: &[&str] = &["value", "scope", "equals", "min", "max"];
 const TEXT_TYPES: &[&str] = &["label", "button", "badge", "panel"];
@@ -745,6 +746,31 @@ impl<'a> Checker<'a> {
                     c.schema(&tp, format!("{tp} needs a value"));
                 }
             }
+            if b.get("transform").is_some() {
+                let tp = key(&p, "transform");
+                c.fields(b.get("transform"), &tp, &["scaleBase", "scalePer", "offset", "place"], |c, t| {
+                    if t.get("scaleBase").is_some() {
+                        c.num(t.get("scaleBase"), &key(&tp, "scaleBase"), NumRange { min: Some(0.0), ..NumRange::default() });
+                    }
+                    if t.get("scalePer").is_some() {
+                        c.num(t.get("scalePer"), &key(&tp, "scalePer"), NumRange::default());
+                    }
+                    if t.get("offset").is_some() {
+                        c.vec2(t.get("offset"), &key(&tp, "offset"), NumRange::default());
+                    }
+                    if t.get("place").is_some() {
+                        if !matches!(t.get("place"), Some(J::Bool(true))) {
+                            c.schema(key(&tp, "place"), format!("{} must be true when present", key(&tp, "place")));
+                        }
+                        if b.get("max").is_none() {
+                            c.schema(key(&tp, "place"), format!("{} needs bind.max (the vertical fraction)", key(&tp, "place")));
+                        }
+                    }
+                });
+                if b.get("value").is_none() {
+                    c.schema(&tp, format!("{tp} needs a value"));
+                }
+            }
             if b.get("value").is_none() && b.get("visibleWhen").is_none() {
                 c.schema(&p, format!("{p} needs a value or a visibleWhen"));
             }
@@ -756,6 +782,7 @@ impl<'a> Checker<'a> {
                 && b.get("opacity").is_none()
                 && b.get("lit").is_none()
                 && b.get("timed").is_none()
+                && b.get("transform").is_none()
                 && !type_is_progress
             {
                 c.schema(
