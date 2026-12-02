@@ -29,3 +29,12 @@ codegen-units = 1
 panic = "abort"
 
 [workspace]
+
+# See the root Cargo.toml: RAA_PROFILE=dev selects it.
+[profile.wasm-dev]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+panic = "abort"

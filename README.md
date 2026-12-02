@@ -97,3 +97,7 @@ git config core.hooksPath scripts/hooks
 - [Public API v0](docs/API.md)
 - [Architecture notes for contributors](docs/ARCHITECTURE-notes.md)
 - Etcito software: [ETCITO LICENSE v1.1](LICENSE). See [Licensing](LICENSING.md) for examples and third-party material.
+
+## Development builds of the Rust/wasm bricks
+
+Development builds: `/root/nmc/tools/brick-build.sh raa [--out <dir>]` (profile `wasm-dev`: opt-level 2, no LTO, incremental; one shared locked cache in `/root/nmc/sandbox-cache/cargo/raa/target`, 40 GB cap for all repos; cold about 2 min, one-crate edit seconds). Release (`--profile release`, RAA_PROFILE=release) only for publishing and timing: a dev brick records `"profile":"dev"` (bricks.json) and the standalone/release paths refuse it. Never set a private `CARGO_TARGET_DIR` and never run a bare `cargo build` in a fresh checkout. Notes: /root/nmc/temp/build-cache/README.md

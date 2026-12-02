@@ -66,14 +66,15 @@ read -r PKG TARGET_DIR < <(printf '%s' "$META" | "$NODE" -e '
 [ -n "${PKG:-}" ] || exit 1
 CRATE_US="${PKG//-/_}"
 
-CARGO_ARGS=(build --profile wasm-release --target wasm32-unknown-unknown -p "$PKG")
+source "$(dirname "${BASH_SOURCE[0]}")/brick-profile.sh"
+CARGO_ARGS=(build --profile "$BRICK_PROFILE" --target wasm32-unknown-unknown -p "$PKG")
 if [ -n "$FEATURES" ]; then
   CARGO_ARGS+=(--features "$FEATURES")
 fi
 echo "== cargo ${CARGO_ARGS[*]}"
 cargo "${CARGO_ARGS[@]}"
 
-WASM="$TARGET_DIR/wasm32-unknown-unknown/wasm-release/$CRATE_US.wasm"
+WASM="$TARGET_DIR/wasm32-unknown-unknown/$BRICK_PROFILE/$CRATE_US.wasm"
 if [ ! -f "$WASM" ]; then
   echo "build-web.sh: expected wasm not found: $WASM (is $PKG a cdylib?)" >&2
   exit 1

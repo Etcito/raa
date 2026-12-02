@@ -32,6 +32,7 @@ NPM="${NPM:-npm}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+source "$ROOT/scripts/brick-profile.sh"
 PKG_DIR="$ROOT/packages/raa"
 DIST="$ROOT/dist"
 RELEASE="$ROOT/release"
@@ -42,6 +43,10 @@ if [ -n "$TAG" ] && [ "$TAG" != "v$VERSION" ]; then
   exit 1
 fi
 TGZ_NAME="etcito-raa-$VERSION.tgz"
+if [ -n "$TAG" ] && [ "$BRICK_PROFILE_LABEL" != release ]; then
+  echo "build-package.sh: --tag (a release) refuses RAA_PROFILE=$BRICK_PROFILE_LABEL: build with the release profile" >&2
+  exit 1
+fi
 
 # The wasm-bindgen CLI must match the wasm-bindgen crate pinned in Cargo.lock, or the glue
 # and the binary disagree. Fail before the (long) cargo build.
@@ -75,9 +80,11 @@ write_sizes() {
     const zlib = require("zlib");
     const crypto = require("crypto");
     const [file, rel, out] = process.argv.slice(1);
+    const profile = process.env.BRICK_PROFILE_LABEL;
     const buf = fs.readFileSync(file);
     const sizes = {
       wasm: rel,
+      profile,
       raw: buf.length,
       gzip: zlib.gzipSync(buf, { level: 9 }).length,
       sha256: crypto.createHash("sha256").update(buf).digest("hex"),
@@ -87,10 +94,10 @@ write_sizes() {
   ' "$1" "$2" "$3"
 }
 
-echo "== cargo build --profile wasm-release --target wasm32-unknown-unknown -p raa-js"
-cargo build --profile wasm-release --target wasm32-unknown-unknown -p raa-js
+echo "== cargo build --profile $BRICK_PROFILE --target wasm32-unknown-unknown -p raa-js"
+cargo build --profile "$BRICK_PROFILE" --target wasm32-unknown-unknown -p raa-js
 
-WASM="$TARGET_DIR/wasm32-unknown-unknown/wasm-release/raa_js.wasm"
+WASM="$TARGET_DIR/wasm32-unknown-unknown/$BRICK_PROFILE/raa_js.wasm"
 if [ ! -f "$WASM" ]; then
   echo "build-package.sh: expected wasm not found: $WASM" >&2
   exit 1

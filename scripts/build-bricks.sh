@@ -31,6 +31,7 @@ OUT_ARG="${OUT_ARG:-dist/bricks}"
 NODE="${NODE:-node}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source "$ROOT/scripts/brick-profile.sh"
 OUT="$("$NODE" -e 'console.log(require("path").resolve(process.argv[1]))' "$OUT_ARG")"
 case "$OUT" in
   "/" | "$ROOT" | "$ROOT/dist" | "$ROOT/dist/package" | "$ROOT/dist/package/raa" | \
@@ -60,11 +61,11 @@ RAA_STAGE="$ROOT/dist/package/raa"
   exit 1
 }
 
-echo "== cargo build --profile wasm-release --target wasm32-unknown-unknown -p raa-anim-js"
+echo "== cargo build --profile $BRICK_PROFILE --target wasm32-unknown-unknown -p raa-anim-js"
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | "$NODE" -e '
   console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory);')"
-cargo build --profile wasm-release --target wasm32-unknown-unknown -p raa-anim-js
-ANIM_WASM="$TARGET_DIR/wasm32-unknown-unknown/wasm-release/raa_anim_js.wasm"
+cargo build --profile "$BRICK_PROFILE" --target wasm32-unknown-unknown -p raa-anim-js
+ANIM_WASM="$TARGET_DIR/wasm32-unknown-unknown/$BRICK_PROFILE/raa_anim_js.wasm"
 [ -f "$ANIM_WASM" ] || { echo "build-bricks.sh: expected wasm not found: $ANIM_WASM" >&2; exit 1; }
 
 echo "== stage $OUT/{raa,raa-sdfm,raa-anim}"
@@ -98,12 +99,12 @@ WASM_GZIP_MAX=300000 BRICKS_WASM_BINDGEN="$PINNED" "$NODE" -e '
   const BRICKS = [
     { name: "raa", package: "@etcito/raa", dir: "raa", wasmGzipMax: null,
       source: { repository: "raa", path: "packages/raa", builder: "scripts/build-package.sh",
-        crate: "raa-js", profile: "wasm-release", target: "wasm32-unknown-unknown" } },
+        crate: "raa-js", profile: process.env.BRICK_PROFILE_LABEL, target: "wasm32-unknown-unknown" } },
     { name: "raa-sdfm", package: "@etcito/raa-sdfm", dir: "raa-sdfm", wasmGzipMax: null,
       source: { repository: "raa", path: "packages/raa-sdfm", builder: "copy" } },
     { name: "raa-anim", package: "@etcito/raa-anim", dir: "raa-anim", wasmGzipMax: MAX_GZIP,
       source: { repository: "raa", path: "packages/raa-anim", builder: "scripts/build-bricks.sh",
-        crate: "raa-anim-js", profile: "wasm-release", target: "wasm32-unknown-unknown" } },
+        crate: "raa-anim-js", profile: process.env.BRICK_PROFILE_LABEL, target: "wasm32-unknown-unknown" } },
   ];
 
   // index.d.ts references types/all.d.ts: sorted hand-written declarations, then the
@@ -171,7 +172,7 @@ WASM_GZIP_MAX=300000 BRICKS_WASM_BINDGEN="$PINNED" "$NODE" -e '
       wasm: wasm.length === 0 ? null : wasm.length === 1 ? wasm[0] : wasm };
   });
 
-  const manifest = { format: "raa.bricks", version: 1, wasmGzipMax: MAX_GZIP, bricks };
+  const manifest = { format: "raa.bricks", version: 1, profile: process.env.BRICK_PROFILE_LABEL, wasmGzipMax: MAX_GZIP, bricks };
   fs.writeFileSync(path.join(OUT, "bricks.json"), JSON.stringify(manifest, null, 2) + "\n");
   console.log(`bricks.json: ${bricks.map((brick) => `${brick.name} ${brick.version}`).join(", ")}`);
 ' "$OUT"

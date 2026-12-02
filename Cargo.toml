@@ -49,3 +49,16 @@ panic = "abort"
 # drops only DWARF; `strip = true` (symbols) also removed the names.
 strip = "debuginfo"
 debug = false
+
+# Development profile for the wasm bricks (RAA_PROFILE=dev scripts/build-*.sh): no LTO, many codegen units and
+# incremental compilation, so an edit rebuilds in about a minute. Same names and panic=abort as wasm-release; the page
+# stays usable for functional checks. NEVER publish or time a dev brick (bricks.json records "profile").
+[profile.wasm-dev]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+panic = "abort"
+strip = "debuginfo"
+debug = false

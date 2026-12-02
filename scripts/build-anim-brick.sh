@@ -17,12 +17,13 @@ done
 NODE="${NODE:-node}"
 case "$OUT_ARG" in /*) OUT="$OUT_ARG" ;; dist/anim-brick) OUT="$ROOT/dist/anim-brick" ;; *) OUT="$PWD/$OUT_ARG" ;; esac
 if [ -z "${RUSTC:-}" ] && command -v rustc >/dev/null; then RUSTC="$(command -v rustc)"; export RUSTC; fi
+source "$ROOT/scripts/brick-profile.sh"
 cd "$ROOT/bricks/anim"
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | "$NODE" -e '
   console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory);')"
-echo "== cargo build --profile wasm-release --target wasm32-unknown-unknown (bricks/anim)"
-cargo build --profile wasm-release --target wasm32-unknown-unknown
-WASM="$TARGET_DIR/wasm32-unknown-unknown/wasm-release/raa_anim_brick.wasm"
+echo "== cargo build --profile $BRICK_PROFILE --target wasm32-unknown-unknown (bricks/anim)"
+cargo build --profile "$BRICK_PROFILE" --target wasm32-unknown-unknown
+WASM="$TARGET_DIR/wasm32-unknown-unknown/$BRICK_PROFILE/raa_anim_brick.wasm"
 [ -f "$WASM" ] || { echo "build-anim-brick.sh: expected wasm not found: $WASM" >&2; exit 1; }
 "$NODE" --input-type=module - "$WASM" <<'JS'
 import { readFileSync } from 'node:fs';
@@ -42,4 +43,5 @@ console.log(`ABI check: ${funcs.size} functions, no import`);
 JS
 mkdir -p "$OUT"
 cp "$WASM" "$OUT/raa-anim.wasm"
-echo "build-anim-brick.sh: ok ($OUT/raa-anim.wasm)"
+echo "$BRICK_PROFILE_LABEL" > "$OUT/raa-anim.profile"
+echo "build-anim-brick.sh: ok ($OUT/raa-anim.wasm, profile $BRICK_PROFILE_LABEL)"
