@@ -11,7 +11,10 @@
 //!   pose;
 //! * translation track of a bone listed in `refBones`: scaled by `|rest_rig(bone).t| / |refBones[bone]|` (`s` when
 //!   either length is below 1e-6);
-//! * translation track of the pelvis bone or of the rig root: scaled by `s` (BEZIER handle offsets too);
+//! * translation track of the pelvis bone: with `refPelvisRest` (the reference rest LOCAL translation of the pelvis,
+//!   in the frame of the track values) `t = rest_rig(pelvis).t + s * (v - refPelvisRest)`, so the character keeps its
+//!   own rest pelvis offset and only the motion is scaled; without it `t = s * v`. BEZIER handle offsets times `s`;
+//! * translation track of the rig root: scaled by `s` (handles too);
 //! * translation track of any other bone: ignored, the bone keeps the rig's rest translation (its bone length);
 //! * rotation and scale tracks: untouched.
 //!
@@ -37,6 +40,9 @@ pub struct ClipRetarget {
     pub pelvis: Option<String>,
     /// Model-space rest height of the pelvis of the reference character, metres (> 0).
     pub ref_pelvis_height: JsonValue,
+    /// Reference rest local translation of the pelvis bone (same frame as its track values): the pelvis motion is
+    /// applied as an offset from it, keeping the character's own rest pelvis offset.
+    pub ref_pelvis_rest: Option<JsonValue>,
     /// Reference rest local translations of the bones whose translation the clip animates, sorted by name.
     pub ref_bones: Option<Vec<(String, JsonValue)>>,
 }
@@ -58,6 +64,9 @@ impl ClipRetarget {
             fields.push(("pelvis".into(), JsonValue::String(name.clone())));
         }
         fields.push(("refPelvisHeight".into(), self.ref_pelvis_height.clone()));
+        if let Some(v) = &self.ref_pelvis_rest {
+            fields.push(("refPelvisRest".into(), v.clone()));
+        }
         if let Some(bones) = &self.ref_bones {
             fields.push(("refBones".into(), JsonValue::Object(bones.clone())));
         }
@@ -168,7 +177,14 @@ pub(crate) fn parse_retarget(value: &JsonValue, rig: &Rig) -> Result<ClipRetarge
     let obj = fields(
         value,
         path,
-        &["mode", "refRig", "pelvis", "refPelvisHeight", "refBones"],
+        &[
+            "mode",
+            "refRig",
+            "pelvis",
+            "refPelvisHeight",
+            "refPelvisRest",
+            "refBones",
+        ],
     )?;
     match get(obj, "mode") {
         Some(JsonValue::String(mode)) if mode == RETARGET_SKELETON => {}
@@ -212,6 +228,13 @@ pub(crate) fn parse_retarget(value: &JsonValue, rig: &Rig) -> Result<ClipRetarge
         AnimError::new("clip.schema", "/retarget/refPelvisHeight", "missing field")
     })?;
     number(height, "/retarget/refPelvisHeight", true)?;
+    let ref_pelvis_rest = match get(obj, "refPelvisRest") {
+        None => None,
+        Some(v) => {
+            vec3(v, "/retarget/refPelvisRest")?;
+            Some(v.clone())
+        }
+    };
     let ref_bones = match get(obj, "refBones") {
         None => None,
         Some(JsonValue::Object(members)) => {
@@ -242,6 +265,7 @@ pub(crate) fn parse_retarget(value: &JsonValue, rig: &Rig) -> Result<ClipRetarge
         ref_rig,
         pelvis,
         ref_pelvis_height: height.clone(),
+        ref_pelvis_rest,
         ref_bones,
     })
 }
@@ -310,6 +334,10 @@ pub(crate) fn retarget_tracks(
     let s = retarget_scale(retarget, rig)?;
     let rest: Vec<LocalPose> = rig.local_rest_pose()?;
     let pelvis = retarget.pelvis_bone();
+    let pelvis_rest = match &retarget.ref_pelvis_rest {
+        Some(v) => Some(vec3(v, "/retarget/refPelvisRest")?),
+        None => None,
+    };
     for track in tracks.iter_mut() {
         if track.channel != Channel::Translation {
             continue;
@@ -317,6 +345,20 @@ pub(crate) fn retarget_tracks(
         let Some(bone) = rig.bones.iter().position(|b| b.name == track.bone) else {
             continue;
         };
+        if track.bone == pelvis
+            && let Some(reference) = pelvis_rest
+        {
+            // Offset from the reference rest, scaled, added to the character's own rest (its offset is kept).
+            let own = rest[bone].t;
+            for key in track.runtime.iter_mut() {
+                for c in 0..3 {
+                    key.v[c] = own[c] + s * (key.v[c] - reference[c]);
+                    key.hl[c] *= s;
+                    key.hr[c] *= s;
+                }
+            }
+            continue;
+        }
         let listed = retarget
             .ref_bones
             .as_ref()

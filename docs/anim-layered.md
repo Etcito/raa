@@ -52,13 +52,15 @@ stored source keys and canonical writing are unchanged.
 
 ```json
 "version": 3,
-"retarget": { "mode": "skeleton", "refRig": "soldier", "pelvis": "pelvis", "refPelvisHeight": 0.97,
-              "refBones": { "ik_foot_l": [0, 0.2, 0] } },
+"retarget": { "mode": "skeleton", "refRig": "mannequin", "pelvis": "pelvis", "refPelvisHeight": 0.921,
+              "refPelvisRest": [0, -0.0011, 0.9207], "refBones": { "ik_foot_l": [0, 0.2, 0] } },
 "meta": { "stride": 1.42, "speed": 1.6 }
 ```
 
 `mode` is `skeleton` (required); `refRig` (informational) and `pelvis` (default `pelvis`) are optional strings;
 `refPelvisHeight` (> 0, metres) is the model-space rest height (Y) of the pelvis on the reference character;
+`refPelvisRest` (optional, 3 numbers) is the reference rest LOCAL translation of the pelvis, in the frame of its track
+values (the pelvis bone's parent frame);
 `refBones` (optional, bone names of the rig) holds the reference rest local translations of the extra bones whose
 translation the clip animates (IK helpers). `meta.stride` (metres per cycle) and `meta.speed` (m/s), both optional and
 >= 0, are measured at the reference scale. Load-time rule (Unreal's `skeleton` translation mode):
@@ -66,7 +68,9 @@ translation the clip animates (IK helpers). `meta.stride` (metres per cycle) and
 * `s = H_rig / refPelvisHeight`, `H_rig` = model-space Y of the pelvis bone in the rig's rest pose;
 * translation track of a `refBones` bone: values and BEZIER handle offsets times `|rest_rig(bone).t| / |refBones[bone]|`
   (`s` when either length is below 1e-6);
-* translation track of the pelvis bone or of the rig root: times `s`;
+* translation track of the pelvis bone: with `refPelvisRest`, `t = rest_rig(pelvis).t + s * (v - refPelvisRest)` (the
+  character keeps its own rest pelvis offset, only the motion scales; handle offsets times `s`); without it `t = s * v`;
+* translation track of the rig root: times `s`;
 * translation track of any other bone: ignored, the bone keeps the rig's rest translation (its own bone length);
 * rotation and scale tracks: untouched.
 

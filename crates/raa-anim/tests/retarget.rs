@@ -151,3 +151,68 @@ fn refusals() {
     let e = code(clip(3, r#""meta":{"pace":1},"#));
     assert_eq!((e.code, e.path.as_str()), ("clip.schema", "/meta/pace"));
 }
+
+/// A pelvis-only `humanoid` rig with the pelvis rest local translation `t` (Z-up root like the game rigs).
+fn pelvis_rig(t: [f32; 3]) -> String {
+    format!(
+        r#"{{"format":"raa.rig","version":1,"name":"humanoid","bones":[
+  {{"name":"root","parent":null,"rest":{{"t":[0,0,0],"r":[-0.7071067811865476,0,0,0.7071067811865476],"s":[1,1,1]}}}},
+  {{"name":"pelvis","parent":"root","rest":{{"t":[{},{},{}],"r":[0,0,0,1],"s":[1,1,1]}}}}]}}"#,
+        t[0], t[1], t[2]
+    )
+}
+
+fn pelvis_clip(rest: &str) -> String {
+    format!(
+        r#"{{"format":"raa.clip","version":3,"name":"bob","rig":"humanoid","lengthTicks":10,"loop":true,"rootMotion":"none",
+"retarget":{{"mode":"skeleton","refPelvisHeight":1{rest}}},
+"tracks":[{{"bone":"pelvis","channel":"translation","keys":[{{"tick":0,"v":[0,0.02,1],"interp":"LINEAR"}},{{"tick":5,"v":[0.01,0.02,0.95],"interp":"BEZIER","hl":[-1,0,0,0.02],"hr":[1,0,0,-0.02]}},{{"tick":10,"v":[0,0.02,1],"interp":"LINEAR"}}]}}],"events":[]}}"#
+    )
+}
+
+#[test]
+fn ref_pelvis_rest_keeps_each_rig_rest_offset_and_scales_the_motion() {
+    // Reference: pelvis rest [0, 0.02, 1]. Target: 0.8 tall, its pelvis 0.05 aside and 0.06 forward of the reference.
+    let reference = Rig::load(&pelvis_rig([0.0, 0.02, 1.0])).unwrap();
+    let target = Rig::load(&pelvis_rig([0.05, 0.08, 0.8])).unwrap();
+    let text = pelvis_clip(r#","refPelvisRest":[0,0.02,1]"#);
+    let a = Clip::load(&text, &reference).unwrap();
+    let b = Clip::load(&text, &target).unwrap();
+    assert!((b.retarget_scale - 0.8).abs() < 1e-6);
+    for tick in 0..=10 {
+        let ta = a.pose_at(&reference, tick).unwrap().local[1].t;
+        let tb = b.pose_at(&target, tick).unwrap().local[1].t;
+        // The reference plays the clip unchanged; the target keeps its own rest and gets the motion times s.
+        let expected = [
+            0.05 + 0.8 * (ta[0] - 0.0),
+            0.08 + 0.8 * (ta[1] - 0.02),
+            0.8 + 0.8 * (ta[2] - 1.0),
+        ];
+        for c in 0..3 {
+            assert!(
+                (tb[c] - expected[c]).abs() < 1e-5,
+                "tick {tick}: {tb:?} vs {expected:?}"
+            );
+        }
+    }
+    // At rest-valued keys the target pelvis sits exactly at its own rest: no shift of the mesh.
+    let t0 = b.pose_at(&target, 0).unwrap().local[1].t;
+    assert!(
+        (t0[0] - 0.05).abs() < 1e-6 && (t0[1] - 0.08).abs() < 1e-6 && (t0[2] - 0.8).abs() < 1e-6
+    );
+    // Without refPelvisRest the old rule stays: t = s * v (the rest offset is lost).
+    let plain = Clip::load(&pelvis_clip(""), &target).unwrap();
+    let t0 = plain.pose_at(&target, 0).unwrap().local[1].t;
+    assert!((t0[1] - 0.016).abs() < 1e-6 && (t0[2] - 0.8).abs() < 1e-6);
+    // Canonical writing keeps the field; a malformed one is refused.
+    assert!(a.to_canonical_json().contains("\"refPelvisRest\""));
+    assert_eq!(
+        Clip::load(&text, &target).unwrap().to_canonical_json(),
+        a.to_canonical_json()
+    );
+    let e = Clip::load(&pelvis_clip(r#","refPelvisRest":[0,1]"#), &target).unwrap_err();
+    assert_eq!(
+        (e.code, e.path.as_str()),
+        ("clip.retarget", "/retarget/refPelvisRest")
+    );
+}
