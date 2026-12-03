@@ -583,6 +583,7 @@ impl Engine {
         // Pipelines made while a frame records are frame-path ones (lazy passes, material
         // variants): the async mode lets their passes skip while they compile.
         wgpu::webgpu::async_pipelines::set_in_frame(true);
+        raa_core::begin_frame_variants();
         let result = self
             .runtime
             .as_mut()

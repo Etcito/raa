@@ -34,7 +34,7 @@ impl Engine {
     }
 
     /// `{enabled, pending, pendingInstall, createdAsync, createdSync, forcedSync, failed, skippedDraws,
-    /// skippedDispatches, maxCompileMs}`: `pending` pipelines are still compiling,
+    /// skippedDispatches, maxCompileMs, deferredDraws, variantBudget}`: `pending` pipelines are still compiling,
     /// `pendingInstall` of them were made outside a frame (render graph / feature install):
     /// wait for those before rendering, a pass may use its pipeline once (a bake). The skip
     /// counters and `maxCompileMs` count since the last `resetPipelineCounters()`.
@@ -56,6 +56,8 @@ impl Engine {
             (s.skipped_dispatches as f64).into(),
         );
         put(&o, "maxCompileMs", s.max_compile_ms.into());
+        put(&o, "deferredDraws", (raa_core::deferred_draws() as f64).into());
+        put(&o, "variantBudget", raa_core::variant_budget().into());
         let labels = js_sys::Array::new();
         for label in async_pipelines::skipped_labels() {
             labels.push(&label.into());
@@ -68,6 +70,16 @@ impl Engine {
     #[wasm_bindgen(js_name = resetPipelineCounters)]
     pub fn reset_pipeline_counters(&self) {
         async_pipelines::reset_counters();
+        raa_core::reset_deferred_draws();
+    }
+
+    /// New material variants composed per frame while pipelines are created asynchronously
+    /// (default 1; 0 = no limit). Past it a variant's draws are skipped for that frame
+    /// (`pipelineStats().deferredDraws`) and a later frame composes it, so no frame composes a
+    /// dozen 100-180 KB variants at once.
+    #[wasm_bindgen(js_name = setVariantBudget)]
+    pub fn set_variant_budget(&self, per_frame: u32) {
+        raa_core::set_variant_budget(per_frame);
     }
 
     /// Pipeline warm-up: while on, the camera selection draws every instance (no frustum

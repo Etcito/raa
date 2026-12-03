@@ -1,5 +1,4 @@
 //! Vertex and edge compute. Pose ownership and FeaturePass scheduling live above this API.
-use std::collections::BTreeSet;
 
 use crate::SkinMesh;
 use raa_core::{GpuContext, Lazy, RaaError, wgpu};
@@ -22,13 +21,10 @@ impl SkinVertexInputs {
     pub fn new(gpu: &GpuContext, mesh: &SkinMesh) -> Result<Self, RaaError> {
         gpu.ensure_live()?;
         let bytes = Self::bytes(mesh);
-        let mut set = BTreeSet::new();
-        for tri in mesh.rest.base.indices.as_chunks::<3>().0 {
-            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                set.insert((a.min(b), a.max(b)));
-            }
-        }
-        let pairs: Vec<u32> = set.into_iter().flat_map(|(a, b)| [a, b]).collect();
+        let pairs: Vec<u32> = unique_edges(&mesh.rest.base.indices)
+            .into_iter()
+            .flat_map(|key| [(key >> 32) as u32, key as u32])
+            .collect();
         let pair_bytes: Vec<_> = pairs.iter().flat_map(|i| i.to_le_bytes()).collect();
         // A plain buffer plus a queue write, never `create_buffer_init`: its mapped-at-creation
         // path panics when the browser has already lost the device (the lobby rebuild's skin
@@ -58,8 +54,15 @@ impl SkinVertexInputs {
 
     /// Little-endian 64-byte records matching binding 0 of [`SKIN_WGSL`].
     pub fn bytes(mesh: &SkinMesh) -> Vec<u8> {
-        let mut rest = mesh.rest.clone();
-        rest.ensure_tangents();
+        let generated;
+        let rest = if mesh.rest.uvs.is_some() && mesh.rest.tangents.is_none() {
+            let mut copy = mesh.rest.clone();
+            copy.ensure_tangents();
+            generated = copy;
+            &generated
+        } else {
+            &mesh.rest
+        };
         let (mut s0, mut s1, mut joints, mut weights) = (vec![], vec![], vec![], vec![]);
         rest.write_stream0_bytes(&mut s0);
         rest.write_stream1_bytes(&mut s1);
@@ -288,4 +291,19 @@ impl SkinVertexKernel {
         pass.set_bind_group(0, binding, &[]);
         pass.dispatch_workgroups(edges.div_ceil(64), 1, 1);
     }
+}
+
+/// The undirected edges of a triangle list as `min << 32 | max`, ascending: the order of the
+/// `BTreeSet<(min, max)>` this replaced (a sorted vector is several times faster on a
+/// 350k-vertex character).
+pub fn unique_edges(indices: &[u32]) -> Vec<u64> {
+    let mut keys = Vec::with_capacity(indices.len());
+    for tri in indices.as_chunks::<3>().0 {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            keys.push((u64::from(a.min(b)) << 32) | u64::from(a.max(b)));
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys
 }

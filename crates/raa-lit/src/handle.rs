@@ -1329,6 +1329,12 @@ impl LitShared {
         key: &VariantKey,
         spec: &PipelineSpec,
     ) -> Result<wgpu::RenderPipeline, RaaError> {
+        if DEFERRABLE.with(|d| d.get())
+            && !self.composed.borrow().contains_key(key)
+            && !raa_core::take_variant_build()
+        {
+            return Err(deferred_variant());
+        }
         let wgsl = self.composed_source(key)?;
         // Full source equality guards the hash lookup. Registration ids are not shader state.
         let content_key = (wgsl.clone(), spec.clone());
@@ -1340,7 +1346,13 @@ impl LitShared {
         let module = if let Some(module) = modules.get(&wgsl) {
             module.clone()
         } else {
-            Composer::validate(&wgsl).map_err(shader_error)?;
+            // On the asynchronous frame path the browser validates the module off this thread: a
+            // refused module fails its pipeline's asynchronous creation (logged, counted, its
+            // draws skipped). naga's parse and validation of a 100-180 KB variant here held
+            // the frame for tens of milliseconds per variant.
+            if !raa_core::skip_module_validation() {
+                Composer::validate(&wgsl).map_err(shader_error)?;
+            }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("raa.lit.variant"),
                 source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()),
@@ -2076,6 +2088,32 @@ impl LitHandle {
         memo.pipeline(key, spec, || s.pipeline_for(gpu, key, spec))
     }
 
+    /// [`pipeline_memo`](Self::pipeline_memo), or `None` when the variant is new and this
+    /// frame's variant budget is spent ([`raa_core::take_variant_build`]): the caller skips
+    /// the draw and counts it ([`raa_core::note_deferred_draw`]); a later frame composes it.
+    pub fn pipeline_memo_deferred(
+        &self,
+        gpu: &GpuContext,
+        key: VariantKey,
+        spec: &PipelineSpec,
+        memo: &mut DrawMemo,
+    ) -> Result<Option<wgpu::RenderPipeline>, RaaError> {
+        deferrable(|| self.pipeline_memo(gpu, key, spec, memo))
+    }
+
+    /// [`pipeline_for_draw_memo`](Self::pipeline_for_draw_memo), or `None` like
+    /// [`pipeline_memo_deferred`](Self::pipeline_memo_deferred).
+    pub fn pipeline_for_draw_memo_deferred(
+        &self,
+        gpu: &GpuContext,
+        mesh: MeshId,
+        key: VariantKey,
+        spec: &PipelineSpec,
+        memo: &mut DrawMemo,
+    ) -> Result<Option<wgpu::RenderPipeline>, RaaError> {
+        deferrable(|| self.pipeline_for_draw_memo(gpu, mesh, key, spec, memo))
+    }
+
     /// [`pipeline_for_draw`](Self::pipeline_for_draw) remembered in `memo`.
     pub fn pipeline_for_draw_memo(
         &self,
@@ -2755,6 +2793,35 @@ impl LitHandle {
     /// A copy of material `id` of the library, if it exists.
     pub fn material_record(&self, id: MaterialId) -> Option<SurfaceMaterial> {
         self.shared.borrow().materials.get(id).cloned()
+    }
+}
+
+
+thread_local! {
+    /// Set while a draw resolves its pipeline through a `*_deferred` method.
+    static DEFERRABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+const DEFERRED_VARIANT: &str = "pipeline.deferred_variant";
+
+fn deferred_variant() -> RaaError {
+    RaaError::FrameGraph {
+        code: DEFERRED_VARIANT,
+        message: "new material variant left for a later frame (variant budget spent)".into(),
+    }
+}
+
+/// Runs `resolve` with new variants subject to the frame's budget; a deferred variant is `None`.
+fn deferrable(
+    resolve: impl FnOnce() -> Result<wgpu::RenderPipeline, RaaError>,
+) -> Result<Option<wgpu::RenderPipeline>, RaaError> {
+    let previous = DEFERRABLE.with(|d| d.replace(true));
+    let result = resolve();
+    DEFERRABLE.with(|d| d.set(previous));
+    match result {
+        Ok(pipeline) => Ok(Some(pipeline)),
+        Err(RaaError::FrameGraph { code: DEFERRED_VARIANT, .. }) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

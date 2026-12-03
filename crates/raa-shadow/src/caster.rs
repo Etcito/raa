@@ -521,8 +521,17 @@ impl Casters {
                     msaa: 1,
                     flags,
                 };
-                let pipeline =
-                    lit.pipeline_for_draw_memo(gpu, d.mesh, key, self.specs.get(flags), &mut memo)?;
+                let Some(pipeline) = lit.pipeline_for_draw_memo_deferred(
+                    gpu,
+                    d.mesh,
+                    key,
+                    self.specs.get(flags),
+                    &mut memo,
+                )?
+                else {
+                    raa_core::note_deferred_draw();
+                    continue;
+                };
                 memo.set_pipeline(pass, &pipeline);
                 let instances = d.first_instance..d.first_instance.saturating_add(d.instance_count);
                 pass.draw_indexed(indices, 0, instances);

@@ -220,8 +220,15 @@ impl Engine {
     #[wasm_bindgen(js_name = addMesh)]
     pub fn add_mesh(&mut self, desc: JsValue) -> Result<u32, JsValue> {
         self.with_state(|gpu, st| {
-            let mesh = mesh_desc(st, &desc)?;
-            let skin = js::skin_desc(&desc)?.to_skin(&mesh)?;
+            let mut mesh = mesh_desc(st, &desc)?;
+            let skin_desc = js::skin_desc(&desc)?;
+            // A skinned mesh's tangents are generated once here: the lit upload, the skin's rest
+            // view and its vertex inputs each generated them again on a copy of the mesh (the
+            // soldier's first pose spent ~160 ms there, on the main thread).
+            if skin_desc.joints.is_some() {
+                mesh.ensure_tangents();
+            }
+            let skin = skin_desc.to_skin(&mesh)?;
             let edges = mesh_edges(&desc, &mesh)?;
             let trace_vertex_colors = js::optional_bool(&desc, "traceVertexColors")?.unwrap_or(true);
             let lit = st.lit.upload(gpu, &mesh)?;
@@ -245,8 +252,15 @@ impl Engine {
     pub fn update_mesh(&mut self, id: u32, desc: JsValue) -> Result<(), JsValue> {
         self.with_state(|gpu, st| {
             let entry = st.mesh(id)?;
-            let mesh = mesh_desc(st, &desc)?;
-            let skin = js::skin_desc(&desc)?.to_skin(&mesh)?;
+            let mut mesh = mesh_desc(st, &desc)?;
+            let skin_desc = js::skin_desc(&desc)?;
+            // A skinned mesh's tangents are generated once here: the lit upload, the skin's rest
+            // view and its vertex inputs each generated them again on a copy of the mesh (the
+            // soldier's first pose spent ~160 ms there, on the main thread).
+            if skin_desc.joints.is_some() {
+                mesh.ensure_tangents();
+            }
+            let skin = skin_desc.to_skin(&mesh)?;
             let edges = mesh_edges(&desc, &mesh)?;
             let trace_vertex_colors = js::optional_bool(&desc, "traceVertexColors")?.unwrap_or(true);
             st.lit.update(gpu, entry.lit, &mesh)?;

@@ -464,8 +464,15 @@ impl FeaturePass for SkinPipelinePass {
 /// The rest view sizes: S1 stream 0, S10 stream 1, indices and 24 B per edge.
 fn rest_view(gpu: &GpuContext, skin: &SkinMesh, edges: u32) -> Result<RestMeshView, RaaError> {
     gpu.ensure_live()?;
-    let mut rest = skin.rest.clone();
-    rest.ensure_tangents();
+    let generated;
+    let rest = if skin.rest.uvs.is_some() && skin.rest.tangents.is_none() {
+        let mut copy = skin.rest.clone();
+        copy.ensure_tangents();
+        generated = copy;
+        &generated
+    } else {
+        &skin.rest
+    };
     let (mut stream0, mut stream1, mut index) = (Vec::new(), Vec::new(), Vec::new());
     rest.write_stream0_bytes(&mut stream0);
     rest.write_stream1_bytes(&mut stream1);

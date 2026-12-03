@@ -114,6 +114,13 @@ pub fn immediate<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Whether a pipeline created now would be created asynchronously while a frame records:
+/// the mode is on, no [`immediate`] scope is open and a frame records. A material variant made
+/// then may be left for a later frame (its draws skipped, counted in `skipped_draws`).
+pub fn defers_in_frame() -> bool {
+    enabled() && !IMMEDIATE.load(Relaxed) && IN_FRAME.load(Relaxed)
+}
+
 /// Whether new pipelines are created asynchronously.
 pub fn enabled() -> bool {
     ENABLED.load(Relaxed)

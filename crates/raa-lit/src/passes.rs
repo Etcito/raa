@@ -348,7 +348,12 @@ fn draw_lit<'a>(
                     pass.set_bind_group(1, lighting.bind_group(), &[]);
                     foliage_bound = false;
                 }
-                let pipeline = lit.pipeline_memo(gpu, key, specs.get(flags), &mut memo)?;
+                let Some(pipeline) =
+                    lit.pipeline_memo_deferred(gpu, key, specs.get(flags), &mut memo)?
+                else {
+                    raa_core::note_deferred_draw();
+                    continue;
+                };
                 memo.set_pipeline(pass, &pipeline);
             }
             let instances = d.first_instance..d.first_instance.saturating_add(d.instance_count);

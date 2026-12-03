@@ -808,15 +808,18 @@ pub(crate) fn edge_bytes(m: &AttributedMesh, edges: &[u32]) -> Vec<u8> {
 }
 
 fn triangle_edge_bytes(positions: &[[f32; 3]], indices: &[u32]) -> Vec<u8> {
-    let mut edges = std::collections::BTreeSet::new();
+    // Sorted `min << 32 | max` keys: the order of the BTreeSet of pairs this replaced, faster.
+    let mut edges = Vec::with_capacity(indices.len());
     for t in indices.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            edges.insert((a.min(b), a.max(b)));
+            edges.push((u64::from(a.min(b)) << 32) | u64::from(a.max(b)));
         }
     }
+    edges.sort_unstable();
+    edges.dedup();
     let mut bytes = Vec::with_capacity(edges.len() * 24);
-    for (a, b) in edges {
-        for i in [a, b] {
+    for key in edges {
+        for i in [(key >> 32) as u32, key as u32] {
             for x in positions[i as usize] {
                 bytes.extend_from_slice(&x.to_le_bytes());
             }

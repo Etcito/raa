@@ -134,3 +134,74 @@ mod tests {
         assert!(lazy.is_built());
     }
 }
+
+/// New material variants composed per recorded frame while pipelines are created
+/// asynchronously (0 = no limit). Composing one variant (a 100-180 KB module) costs the
+/// main thread tens of milliseconds; a frame that met a dozen new variants at once (a level's
+/// first frame, the hidden warm-up) held the page for 0.3-0.6 s. Past the budget the variant's
+/// draws are skipped for this frame, like the draws of a pipeline still compiling.
+static VARIANT_BUDGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static VARIANT_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Sets the per-frame budget of new material variants (0 = no limit).
+pub fn set_variant_budget(per_frame: u32) {
+    VARIANT_BUDGET.store(per_frame, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The per-frame budget of new material variants (0 = no limit).
+pub fn variant_budget() -> u32 {
+    VARIANT_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Starts a recorded frame's variant budget.
+pub fn begin_frame_variants() {
+    VARIANT_BUILDS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a new material variant may be composed now: always outside the asynchronous
+/// frame path (install, bakes, immediate scopes, native), else within the frame's budget.
+/// A `true` while deferring takes one unit of the budget.
+pub fn take_variant_build() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(target_arch = "wasm32")]
+    let deferring = wgpu::webgpu::async_pipelines::defers_in_frame();
+    #[cfg(not(target_arch = "wasm32"))]
+    let deferring = false;
+    let budget = VARIANT_BUDGET.load(Relaxed);
+    if !deferring || budget == 0 {
+        return true;
+    }
+    VARIANT_BUILDS.fetch_add(1, Relaxed) < budget
+}
+
+static DEFERRED_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts a draw skipped because its variant was left for a later frame.
+pub fn note_deferred_draw() {
+    DEFERRED_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Draws skipped because their variant was left for a later frame, since the last
+/// [`reset_deferred_draws`]: a host warm-up renders the next frame at once while it is not 0.
+pub fn deferred_draws() -> u64 {
+    DEFERRED_DRAWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Clears [`deferred_draws`].
+pub fn reset_deferred_draws() {
+    DEFERRED_DRAWS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether shader modules may skip the main-thread naga validation: they are created on the
+/// asynchronous frame path, where a module the browser refuses fails its pipeline's
+/// asynchronous creation (logged, counted in `failed`, its draws skipped) instead.
+pub fn skip_module_validation() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::webgpu::async_pipelines::defers_in_frame()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}

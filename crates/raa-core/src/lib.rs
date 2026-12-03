@@ -21,7 +21,11 @@ pub use graph::{
     ResourceId, TargetDesc, TargetSize,
 };
 pub use handle::{Handle, Pool};
-pub use lazy::{Lazy, immediate_pipelines, lazy_compute_pipeline, per_frame_pipelines};
+pub use lazy::{
+    Lazy, begin_frame_variants, deferred_draws, immediate_pipelines, lazy_compute_pipeline, note_deferred_draw,
+    per_frame_pipelines, reset_deferred_draws, set_variant_budget, skip_module_validation, take_variant_build,
+    variant_budget,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use offscreen::OffscreenTarget;
 pub use offscreen::non_empty;
