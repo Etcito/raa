@@ -74,3 +74,35 @@ The value lives in the host; the widgets only report (bindings in `crates/raa-js
 - `uiCoreInput('capture', code)` hands the next key to the capturing keycapture (`change` then `capture` off); `''` or a
   `back` input cancels (`capture` off, no `back`). While capturing, nav, activate and pointer presses are swallowed.
 - `uiCoreCapturing()`: the capturing widget id or undefined. Typings: `packages/raa/types/m40-ui.d.ts`.
+
+## Glyph cache export / import (spec, not implemented)
+Why: the first `uiCoreWarmup` of a screen generates every MSDF glyph of its texts in wasm on the main thread (46 glyphs of the
+title took 1.0-1.3 s; the HUD and option screens several seconds more, spread over the menus). The glyphs of a document's
+static texts never change for a given set of fonts and options, so they are generated once at build time and loaded.
+
+API (raa-ui-core + `crates/raa-js/src/api/m41_ui_core.rs`, typings in `packages/raa/types/m40-ui.d.ts`):
+- `uiCoreCacheKey(): string`: a stable hash over what decides the bitmaps: the generator version (a constant bumped with any
+  change of `msdf.rs`), `MsdfOptions` (`emPx`, `rangePx`), the atlas page size, and per font the hash of its parsed outline
+  bytes (the TTF/WOFF2-inflated bytes, family and weight). Text is not part of it.
+- `uiCoreCacheExport(screens?: string[]): Uint8Array`: the glyph entries the document's texts of `screens` (default all) need,
+  one record per (font, glyph index): bitmap size, origin, `pxPerUnit` and the RGB8 data, in the order of first use. A text
+  set hash (`sha256` of the sorted (font, char) list) is stored in the header next to the cache key. Pages are not exported:
+  the importer packs entries into its own pages, so the same cache serves any page size or glyph order at runtime.
+- `uiCoreCacheImport(bytes: Uint8Array): { glyphs: number, skipped: number }`: validates the header (magic, version,
+  cache key; a different key imports nothing and returns `skipped = all`, never throws), then inserts each entry through the
+  same path as `GlyphAtlas::ensure` after its `generate` (so `has()` is true, packing, dirty rects and uploads are unchanged).
+  Called after `uiCoreCreate` and before `uiCoreWarmup`; `warm_work` then finds the glyphs present and generates nothing.
+  Glyphs not in the cache (key-capture labels, stepper option texts, runtime strings) fall back to generation as today
+  (`glyphBudget` per frame), so the cache is an acceleration only and a miss is not an error.
+- Node side: the export runs the same wasm in Node without a GPU (`UiCore` is pure Rust; the brick sink is stubbed by a
+  `LowerSink` that drops uploads), exposed as `uiCoreCacheBuild({doc, assets, fonts}, screens?) -> Uint8Array`, so a build
+  script needs no browser.
+
+Hosts (sdfm; not part of raa):
+- `scripts/build-standalone.mjs` builds one cache file per UI document and language (`ui/glyphs.<lang>.bin`), next to the
+  fonts; the manifest/`index.json` lists it. The page reads it in the same parallel batch as the fonts and imports it between
+  `uiCoreCreate` and the first warm-up; a key mismatch (brick updated after the build) is ignored.
+- The editor hub caches the same file under the game's cache folder, keyed by `uiCoreCacheKey()` + the text-set hash of the
+  document, and rebuilds it when a UI document, language file or font changes.
+- Expected result: the title's 1.2 s synchronous generation disappears (import is a memcpy per glyph plus the same upload) and
+  "all screens warm" finishes in the first seconds instead of 10-14 s.
