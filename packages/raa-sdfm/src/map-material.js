@@ -43,6 +43,18 @@ const MASKS_FALLBACK = `${MASKS_STRUCT}(0.5, 1.0, 1.0, 0.0, 1.0)`;
 /** The masks of options.maskTexture: the texture id is the material data word at `word`, the atlas uv is the mesh uv. */
 const MASKS_FROM_TEXTURE = (word) => `sdfm_texture_masks(raa_material_word(${word}), in.uv)`;
 
+/**
+ * The masks of the shared (options.dataConstants) form: the material data word at `word` holds the mask texture id plus
+ * one, 0 = no mask texture (MAMA's neutral masks). Every material of a graph shape then has the same text, masked or not.
+ */
+const MASKS_FROM_WORD = (word) => `sdfm_word_masks(raa_material_word(${word}), in.uv)`;
+const WORD_MASKS_WGSL = /* wgsl */ `
+fn sdfm_word_masks(w: u32, uv: vec2<f32>) -> ${MASKS_STRUCT} {
+  if (w == 0u) { return ${MASKS_STRUCT}(0.5, 1.0, 1.0, 0.0, 1.0); }
+  return sdfm_texture_masks(w - 1u, uv);
+}
+`;
+
 /** options.maskTexture checked: a texture id (Engine.addTexture) or undefined. */
 function maskTextureOf(options, fail) {
   const t = options?.maskTexture;
@@ -68,17 +80,30 @@ const CONSTANT_READ = /extra_words\s*\[\s*b\s*\+\s*(\d+)u?\s*\]/g;
 
 /**
  * `text` with every `extra_words[i]` read (MAMA's binding 7: the graph's constants at `b`, the image pages they point to)
- * replaced by `fn(i)`, a read of RAA material data words. Nested and balanced indices are kept.
+ * replaced by `fn(i)`, a read of RAA material data words. Nested and balanced indices are kept; comments (line and nested
+ * block comments) are left byte for byte.
  */
 export function wordReads(text, fn) {
-  let out = '', at = 0;
-  for (const m of text.matchAll(/\bextra_words\s*\[/g)) {
-    if (m.index < at) continue;
-    let depth = 1, i = m.index + m[0].length;
-    for (; i < text.length && depth > 0; i++) depth += text[i] === '[' ? 1 : text[i] === ']' ? -1 : 0;
-    if (depth > 0) break;
-    out += `${text.slice(at, m.index)}${fn}(${wordReads(text.slice(m.index + m[0].length, i - 1), fn)})`;
-    at = i;
+  let out = '', at = 0, i = 0;
+  while (i < text.length) {
+    if (text.startsWith('//', i)) { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end; continue; }
+    if (text.startsWith('/*', i)) {
+      let depth = 1; i += 2;
+      while (i < text.length && depth > 0) {
+        if (text.startsWith('/*', i)) { depth++; i += 2; } else if (text.startsWith('*/', i)) { depth--; i += 2; } else i++;
+      }
+      continue;
+    }
+    const m = /^extra_words\s*\[/.exec(text.slice(i, i + 64));
+    if (m && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))) {
+      let depth = 1, j = i + m[0].length;
+      for (; j < text.length && depth > 0; j++) depth += text[j] === '[' ? 1 : text[j] === ']' ? -1 : 0;
+      if (depth > 0) break;
+      out += `${text.slice(at, i)}${fn}(${wordReads(text.slice(i + m[0].length, j - 1), fn)})`;
+      at = i = j;
+      continue;
+    }
+    i++;
   }
   return out + text.slice(at);
 }
@@ -145,7 +170,11 @@ fn sdfm_footprint(in: MaterialInput) -> f32 {
  *
  * @param {{ name: string, key: string, body: string, helpers: { id: string, wgsl: string }[],
  *   constants: number[], fields: string[], cel?: boolean, pages?: number[] }} m MamaMaterial
- * @param {{cel?: boolean, pagesBase?: number}} [options] Host override; cel:true sets the surface option (material flag 128).
+ * @param {{cel?: boolean, pagesBase?: number, maskTexture?: number, dataConstants?: boolean}} [options] Host override; cel:true sets the surface option (material flag 128).
+ * `dataConstants` (the shared form): the constants are RAA material data words like a paged material's, followed by one
+ * mask word (the mask texture id + 1, 0 = neutral masks; `maskWord` is its index), so the text depends only on the graph
+ * shape: every material of a shape shares one function and its pipelines, masked or not (`sdfm.w<hash>`); the host places
+ * `words` (Engine.addMaterialData) and names their base as `desc.data`.
  * `tintMode` is 'graph' when the MAMA WGSL reads `mat_instance_tint` (only the S23 `input.player_color` node emits
  * it): RAA then skips the post-material tint multiply. Otherwise it is 'multiply'.
  * A material with `pages` (it samples image pages, MAMA graphPagesOfDoc) needs `options.pagesBase` and returns `words`:
@@ -167,7 +196,7 @@ export function mapMaterial(m, options = {}) {
   if (new Set(m.fields).size !== m.fields.length) fail('duplicate MaterialFull field');
   const pages = materialPages(m, fail);
   const maskTexture = maskTextureOf(options, fail);
-  if (pages.length > 0) return mapPagedMaterial(m, pages, options, fail);
+  if (pages.length > 0 || options.dataConstants === true) return mapPagedMaterial(m, pages, options, fail);
 
   const n = m.constants.length;
   const rewrite = (text) => text
@@ -238,9 +267,17 @@ export function mapMaterial(m, options = {}) {
  * by every material with the same graph structure.
  */
 function mapPagedMaterial(m, pages, options, fail) {
-  const pagesBase = pagesBaseOf(options, fail);
+  const pagesBase = pages.length > 0 ? pagesBaseOf(options, fail) : 0;
   const maskTexture = maskTextureOf(options, fail);
+  // The shared form always has its mask word (0 = neutral) and reads it only when the graph reads a mask (mk.).
+  const shared = options.dataConstants === true;
   const n = m.constants.length;
+  if (pages.length === 0) {
+    // No image pages: every binding-7 read is one of the graph's constants (as the inlined form checks); a helper reading
+    // binding 7 reads an atlas this material does not have.
+    for (const [read, k] of m.body.matchAll(CONSTANT_READ)) if (Number(k) >= n) fail(`'${read}' reads past the ${n} constant words`);
+    for (const h of m.helpers) if (tokens(h.wgsl).includes('extra_words')) fail(`'extra_words' (a binding-7 read that is not a constant of this graph)`);
+  }
   const rewrite = (text) => wordReads(text, 'sdfm_word')
     .replace(/\bMaterialFull\b/g, FULL_STRUCT)
     .replace(/\bMatMasks\b/g, MASKS_STRUCT);
@@ -258,8 +295,12 @@ function mapPagedMaterial(m, pages, options, fail) {
   const fields = m.fields.map((f) => `${f}: ${MAMA_FIELD_TYPES[f]}`).join(', ');
   const copied = m.fields.filter((f) => OUTPUT_TYPES[f] === MAMA_FIELD_TYPES[f]);
   const dropped = m.fields.filter((f) => !copied.includes(f));
+  const readsMasks = [body, ...helpers].some((text) => { const t = tokens(text); return t.some((x, i) => x === 'mk' && t[i + 1] === '.'); });
+  const masks = shared
+    ? (readsMasks ? MASKS_FROM_WORD(`raa_material_data_base(in.record) + ${n}u`) : MASKS_FALLBACK)
+    : (maskTexture === undefined ? MASKS_FALLBACK : MASKS_FROM_TEXTURE(`raa_material_data_base(in.record) + ${n}u`));
   const wgsl = [
-    '// sdfm graph with image pages (constants and pages in material data words)',
+    shared ? '// sdfm graph (constants, pages and mask texture in material data words)' : '// sdfm graph with image pages (constants and pages in material data words)',
     `struct ${FULL_STRUCT} { ${fields} }`,
     MASKS_DECL,
     'fn sdfm_word(i: u32) -> u32 { return raa_material_word(i); }',
@@ -270,10 +311,10 @@ function mapPagedMaterial(m, pages, options, fail) {
     body.replace(/\s+$/, ''),
     '}',
     '',
-    ...(maskTexture === undefined ? [] : [TEXTURE_MASKS_WGSL]),
+    ...(shared ? (readsMasks ? [TEXTURE_MASKS_WGSL, WORD_MASKS_WGSL] : []) : (maskTexture === undefined ? [] : [TEXTURE_MASKS_WGSL])),
     'fn material_main(in: MaterialInput) -> MaterialOutput {',
     ...(footprint ? ['  mat_footprint = sdfm_footprint(in);'] : []),
-    `  let m = ${GRAPH_FN}(raa_material_data_base(in.record), in.position, in.local_position, in.normal, ${maskTexture === undefined ? MASKS_FALLBACK : MASKS_FROM_TEXTURE(`raa_material_data_base(in.record) + ${n}u`)});`,
+    `  let m = ${GRAPH_FN}(raa_material_data_base(in.record), in.position, in.local_position, in.normal, ${masks});`,
     '  var out = raa_default_output(in);',
     ...copied.map((f) => `  out.${f} = m.${f};`),
     '  return out;',
@@ -284,14 +325,14 @@ function mapPagedMaterial(m, pages, options, fail) {
   if (forbidden) fail(`'${forbidden}' is forbidden in a material function (S11)`);
   const bytes = new TextEncoder().encode(wgsl).length;
   if (bytes > MAX_BYTES) fail(`'${bytes} bytes' exceeds the ${MAX_BYTES}-byte limit`);
-  const words = new Uint32Array(n + (maskTexture === undefined ? 0 : 1));
+  const words = new Uint32Array(n + (shared || maskTexture !== undefined ? 1 : 0));
   words.set(Uint32Array.from(m.constants, (w) => w >>> 0));
   for (const i of pages) words[i] = (words[i] + pagesBase) >>> 0;
-  if (maskTexture !== undefined) words[n] = maskTexture >>> 0;
-  const functionName = `sdfm.p${textHash(wgsl)}`;
+  if (maskTexture !== undefined) words[n] = shared ? (maskTexture + 1) >>> 0 : maskTexture >>> 0;
+  const functionName = `sdfm.${shared ? 'w' : 'p'}${textHash(wgsl)}`;
   const cel = (options.cel ?? m.cel) === true;
   return { functionName, wgsl, desc: { function: functionName, blend: 'opaque', ...(cel ? { cel: true } : {}) }, dropped, tintMode, words,
-    ...(maskTexture === undefined ? {} : { maskWord: n }) };
+    ...(shared || maskTexture !== undefined ? { maskWord: n } : {}) };
 }
 
 /** Checks the MamaMaterial shape; returns its name. */

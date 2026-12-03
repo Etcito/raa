@@ -157,3 +157,42 @@ test('mapMaterial: options.maskTexture reads the masks from the texture at the m
   assert.ok(plain.wgsl.includes('SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0));'), 'without a texture: the neutral masks');
   assert.throws(() => mapMaterial(m, { maskTexture: 1.5 }), SdfmError);
 });
+
+test('mapMaterial: options.dataConstants shares one function per graph shape (constants and mask id are data words)', () => {
+  const m = fixture('compiled-unmappable');
+  // Same graph, other constants (another colour): one function text, two data blocks.
+  const other = { ...m, key: 'f'.repeat(64), constants: m.constants.map((w, i) => (i === 0 ? (w ^ 0x00010000) >>> 0 : w)) };
+  const a = mapMaterial(m, { dataConstants: true }), b = mapMaterial(other, { dataConstants: true });
+  assert.equal(a.functionName, b.functionName);
+  assert.equal(a.wgsl, b.wgsl);
+  assert.match(a.functionName, /^sdfm\.w[0-9a-f]{16}$/);
+  assert.ok(!a.wgsl.includes('SDFM_K'), 'no inlined constants');
+  assert.ok(a.wgsl.includes('raa_material_word('), 'constants read as material data words');
+  assert.deepEqual(Array.from(a.words), [...m.constants, 0], 'the constants, then the mask word (0 = neutral)');
+  assert.equal(a.maskWord, m.constants.length);
+  assert.notDeepEqual(Array.from(a.words), Array.from(b.words));
+  assert.equal(a.desc.function, a.functionName);
+  // A graph that reads no mask: the mask word is never read, a mask texture changes only the data.
+  const masked = mapMaterial(m, { dataConstants: true, maskTexture: 0 });
+  assert.equal(masked.wgsl, a.wgsl);
+  assert.equal(masked.words[masked.maskWord], 1, 'texture id 0 is stored as 1');
+  assert.ok(!a.wgsl.includes('sdfm_word_masks'));
+  // A graph that reads a mask: the same text with or without a texture; the word selects it (0 = neutral fallback).
+  const worn = { ...m, body: m.body.replace(/return\s+MaterialFull\s*\(/, 'let worn = mk.cavity;\n  return MaterialFull(') };
+  const bare = mapMaterial(worn, { dataConstants: true }), textured = mapMaterial(worn, { dataConstants: true, maskTexture: 7 });
+  assert.equal(bare.wgsl, textured.wgsl);
+  assert.equal(bare.functionName, textured.functionName);
+  assert.deepEqual([bare.words[bare.maskWord], textured.words[textured.maskWord]], [0, 8]);
+  assert.ok(bare.wgsl.includes(`sdfm_word_masks(raa_material_word(raa_material_data_base(in.record) + ${m.constants.length}u), in.uv)`));
+  assert.ok(bare.wgsl.includes('fn sdfm_texture_masks(id: u32, uv: vec2<f32>)'));
+  // Without the option nothing changes: inlined constants, no words.
+  assert.equal(mapMaterial(m).words, undefined);
+});
+
+test('mapMaterial dataConstants keeps the inlined form refusals: a read past the constants, a helper reading binding 7', () => {
+  const m = fixture('compiled-unmappable');
+  assert.throws(() => mapMaterial({ ...m, body: `let bad = extra_words[b + ${m.constants.length}u];\n${m.body}` }, { dataConstants: true }), /reads past/);
+  assert.throws(() => mapMaterial(withHelper(m, 'fn texel(i: u32) -> u32 { return extra_words[i]; }'), { dataConstants: true }), /extra_words/);
+  const dynamic = mapMaterial({ ...m, body: `let i = b + 1u;\n  let w = extra_words[i];\n  ${m.body}` }, { dataConstants: true });
+  assert.ok(dynamic.wgsl.includes('let w = sdfm_word(i);'), 'a dynamic read is a material data read');
+});

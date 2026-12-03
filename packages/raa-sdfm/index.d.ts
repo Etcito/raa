@@ -370,10 +370,12 @@ export interface SdfmMappedMaterial {
    * With `options.maskTexture` (a saved mesh's mask texture, MAMA materials/mask-texture.ts, sampled at the mesh's atlas
    * uv; the graph's curvature, cavity and ao come from it instead of the neutral fallback): the word of `words` holding
    * the texture id. `words` is then always present (the id alone, or after the paged constants) and is the draw's data.
+   * With `options.dataConstants` it is always present: the word after the constants, holding the texture id + 1 (0 = neutral).
    */
   maskWord?: number;
   /**
-   * A material with `pages` only: its constants (each page word plus `pagesBase`), read as material data words. Add them
+   * A material with `pages`, or any material with `options.dataConstants`: its constants (each page word plus `pagesBase`;
+   * with dataConstants then the mask word), read as material data words. Add them
    * (`Engine.addMaterialData`) and set the base as `desc.data`; `functionName` is then a hash of the text, shared by
    * every material with the same graph structure.
    */
@@ -623,7 +625,7 @@ export function validateClusterSection(value: unknown, where: string): ClusterSe
  * record, unknown field, unresolvable constant read, a remaining S11-forbidden token, an
  * identifier starting `raa_`, or more than 65536 bytes).
  */
-export function mapMaterial(material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number; maskTexture?: number }): SdfmMappedMaterial;
+export function mapMaterial(material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number; maskTexture?: number; dataConstants?: boolean }): SdfmMappedMaterial;
 
 /** S11 user functions are at most this many bytes. */
 export const MATERIAL_FUNCTION_MAX_BYTES: 65536;
