@@ -322,8 +322,18 @@ mod tests {
     }
 
     #[test]
+    fn resolution_512_is_accepted() {
+        // 29e06f3a: the low-power presets of a game pick the 512 cascade map.
+        let d = ShadowDesc {
+            resolution: 512,
+            ..Default::default()
+        };
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
     fn resolution_refused() {
-        for v in [0, 512, 3000, 8192] {
+        for v in [0, 256, 3000, 8192] {
             refused(
                 ShadowDesc {
                     resolution: v,
