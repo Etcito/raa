@@ -14,6 +14,8 @@ use raa_math::Vec3;
 pub const GOAL_DIRECTION: u32 = 1;
 /// Goal flag: `pole` is valid (a two-bone pass bends the mid joint towards it).
 pub const GOAL_HAS_POLE: u32 = 2;
+/// Goal flag: with a goal space ([`Instance::set_goal_space`]) the pole stays in model space (the bend side is the body's).
+pub const GOAL_POLE_MODEL: u32 = 4;
 
 /// An IK goal, in the model space of the visual (metres, scale 1, before the visual's own transform).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,6 +49,10 @@ pub struct Instance {
     roots: Vec<usize>,
     /// Goal rotations (model space, x y z w) by goal slot: a two-bone pass on that goal also turns its tip bone to it.
     goal_rot: [Option<[f32; 4]>; super::doc::MAX_GOALS],
+    /// Goal spaces by goal slot: a bone whose posed frame the goal (position, pole, rotation) is given in.
+    goal_space: [Option<usize>; super::doc::MAX_GOALS],
+    /// Aim axes by goal slot: an aim pass on that goal points this axis (local frame of its aim bone) instead of its own.
+    goal_axis: [Option<V3>; super::doc::MAX_GOALS],
 }
 
 /// The cross-fade state of one layer with a `fade`: its smoothed weight, the clips it sampled last, its last pose and
@@ -153,7 +159,42 @@ impl Instance {
                 .collect(),
             roots: (0..n).filter(|&i| arm.rig.bones[i].parent.is_none()).collect(),
             goal_rot: [None; super::doc::MAX_GOALS],
+            goal_space: [None; super::doc::MAX_GOALS],
+            goal_axis: [None; super::doc::MAX_GOALS],
         }
+    }
+
+    /// Sets (or clears with `None`) the bone goal `slot` is expressed in: its position, pole and rotation are then local to
+    /// that bone's frame as posed when the pass runs (after the layers and the earlier IK passes), so a goal can follow a
+    /// held prop in the same evaluation (the support hand on a weapon carried by the other hand). Kept until changed; a bone
+    /// out of range clears it.
+    pub fn set_goal_space(&mut self, slot: usize, bone: Option<usize>) {
+        let n = self.buf.local.len();
+        if let Some(s) = self.goal_space.get_mut(slot) {
+            *s = bone.filter(|&b| b < n);
+        }
+    }
+
+    /// The bone goal `slot` is expressed in ([`Instance::set_goal_space`]).
+    pub fn goal_space(&self, slot: usize) -> Option<usize> {
+        self.goal_space.get(slot).copied().flatten()
+    }
+
+    /// Sets (or clears with `None`) the aim axis of goal `slot`: an aim pass on that goal points this axis (in the local frame
+    /// of its aim bone, normalized) at the goal instead of the chain's own axis (a weapon's barrel in the hand's frame).
+    /// Kept until changed; a zero or non-finite axis clears it.
+    pub fn set_goal_axis(&mut self, slot: usize, axis: Option<V3>) {
+        if let Some(a) = self.goal_axis.get_mut(slot) {
+            *a = axis.and_then(|v| {
+                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                (l.is_finite() && l > 1e-6).then(|| [v[0] / l, v[1] / l, v[2] / l])
+            });
+        }
+    }
+
+    /// The aim axis of goal `slot` ([`Instance::set_goal_axis`]).
+    pub fn goal_axis(&self, slot: usize) -> Option<V3> {
+        self.goal_axis.get(slot).copied().flatten()
     }
 
     /// Sets (or clears with `None`) the model-space rotation of goal `slot`: every two-bone pass on that goal then
@@ -318,27 +359,42 @@ impl Instance {
         self.buf.invalidate_all();
         let mut view = self.buf.view(&arm.rig);
         for pass in &graph.ik {
-            let Some(goal) = goals.get(pass.goal) else {
+            let Some(given) = goals.get(pass.goal) else {
                 continue;
             };
-            let w = clamp(pass.weight.get(params), 0.0, 1.0) * clamp(goal.weight, 0.0, 1.0);
-            if w <= 0.0005 || !goal.pos.iter().all(|v| v.is_finite()) {
+            let w = clamp(pass.weight.get(params), 0.0, 1.0) * clamp(given.weight, 0.0, 1.0);
+            if w <= 0.0005 || !given.pos.iter().all(|v| v.is_finite()) {
                 continue;
+            }
+            let mut goal = *given;
+            let mut rot = self.goal_rot.get(pass.goal).copied().flatten();
+            if let Some(space) = self.goal_space.get(pass.goal).copied().flatten() {
+                use raa_ik::PoseAccess;
+                let Ok(m) = view.model(space) else { continue };
+                let Ok(q) = view.model_rotation(space) else { continue };
+                let point = |p: V3| m.transform_point(Vec3::from_array(p)).to_array();
+                if goal.flags & GOAL_DIRECTION != 0 {
+                    goal.pos = q.rotate(Vec3::from_array(goal.pos)).to_array();
+                } else {
+                    goal.pos = point(goal.pos);
+                }
+                if goal.flags & GOAL_HAS_POLE != 0 && goal.flags & GOAL_POLE_MODEL == 0 {
+                    goal.pole = point(goal.pole);
+                }
+                rot = rot.map(|r| (q * raa_math::Quat::from_array(r)).normalize().to_array());
             }
             // A pass that cannot be solved (a degenerate limb) leaves the pose as the layers made it.
             let _ = match &pass.kind {
                 IkKind::TwoBone { root, mid, tip } => {
-                    two_bone(&mut view, *root, *mid, *tip, goal, w).and_then(|()| {
-                        match self.goal_rot.get(pass.goal).copied().flatten() {
-                            Some(q) => tip_rotation(&mut view, *tip, q, w),
-                            None => Ok(()),
-                        }
+                    two_bone(&mut view, *root, *mid, *tip, &goal, w).and_then(|()| match rot {
+                        Some(q) => tip_rotation(&mut view, *tip, q, w),
+                        None => Ok(()),
                     })
                 }
                 IkKind::Aim { bone, axis, chain } => aim_chain(
                     &mut view,
                     *bone,
-                    *axis,
+                    self.goal_axis.get(pass.goal).copied().flatten().unwrap_or(*axis),
                     chain,
                     goal.pos,
                     goal.flags & GOAL_DIRECTION != 0,

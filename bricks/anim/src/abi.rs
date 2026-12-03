@@ -295,6 +295,40 @@ pub extern "C" fn ae_evaluate(
     })
 }
 
+/// Sets the bone IK goal `slot` of `inst` is expressed in (its position, pole and rotation local to that bone as posed when
+/// the pass runs: a support hand on a prop carried by the other hand). `bone` < 0 clears it. Kept until changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_goal_space(inst: u32, slot: u32, bone: i32) -> i32 {
+    with(|s| {
+        let idx = (inst as usize).wrapping_sub(1);
+        let Some(Some((_, instance))) = s.instances.get_mut(idx) else {
+            return fail(s, "unknown instance".into());
+        };
+        if slot as usize >= MAX_GOALS {
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+        }
+        instance.set_goal_space(slot as usize, (bone >= 0).then_some(bone as usize));
+        0
+    })
+}
+
+/// Sets the aim axis of IK goal `slot` of `inst` (local frame of the aim pass's bone): an aim pass on that goal points it at
+/// the goal instead of its chain's axis (a weapon's barrel in the hand frame). A zero axis clears it. Kept until changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_goal_axis(inst: u32, slot: u32, x: f32, y: f32, z: f32) -> i32 {
+    with(|s| {
+        let idx = (inst as usize).wrapping_sub(1);
+        let Some(Some((_, instance))) = s.instances.get_mut(idx) else {
+            return fail(s, "unknown instance".into());
+        };
+        if slot as usize >= MAX_GOALS {
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+        }
+        instance.set_goal_axis(slot as usize, Some([x, y, z]));
+        0
+    })
+}
+
 /// Sets the model-space rotation (x y z w) of IK goal `slot` of `inst`: each two-bone pass on that goal then also turns its
 /// tip bone (the hand) to it, blended by the pass weight. A zero quaternion clears it. Kept until changed (not part of the
 /// per-frame goal records, so the record layout and `ae_abi` stay 1; glue built before this export simply never calls it).

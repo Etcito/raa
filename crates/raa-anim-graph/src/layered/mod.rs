@@ -32,7 +32,7 @@ pub use doc::{
     MAX_LAYERS, MAX_PARAMS, PROFILE_FORMAT, Profile, Source, Timing, TwistBone, TwistChain,
     TwistDriver, VERSION, Val,
 };
-pub use eval::{GOAL_DIRECTION, GOAL_HAS_POLE, Goal, Instance};
+pub use eval::{GOAL_DIRECTION, GOAL_HAS_POLE, GOAL_POLE_MODEL, Goal, Instance};
 pub use raa_anim::LocalPose as Trs;
 pub use raa_ik::AimBone;
 

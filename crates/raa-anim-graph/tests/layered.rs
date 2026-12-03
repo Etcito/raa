@@ -1,7 +1,7 @@
 //! Evaluator tests of the layered module on a synthetic rig: mask blend, additive, weight identity, two-bone IK,
 //! aim chain, native documents past the old bone cap. Ported from the engine's `ege-anim` test file.
 use raa_anim_graph::layered::{
-    Armature as Rig, BakedClip as Clip, GOAL_DIRECTION, GOAL_HAS_POLE, Goal, Graph, Instance, Trs,
+    Armature as Rig, BakedClip as Clip, GOAL_DIRECTION, GOAL_HAS_POLE, GOAL_POLE_MODEL, Goal, Graph, Instance, Trs,
 };
 
 type V3 = [f32; 3];
@@ -453,6 +453,46 @@ fn two_bone_goal_rotation_turns_the_tip_and_keeps_it_on_the_target() {
 }
 
 #[test]
+fn goal_space_follows_the_posed_bone_in_the_same_evaluation() {
+    let rig = rig();
+    // a clip turns the head (index 3, not under the arm): the goal is given in the head's frame
+    let turned = clip(&rig, "turn", &[(3, qaxis_angle(norm([0.2, 1.0, 0.3]), 0.7)), (1, qaxis_angle([0., 0., 1.], 0.2))], 4);
+    let g = graph(
+        &rig,
+        r#"{"format":"etcito.anim-graph","version":1,"goals":["hand"],
+        "layers":[{"name":"base","source":{"kind":"clip","clip":"turn"}}],
+        "ik":[{"kind":"twoBone","goal":"hand","chain":["upper","lower","hand"]}]}"#,
+        &["turn"],
+    );
+    let mut inst = Instance::new(&rig, &g);
+    let local: V3 = [0.35, -0.25, 0.2];
+    let local_rot = qnorm([0.1, 0.4, -0.2, 0.9]);
+    inst.set_goal_space(0, Some(3));
+    inst.set_goal_rotation(0, Some(local_rot));
+    assert_eq!(inst.goal_space(0), Some(3));
+    inst.evaluate(&g, &rig, &[turned.clone()], &[], &[goal(local, None)], 0.0).unwrap();
+    let head = &inst.model()[3];
+    let want = add(mat_pos(head), qrot(mat_quat(head), local));
+    assert!(len(sub(bone_pos(&inst, 6), want)) < 2e-3, "the tip reaches the goal in the posed head frame");
+    let wq = qmul(mat_quat(head), local_rot);
+    let got = mat_quat(&inst.model()[6]);
+    assert!((got[0] * wq[0] + got[1] * wq[1] + got[2] * wq[2] + got[3] * wq[3]).abs() > 0.9999, "the goal rotation is in the head frame too");
+    // a model-space pole (GOAL_POLE_MODEL) with a bone-space position: the tip still reaches, the elbow bends toward it
+    for side in [1.0f32, -1.0] {
+        let pole = [0.45, 1.8, 0.6 * side];
+        let gl = Goal { weight: 1.0, flags: GOAL_HAS_POLE | GOAL_POLE_MODEL, pos: local, pole };
+        inst.evaluate(&g, &rig, &[turned.clone()], &[], &[gl], 0.0).unwrap();
+        let head = &inst.model()[3];
+        let want = add(mat_pos(head), qrot(mat_quat(head), local));
+        assert!(len(sub(bone_pos(&inst, 6), want)) < 2e-3);
+        assert!((bone_pos(&inst, 5)[2] - bone_pos(&inst, 4)[2]) * side > 0.0, "the elbow bends to the model-space pole side {side}");
+    }
+    inst.set_goal_space(0, None);
+    inst.set_goal_space(1, Some(99));
+    assert_eq!((inst.goal_space(0), inst.goal_space(1)), (None, None));
+}
+
+#[test]
 fn two_bone_pole_picks_the_bend_side() {
     let rig = rig();
     let g = arm_graph(&rig);
@@ -509,6 +549,21 @@ fn aim_graph(rig: &Rig, limit: f32) -> Graph {
         ),
         &[],
     )
+}
+
+#[test]
+fn goal_axis_replaces_the_aim_chain_axis() {
+    let rig = rig();
+    let g = aim_graph(&rig, 90.0);
+    let mut inst = Instance::new(&rig, &g);
+    let axis = norm([1.0, 0.2, -0.3]);
+    inst.set_goal_axis(0, Some([2.0, 0.4, -0.6]));
+    let dir = norm([0.4, 0.3, -1.0]);
+    inst.evaluate(&g, &rig, &[], &[], &[Goal { weight: 1.0, flags: GOAL_DIRECTION, pos: dir, pole: [0.0; 3] }], 0.0).unwrap();
+    let pointed = norm(qrot(mat_quat(&inst.model()[3]), axis));
+    assert!(qangle(qshortest(pointed, dir)) < 2e-3, "the given axis points at the goal");
+    inst.set_goal_axis(0, Some([0.0; 3]));
+    assert_eq!(inst.goal_axis(0), None);
 }
 
 fn aim_dir(inst: &Instance) -> V3 {

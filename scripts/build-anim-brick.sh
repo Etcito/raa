@@ -29,7 +29,7 @@ WASM="$TARGET_DIR/wasm32-unknown-unknown/$BRICK_PROFILE/raa_anim_brick.wasm"
 import { readFileSync } from 'node:fs';
 const expected = new Set(['ae_abi', 'ae_max_bones', 'ae_alloc', 'ae_free', 'ae_error_ptr', 'ae_error_len', 'ae_model_new',
   'ae_model_clip', 'ae_model_profile', 'ae_model_graph', 'ae_instance_new', 'ae_instance_free', 'ae_evaluate',
-  'ae_skin_ptr', 'ae_model_matrices_ptr', 'ae_bone_index', 'ae_param_index', 'ae_goal_index', 'ae_clip_scale', 'ae_goal_rotation']);
+  'ae_skin_ptr', 'ae_model_matrices_ptr', 'ae_bone_index', 'ae_param_index', 'ae_goal_index', 'ae_clip_scale', 'ae_goal_rotation', 'ae_goal_space', 'ae_goal_axis']);
 const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
 let bad = false;
 for (const i of WebAssembly.Module.imports(mod)) { console.error(`ABI check: import ${i.module}.${i.name} (${i.kind})`); bad = true; }
