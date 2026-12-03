@@ -433,11 +433,11 @@ fn group_two_bindings_are_private_to_their_pass() {
     let reg = MaterialFnRegistry::new();
     for (pass, module) in compose_all(&reg, MaterialFnId::STANDARD) {
         // Frame, materials, extras, the material texture atlas, sampler and rects, the
-        // material data words, the persistent instance records, then the previous affine
-        // records.
+        // material data words, the persistent instance records, the previous affine records,
+        // then the exact-size material texture pages (9, 68acbe7d).
         assert_eq!(
             group_bindings(&module, 0),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
             "{pass:?}"
         );
         // Lighting, local lights, light tiles, the GI screen, volume and params (14, 17, 18),
