@@ -67,7 +67,7 @@ export interface EmitterDesc {
   drag?: number;
   /** Palette of 1 to 8 sRGB colours, each component in [0, 1]. */
   colors?: Vec3[];
-  /** Emissive strength added to the palette colour, >= 0. */
+  /** Emissive strength added to the palette colour, >= 0 (smoke: self-light of the palette colour, a puff lit by a fire). */
   emissive?: number;
   /**
    * Body opacity in [0, 1]: for splash 0 is a clear water droplet and 1 an opaque lit

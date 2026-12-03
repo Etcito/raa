@@ -54,6 +54,51 @@ const PARTICLES_SPLASH_ALPHA: f32 = 0.65;
 // reach out of the bright core (the core keeps the particle size).
 const PARTICLES_SPARKLE_SCALE: f32 = 3.5;
 
+
+// Irradiance-like light of the tile's point and spot lights (and directionals) at a
+// particle, around normal `n` with wrap `wrap` in [0, 1] (0 = Lambert, 1 = omnidirectional),
+// already divided by pi like a matte surface's diffuse. Same window, spot cone, forward tier
+// and tile budget as raa_local_contribution (local_lighting.wgsl), no shadows: smoke, dust
+// and casings in a level lit only by its lamps are no longer black. textureLoad only.
+fn particles_local_light(p: vec3<f32>, n: vec3<f32>, frag: vec4<f32>, wrap: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let lights = min(raa_frame.light_info.x, MAX_LOCAL_LIGHTS);
+    if lights == 0u { return sum; }
+    let dims = vec2<i32>(textureDimensions(raa_light_tiles));
+    let tile = clamp(vec2<i32>(floor(frag.xy / f32(TILE_SIZE))), vec2<i32>(0), dims - vec2<i32>(1));
+    let count = min(textureLoad(raa_light_tiles, tile, 0, 0).x, TILE_MAX_LIGHTS);
+    for (var word = 1u; word <= count; word += 1u) {
+        let entry = textureLoad(raa_light_tiles, tile, i32(word), 0).x;
+        let index = entry & 0xffffu;
+        if index >= lights { continue; }
+        let light = raa_local_lights[index];
+        var falloff = 1.0 - f32((entry >> 16u) & 0xffu) / 255.0;
+        var direction = -light.direction_cos_outer.xyz;
+        if light.kind == 0u || light.kind == 1u {
+            let to_light = light.position_range.xyz - p;
+            let distance = length(to_light);
+            let range = light.position_range.w;
+            if distance <= 0.0 || distance >= range { continue; }
+            direction = to_light / distance;
+            let ratio = distance / range;
+            let window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+            falloff *= window * window / max(distance * distance, 0.04);
+            if light.width > 0.0 { falloff *= 1.0 - smoothstep(0.75 * light.width, light.width, distance); }
+            if light.kind == 1u {
+                let cosine = dot(light.direction_cos_outer.xyz, -direction);
+                let outer = light.direction_cos_outer.w;
+                if light.cos_inner <= outer { falloff *= select(0.0, 1.0, cosine >= outer); }
+                else { falloff *= smoothstep(outer, light.cos_inner, cosine); }
+            }
+        } else if light.kind != 2u {
+            continue;
+        }
+        let facing = mix(max(dot(n, direction), 0.0), 1.0, wrap * (0.5 + 0.5 * dot(n, direction)));
+        sum += light.color_inv_range_sq.rgb * falloff * facing;
+    }
+    return sum * (1.0 / 3.14159265);
+}
+
 struct ParticlesBlendVaryings {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_position: vec3<f32>,
@@ -374,7 +419,8 @@ fn fs_splash(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
     let l = -raa_frame.sun_dir.xyz;
     let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
     let glint = sun * pow(max(dot(r, l), 0.0), 256.0) * 4.0 * fresnel;
-    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) / 3.14159265;
+    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) / 3.14159265
+        + particles_local_light(v.world_position, n, v.clip, 0.0);
     let water = fresnel * particles_env(r) + glint + 0.08 * v.color * lit;
     // The opaque body keeps a wet skin: the env reflection at fresnel strength and a
     // broader sun highlight on top of the lit palette colour.
@@ -451,8 +497,10 @@ fn fs_smoke(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
     let view_dir = normalize(raa_frame.camera_pos.xyz - v.world_position);
     let l = -raa_frame.sun_dir.xyz;
     let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
-    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) * 0.5;
-    let shaded = max(v.color, vec3<f32>(0.0)) * lit;
+    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) * 0.5
+        + particles_local_light(v.world_position, n, v.clip, 0.6);
+    // `emissive` adds self-light of the palette colour (a puff lit from inside by a fire).
+    let shaded = max(v.color, vec3<f32>(0.0)) * (lit + vec3<f32>(max(v.emissive, 0.0)));
 
     var c: ShadeCtx;
     c.position = v.world_position;
