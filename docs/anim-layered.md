@@ -44,6 +44,33 @@ with a JSON pointer.
 Coordinates: metres, quaternions `[x, y, z, w]`, right-handed, column-major matrices. Goals (`weight`, `flags`
 `GOAL_DIRECTION` = 1 / `GOAL_HAS_POLE` = 2, `pos`, `pole`) are in model space.
 
+## Layer timing, cross-fades and point facing
+
+```json
+{ "name": "loco", "source": { "kind": "blend1d", "param": "speed", "points": [ { "at": 0, "clip": "idle" },
+    { "at": 1.6, "clip": "walk" }, { "at": 4.9, "clip": "run" } ] }, "timing": { "param": "speed", "unit": "stride" }, "fade": 0.25 },
+{ "name": "cover", "weight": { "param": "posture_w" }, "fade": 0.2, "loop": false, "timing": { "param": "pt" },
+  "source": { "kind": "blend1d", "param": "posture", "points": [ { "at": 1, "clip": "cover_enter", "yaw": 180 },
+    { "at": 2, "clip": "cover_hug_high" } ] } }
+```
+
+* `timing` (optional; absent = the instance clock at rate 1): `{ "rate": r }` = the clock times `r`; `{ "param": p }` with
+  `unit` `phase` (default; the parameter is the phase 0..1), `seconds` (the parameter is the time in the clip) or `stride`:
+  the parameter is a ground speed in m/s and the phase advances `speed / stride` per second, `stride` being the clips'
+  own (`meta.stride` times the retarget scale, blended with the clips' weights). The feet keep their ground speed at any
+  blend, the game never computes a cadence. A clip without a stride runs on the clock.
+* `fade` (optional seconds, 0 to 10, default 0 = none): the layer's effective weight moves toward the written weight at
+  `1 / fade` per second; when the sampled clip set changes and has no clip in common with the previous one (a posture
+  switch), the layer cross-fades from its frozen previous pose; a layer whose weight drops to 0 fades out on its last
+  pose. The game writes the target weights and postures as steps; the graph smooths them.
+* Point `yaw` in a `blend1d` (optional degrees, a multiple of 90 from -270 to 270): the sample of that point's clip is
+  turned about +Y by that angle at its root bones (bones without a parent; exact quarter-turn quaternions, translation
+  turned too), before blending. A clip authored facing another way (toward a wall, backward) joins a blend facing the
+  graph's forward, without re-baking it.
+
+Refusals: `/layers/i/timing/unit: expected phase, seconds or stride`, `/layers/i/fade: expected 0 to 10 seconds`,
+`/layers/i/source/points/j/yaw: expected a multiple of 90 degrees (-270 to 270)`. Tests: `tests/layered_fade.rs`.
+
 ## Twist chains (`twist`, procedural twist bones)
 
 A rig profile chain of kind `twist` spreads the twist of a limb segment over helper bones (Unreal's mannequin
