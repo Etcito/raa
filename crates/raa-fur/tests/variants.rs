@@ -365,7 +365,7 @@ fn group2_uniform_matches_the_contributor_slots() {
 /// bindings 19 and 20.
 #[cfg(not(target_arch = "wasm32"))]
 const FURSHELL_FRAGMENT_BUDGET: Counts = Counts {
-    textures: 13,
+    textures: 15,
     samplers: 3,
     uniforms: 9,
     storages: 5,

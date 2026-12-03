@@ -277,7 +277,7 @@ fn shared_lighting_preserves_transmission_fog_and_oit() {
 /// texture is the local-light cube shadow array (group 1 binding 22) of raa_local_lighting.
 #[cfg(not(target_arch = "wasm32"))]
 const TRANSPARENT_FRAGMENT_BUDGET: Counts = Counts {
-    textures: 14,
+    textures: 15,
     samplers: 3,
     uniforms: 9,
     storages: 9,

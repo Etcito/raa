@@ -145,7 +145,7 @@ fn layout_counts_ignore_entries_inactive_in_the_fragment_stage() {
 }
 
 #[test]
-fn complete_layout_uses_fourteen_textures_and_five_storage_buffers() {
+fn complete_layout_uses_fifteen_textures_and_five_storage_buffers() {
     let foliage = FoliageLayoutCounts::of(&foliage_layout_entries());
     assert_eq!(foliage.textures, 3, "the D3 volume and the two D2 arrays");
     assert_eq!(foliage.storage_buffers, 0);
@@ -153,8 +153,8 @@ fn complete_layout_uses_fourteen_textures_and_five_storage_buffers() {
     let complete = FoliageLayoutCounts::complete();
     assert_eq!(
         complete.textures,
-        1 + OPAQUE_GROUP1_FRAGMENT_TEXTURES + 3,
-        "group 0 atlas + opaque group 1 + foliage group 2"
+        2 + OPAQUE_GROUP1_FRAGMENT_TEXTURES + 3,
+        "group 0 atlas and texture pages (68acbe7d) + opaque group 1 + foliage group 2"
     );
     assert_eq!(
         complete.storage_buffers, 5,
