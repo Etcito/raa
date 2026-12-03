@@ -46,6 +46,10 @@ fn external(slot: SlotId, wgsl: &'static str) -> SlotProvider {
 #[test]
 fn external_local_visibility_and_indirect_extend_every_composed_variant() {
     let mut composer = composer();
+    // The budget below is the one of an 8-storage-buffer device: raa-lit drops the Transparent
+    // pass's DDGI probe binding 21 there (c22a30aa, set_transparent_probes), which the composer
+    // otherwise declares as a ninth fragment storage buffer.
+    composer.set_transparent_probes(false);
     assert!(!raa_shader::PRELUDE_WGSL.contains("raa_slot_"));
     for (slot, body) in [
         (SlotId::LocalVisibility, "return 1.0;"),
