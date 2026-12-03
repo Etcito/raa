@@ -317,7 +317,9 @@ fn hero_lists_copy_the_cascade_matrices() {
 }
 
 #[test]
-fn lists_beyond_the_eighth_are_no_ops() {
+fn lists_beyond_the_last_section_are_no_ops() {
+    // 4 cascades plus the hero and local-map shadow layers (90d43c9e: 20 sections, no longer 8).
+    let sections = 4 + raa_lit::MAX_SHADOW_EXTRA_LAYERS;
     let f = Frame::new(&[(0, 0, [0.0, 0.0, 0.0], 1)]);
     let mut ip = IdPrep::new(16, 8);
     let selected = |_| true;
@@ -327,10 +329,10 @@ fn lists_beyond_the_eighth_are_no_ops() {
     let inp = input(&f, &selected, &level, &known, &handled);
     ip.prepare_camera(&inp, &|_| None).unwrap();
     let count = ip.id_count();
-    assert!(ip.cascade_draws(8, DrawClass::Opaque).is_empty());
-    ip.prepare_cascade(8, &inp, &|_| None).unwrap();
+    assert!(ip.cascade_draws(sections, DrawClass::Opaque).is_empty());
+    ip.prepare_cascade(sections, &inp, &|_| None).unwrap();
     assert_eq!(ip.id_count(), count);
-    assert!(ip.cascade_draws(8, DrawClass::Opaque).is_empty());
+    assert!(ip.cascade_draws(sections, DrawClass::Opaque).is_empty());
 }
 
 #[test]
