@@ -124,7 +124,7 @@ fn require_object(settings: &JsValue, method: &str) -> Result<(), RaaError> {
 #[wasm_bindgen(js_class = Engine)]
 impl Engine {
     /// Sets the sun shadows: `{softness?, distance?, cover?, filter?, split?, spread?,
-    /// resolution?: 1024|2048|4096, mode?: 'csm'|'vsm', vsmPages?: 1024|2048|4096,
+    /// resolution?: 512|1024|2048|4096, mode?: 'csm'|'vsm', vsmPages?: 1024|2048|4096,
     /// vsmBudget?: 16..768, vsmBias?: -2..2, mask?: boolean, maskScale?: 1|2,
     /// maskPeriod?: 1|2|4}`
     /// merged over the current settings. Out-of-range values throw `shadow.invalid` naming
@@ -188,7 +188,7 @@ impl Engine {
                 if !(r.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&r)) {
                     return Err(api_error(
                         "shadow.invalid",
-                        format!("resolution must be 1024, 2048 or 4096, got {r}"),
+                        format!("resolution must be 512, 1024, 2048 or 4096, got {r}"),
                     ));
                 }
                 d.resolution = r as u32;

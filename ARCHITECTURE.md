@@ -1920,7 +1920,7 @@ Files: `crates/raa-shadow/**`.
 Cascaded soft sun shadows (S12 `shadow.csm`). Depends on raa-core, raa-math, raa-pipeline, raa-lit, raa-shader.
 
 **Description and CPU functions**
-- `ShadowDesc { softness (1; (0, 16], multiplies the sun angular radius), distance_m (60), resolution (2048: 1024|2048|4096) }`. `validate` gives `shadow.invalid`.
+- `ShadowDesc { softness (1; (0, 16], multiplies the sun angular radius), distance_m (60), resolution (2048: 512|1024|2048|4096) }`. `validate` gives `shadow.invalid`.
 - `cascade_splits(near, far, lambda, n) -> [f32; 4]`: the practical scheme. n is clamped to 1..=4, and unused entries = far.
 - `cascade_matrix(view, fov_y, aspect, split, sun_dir, resolution) -> Mat4`:
   - the bounding sphere of the slice, radius rounded up to 1/16 m;

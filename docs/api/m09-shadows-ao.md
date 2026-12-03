@@ -44,7 +44,7 @@ enabling and disabling a feature stays `setPassEnabled('shadow.csm' | 'ao.gtao' 
 interface ShadowSettings {
   softness?: number;                    // > 0 and <= 16, multiplier of the sun angular radius
   distance?: number;                    // metres, > 0
-  resolution?: 1024 | 2048 | 4096;      // texels, edge length of one cascade
+  resolution?: 512 | 1024 | 2048 | 4096;      // texels, edge length of one cascade
   filter?: number;                      // metres, 0..0.5, minimum PCF radius
   split?: number;                       // 0..1, practical split weight
   spread?: boolean;                     // with cover: splits over the visible scene

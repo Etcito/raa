@@ -1183,7 +1183,7 @@ fn shadow_gi_types() -> Vec<NodeTypeSpec> {
                         "Shadows",
                         int(shadow.resolution),
                         OPEN,
-                        &["1024", "2048", "4096"],
+                        &["512", "1024", "2048", "4096"],
                         "raa-shadow/src/desc.rs:21",
                     ),
                     Rebuild::Resources,
