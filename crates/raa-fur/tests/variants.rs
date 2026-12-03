@@ -269,22 +269,19 @@ fn assert_weather_boundary(wgsl: &str, label: &str, csm: bool) {
     // CSM: the planar-capture path (67229f37, mirror reflections) shares one cloud term, then
     // the cleared-shadow and cascade paths each apply it once.
     let calls = wgsl.matches("raa_cloud_shadow(world_pos)").count();
-    assert_eq!(
-        calls,
-        if csm { 3 } else { 1 },
-        "{label}: shadow result paths"
-    );
+    // 0e42bf1b: one cloud read for every shadow result path (planar, mask, cleared, cascades).
+    assert_eq!(calls, 1, "{label}: shadow result paths");
     if csm {
         assert!(
             wgsl.contains("let cloud = raa_cloud_shadow(world_pos);"),
             "{label}"
         );
         assert!(
-            wgsl.contains("return contact * raa_cloud_shadow(world_pos);"),
+            wgsl.contains("return contact * cloud;"),
             "{label}"
         );
         assert!(
-            wgsl.contains("return vis * contact * raa_cloud_shadow(world_pos);"),
+            wgsl.contains("return raa_csm_reads(world_pos, n, frag, plan) * contact * cloud;"),
             "{label}"
         );
     }
