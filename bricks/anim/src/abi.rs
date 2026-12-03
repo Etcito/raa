@@ -295,6 +295,25 @@ pub extern "C" fn ae_evaluate(
     })
 }
 
+/// Sets the model-space rotation (x y z w) of IK goal `slot` of `inst`: each two-bone pass on that goal then also turns its
+/// tip bone (the hand) to it, blended by the pass weight. A zero quaternion clears it. Kept until changed (not part of the
+/// per-frame goal records, so the record layout and `ae_abi` stay 1; glue built before this export simply never calls it).
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_goal_rotation(inst: u32, slot: u32, x: f32, y: f32, z: f32, w: f32) -> i32 {
+    with(|s| {
+        let idx = (inst as usize).wrapping_sub(1);
+        let Some(Some((_, instance))) = s.instances.get_mut(idx) else {
+            return fail(s, "unknown instance".into());
+        };
+        if slot as usize >= MAX_GOALS {
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+        }
+        let clear = x == 0.0 && y == 0.0 && z == 0.0 && w == 0.0;
+        instance.set_goal_rotation(slot as usize, if clear { None } else { Some([x, y, z, w]) });
+        0
+    })
+}
+
 /// Address of the skin matrices (16 column-major f32 per bone) of the last evaluation of `inst`; 0 for an unknown instance.
 #[unsafe(no_mangle)]
 pub extern "C" fn ae_skin_ptr(inst: u32) -> u32 {

@@ -45,6 +45,8 @@ pub struct Instance {
     fades: Vec<Fade>,
     /// The root bones (no parent): a blend point's `yaw` turns them.
     roots: Vec<usize>,
+    /// Goal rotations (model space, x y z w) by goal slot: a two-bone pass on that goal also turns its tip bone to it.
+    goal_rot: [Option<[f32; 4]>; super::doc::MAX_GOALS],
 }
 
 /// The cross-fade state of one layer with a `fade`: its smoothed weight, the clips it sampled last, its last pose and
@@ -150,7 +152,21 @@ impl Instance {
                 })
                 .collect(),
             roots: (0..n).filter(|&i| arm.rig.bones[i].parent.is_none()).collect(),
+            goal_rot: [None; super::doc::MAX_GOALS],
         }
+    }
+
+    /// Sets (or clears with `None`) the model-space rotation of goal `slot`: every two-bone pass on that goal then
+    /// turns its tip bone (the hand) to this rotation after placing it, blended by the pass weight. Kept until changed.
+    pub fn set_goal_rotation(&mut self, slot: usize, rot: Option<[f32; 4]>) {
+        if let Some(r) = self.goal_rot.get_mut(slot) {
+            *r = rot.filter(|q| q.iter().all(|v| v.is_finite()) && q.iter().map(|v| v * v).sum::<f32>() > 1e-12);
+        }
+    }
+
+    /// The rotation of goal `slot` set by [`Instance::set_goal_rotation`].
+    pub fn goal_rotation(&self, slot: usize) -> Option<[f32; 4]> {
+        self.goal_rot.get(slot).copied().flatten()
     }
 
     /// Model matrices of the last evaluation (16 column-major floats per bone).
@@ -312,7 +328,12 @@ impl Instance {
             // A pass that cannot be solved (a degenerate limb) leaves the pose as the layers made it.
             let _ = match &pass.kind {
                 IkKind::TwoBone { root, mid, tip } => {
-                    two_bone(&mut view, *root, *mid, *tip, goal, w)
+                    two_bone(&mut view, *root, *mid, *tip, goal, w).and_then(|()| {
+                        match self.goal_rot.get(pass.goal).copied().flatten() {
+                            Some(q) => tip_rotation(&mut view, *tip, q, w),
+                            None => Ok(()),
+                        }
+                    })
                 }
                 IkKind::Aim { bone, axis, chain } => aim_chain(
                     &mut view,
@@ -365,6 +386,14 @@ fn two_bone(
         w,
         |_, _, r| r,
     )
+}
+
+/// Turns `tip` toward the model-space rotation `q` (x y z w), blended by `w`.
+fn tip_rotation(view: &mut raa_ik::FkView<'_>, tip: usize, q: [f32; 4], w: f32) -> Result<(), raa_ik::IkError> {
+    use raa_ik::PoseAccess;
+    let target = raa_math::Quat::from_array(q).normalize();
+    let current = view.model_rotation(tip)?;
+    view.set_model_rotation(tip, raa_math::Quat::slerp(current, target, w))
 }
 
 /// The stride (metres per cycle) of the clips `src` samples now, blended like them; 0 when one has none.

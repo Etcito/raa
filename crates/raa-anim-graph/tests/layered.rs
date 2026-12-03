@@ -434,6 +434,25 @@ fn two_bone_reaches_a_reachable_target() {
 }
 
 #[test]
+fn two_bone_goal_rotation_turns_the_tip_and_keeps_it_on_the_target() {
+    let rig = rig();
+    let g = arm_graph(&rig);
+    let mut inst = Instance::new(&rig, &g);
+    let target = [0.5, 1.5, 0.2];
+    let want: [f32; 4] = { let q = [0.3f32, 0.5, -0.2, 0.79]; let l = q.iter().map(|v| v * v).sum::<f32>().sqrt(); q.map(|v| v / l) };
+    inst.set_goal_rotation(0, Some(want));
+    inst.evaluate(&g, &rig, &[], &[], &[goal(target, None)], 0.0).unwrap();
+    assert!(len(sub(bone_pos(&inst, 6), target)) < 2e-3, "the rotation keeps the tip on the target");
+    let close = |q: [f32; 4]| (q[0] * want[0] + q[1] * want[1] + q[2] * want[2] + q[3] * want[3]).abs();
+    assert!(close(mat_quat(&inst.model()[6])) > 0.9999, "the tip's model rotation is the goal rotation");
+    // cleared: the tip keeps the layers' rotation again (differs from the goal rotation)
+    inst.set_goal_rotation(0, None);
+    assert_eq!(inst.goal_rotation(0), None);
+    inst.evaluate(&g, &rig, &[], &[], &[goal(target, None)], 0.0).unwrap();
+    assert!(close(mat_quat(&inst.model()[6])) < 0.999);
+}
+
+#[test]
 fn two_bone_pole_picks_the_bend_side() {
     let rig = rig();
     let g = arm_graph(&rig);
