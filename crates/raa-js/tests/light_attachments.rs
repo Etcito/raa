@@ -522,3 +522,37 @@ fn software_gpu_public_renderer_pipeline_carries_attached_lights() {
         [-4.0, 1.0, 3.0]
     ));
 }
+
+#[test]
+fn a_move_outside_every_attached_subtree_takes_the_fast_path() {
+    // A light attached under `lit`; `piece` (a leaf) and `branch` (with a child) carry none.
+    let mut scene = Scene::new();
+    let lit = node(&mut scene, None, translation(Vec3::new(1.0, 0.0, 0.0)));
+    let piece = node(&mut scene, None, translation(Vec3::new(0.0, 0.0, 5.0)));
+    let branch = node(&mut scene, None, Transform::IDENTITY);
+    let leaf = node(&mut scene, Some(branch), translation(Vec3::new(0.0, 1.0, 0.0)));
+    let parents: NodeParents = vec![(lit, None), (piece, None), (branch, None), (leaf, Some(branch))];
+    let mut instances = HandleMap::new("instance");
+    let at_lit = instances.insert(group(lit, 1));
+    instances.insert(group(piece, 2));
+    instances.insert(group(leaf, 3));
+    let mut lights = LocalLights::new();
+    let handle = lights.add(LocalLight::default()).expect("light");
+    scene.update_world();
+    lights.attach(handle, at_lit, [0.0, 1.0, 0.0], &scene.world(lit).expect("lit world")).expect("attach");
+    let before = *lights.get(handle).expect("light");
+    // A degenerate scale is refused only where it would carry a light: outside, it is the plain
+    // scene write of the fast path (as with no light attached at all).
+    let flat = Transform::from_trs(Vec3::new(0.0, 0.0, 7.0), Quat::IDENTITY, Vec3::new(1.0, 1.0, 0.0));
+    set_local_checked(&mut scene, &instances, &parents, &mut lights, piece, flat).expect("a leaf without a light moves");
+    set_local_checked(&mut scene, &instances, &parents, &mut lights, branch, flat).expect("a branch without a light moves");
+    assert_eq!(*lights.get(handle).expect("light"), before, "the attached light is untouched");
+    scene.update_world();
+    let w = scene.world(piece).expect("piece").cols[3];
+    assert!(close([w[0], w[1], w[2]], [0.0, 0.0, 7.0]));
+    // The lit node itself is still validated: the same degenerate scale is refused there.
+    assert!(set_local_checked(&mut scene, &instances, &parents, &mut lights, lit, flat).is_err());
+    // A move of the lit node's subtree root carries its light.
+    set_local_checked(&mut scene, &instances, &parents, &mut lights, lit, translation(Vec3::new(3.0, 0.0, 0.0))).expect("lit move");
+    assert!(close(position(&lights, handle), [3.0, 1.0, 0.0]));
+}

@@ -274,6 +274,14 @@ impl LocalLights {
         self.effective().1.iter().filter(|l| l.is_off()).count() as u32
     }
 
+    /// The instance-group handles that have a light attached (one item per attached light).
+    pub fn attached_parents(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries[..self.len]
+            .iter()
+            .flatten()
+            .filter_map(|entry| entry.attach.map(|attachment| attachment.parent))
+    }
+
     /// Number of lights currently attached to an instance-group parent.
     pub fn attached_count(&self) -> u32 {
         self.entries[..self.len]

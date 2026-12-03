@@ -697,6 +697,42 @@ pub(crate) fn validate_node_change(
     Ok(plan)
 }
 
+/// True when a light is attached to an instance group at `node` or below it. A leaf (no child
+/// in `parents`) only checks the groups at itself; otherwise each attached group's ancestors
+/// are walked (attached lights are few).
+fn moves_attached_light(
+    instances: &HandleMap<InstanceGroup>,
+    parents: &[(NodeId, Option<NodeId>)],
+    lights: &LocalLights,
+    node: NodeId,
+) -> bool {
+    let leaf = !parents.iter().any(|&(_, parent)| parent == Some(node));
+    for handle in lights.attached_parents() {
+        let Ok(group) = instances.get_ref(handle) else {
+            continue;
+        };
+        if group.node == node {
+            return true;
+        }
+        if leaf {
+            continue;
+        }
+        let mut at = parent_of(parents, group.node);
+        let mut guard = parents.len();
+        while let Some(id) = at {
+            if id == node {
+                return true;
+            }
+            if guard == 0 {
+                break;
+            }
+            guard -= 1;
+            at = parent_of(parents, id);
+        }
+    }
+    false
+}
+
 /// Validates and applies a local transform: refresh the current worlds (parents may be dirty),
 /// validate the attachments of the moved subtree, then `Scene::set_local`, the world refresh
 /// and `LocalLights::update_parent` for every affected JS instance-group handle. A refusal
@@ -709,9 +745,11 @@ pub(crate) fn set_local_checked(
     node: NodeId,
     local: Transform,
 ) -> Result<(), RaaError> {
-    // Fast path: without an attached light there is nothing to validate or follow, so the
-    // batch keeps its old cost (the next prepare refreshes the world).
-    if lights.attached_count() == 0 {
+    // Fast path: without an attached light in the moved subtree there is nothing to validate or
+    // follow, so the batch keeps its old cost (the next prepare refreshes the world). Hundreds
+    // of moving nodes (a game's break-up pieces) each paid two whole-scene world updates as soon
+    // as any light was attached anywhere (a muzzle flash, a torch).
+    if lights.attached_count() == 0 || !moves_attached_light(instances, parents, lights, node) {
         return scene.set_local(node, local).map_err(|e| scene_error(&e));
     }
     scene.update_world();
