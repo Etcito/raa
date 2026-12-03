@@ -13,11 +13,13 @@ pub const VERSION: u64 = 1;
 /// Parameter slots of one graph (the host's per-instance block; a character graph declares locomotion, posture, action,
 /// hold and hand parameters, so 16 was too few).
 pub const MAX_PARAMS: usize = 64;
-/// IK goal slots of one visual.
-pub const MAX_GOALS: usize = 4;
+/// IK goal slots of one graph (a character graph uses look, aim, hand, support and use goals, so 4 was too few; the
+/// engine's presentation record carries the same count).
+pub const MAX_GOALS: usize = 8;
 pub const MAX_LAYERS: usize = 16;
 pub const MAX_IK: usize = 16;
-pub const MAX_BLEND_POINTS: usize = 8;
+/// Points of one `blend1d` (a soldier's cover blend has 10 postures, so 8 was too few).
+pub const MAX_BLEND_POINTS: usize = 16;
 pub use raa_ik::MAX_AIM_BONES;
 
 /// A number that is a constant or `bias + scale * param`.
@@ -535,7 +537,7 @@ impl Graph {
             goals.push(str_of(g, &format!("/goals/{i}"))?.to_string());
         }
         if goals.len() > MAX_GOALS {
-            return err("/goals", format!("at most {MAX_GOALS} goals"));
+            return err("/goals", format!("{} goals: at most {MAX_GOALS} (the anim graph goal limit)", goals.len()));
         }
         // Masks: the rig profile's, then the graph's own (a graph mask replaces a profile mask of the same name).
         let mut mask_names: Vec<String> = Vec::new();
@@ -591,7 +593,10 @@ impl Graph {
                     if points.is_empty() || points.len() > MAX_BLEND_POINTS {
                         return err(
                             &format!("{sp}/points"),
-                            format!("1 to {MAX_BLEND_POINTS} points"),
+                            format!(
+                                "{} points: 1 to {MAX_BLEND_POINTS} (the anim graph blend point limit)",
+                                points.len()
+                            ),
                         );
                     }
                     let mut order: Vec<usize> = (0..points.len()).collect();

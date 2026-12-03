@@ -756,3 +756,96 @@ fn a_parameter_past_slot_16_drives_its_layer() {
     inst.evaluate(&g, &rig, &[a], &p, &[], 0.0).unwrap();
     assert!(qangle(inst.local()[1].r) < 1e-4, "p30 = 0 leaves the rest pose");
 }
+
+#[test]
+fn a_goal_past_slot_4_drives_its_own_two_bone_pass() {
+    // six goals (the old limit was 4); goal 5 ('use', slot 4) owns the arm's two-bone pass, the others are unused
+    let rig = rig();
+    let g = graph(
+        &rig,
+        r#"{"format":"etcito.anim-graph","version":1,"goals":["look","aim","hand","support","use","spare"],
+        "ik":[{"kind":"twoBone","goal":"use","chain":["upper","lower","hand"]}]}"#,
+        &[],
+    );
+    assert_eq!(g.goals.len(), 6);
+    let mut inst = Instance::new(&rig, &g);
+    let rest = bone_pos(&{
+        let mut i = Instance::new(&rig, &g);
+        i.evaluate(&g, &rig, &[], &[], &[], 0.0).unwrap();
+        i
+    }, 6);
+    let target = [0.5, 1.5, 0.2];
+    let off = Goal::OFF;
+    let mut goals = [off; 6];
+    goals[4] = goal(target, None);
+    inst.evaluate(&g, &rig, &[], &[], &goals, 0.0).unwrap();
+    let tip = bone_pos(&inst, 6);
+    assert!(len(sub(tip, target)) < 2e-3, "goal 5 moves the hand onto its target: {tip:?}");
+    assert!(len(sub(tip, rest)) > 0.05, "the hand left its rest position");
+    // the same target on another slot (with slot 4 off) leaves the arm at rest
+    let mut other = [off; 6];
+    other[2] = goal(target, None);
+    inst.evaluate(&g, &rig, &[], &[], &other, 0.0).unwrap();
+    assert!(len(sub(bone_pos(&inst, 6), rest)) < 1e-4, "only goal 'use' drives the pass");
+    // per-goal state (rotation, space, axis) is kept for the slots past 4
+    inst.set_goal_space(7, Some(3));
+    inst.set_goal_rotation(7, Some([0.0, 0.0, 0.0, 1.0]));
+    assert_eq!((inst.goal_space(7), inst.goal_rotation(7)), (Some(3), Some([0.0, 0.0, 0.0, 1.0])));
+}
+
+#[test]
+fn a_graph_loads_up_to_the_goal_limit_and_names_it_past() {
+    use raa_anim_graph::layered::MAX_GOALS;
+    assert_eq!(MAX_GOALS, 8);
+    let rig = rig();
+    let json = |n: usize| {
+        let goals: Vec<String> = (0..n).map(|i| format!(r#""g{i}""#)).collect();
+        format!(r#"{{"format":"etcito.anim-graph","version":1,"goals":[{}]}}"#, goals.join(","))
+    };
+    for n in [5, 6, MAX_GOALS] {
+        let g = Graph::from_json(&json(n), &rig, &[]).unwrap_or_else(|e| panic!("{n} goals: {e}"));
+        assert_eq!(g.goals.len(), n);
+    }
+    let e = Graph::from_json(&json(9), &rig, &[]).unwrap_err().to_string();
+    assert!(e.starts_with("/goals") && e.contains("9 goals") && e.contains("at most 8") && e.contains("goal limit"), "{e}");
+}
+
+#[test]
+fn a_blend1d_with_ten_points_picks_the_clips_around_the_value() {
+    // ten points (the old limit was 8): point i at i turns bone 1 by 0.05 (i + 1) about z
+    let rig = rig();
+    let names: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+    let clips: Vec<Clip> = (0..10).map(|i| clip(&rig, &names[i], &[(1, qaxis_angle([0., 0., 1.], 0.05 * (i + 1) as f32))], 4)).collect();
+    let points: Vec<String> = (0..10).map(|i| format!(r#"{{"at":{i},"clip":"c{i}"}}"#)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let g = graph(
+        &rig,
+        &format!(r#"{{"format":"etcito.anim-graph","version":1,"params":[{{"name":"cover"}}],
+        "layers":[{{"source":{{"kind":"blend1d","param":"cover","points":[{}]}}}}]}}"#, points.join(",")),
+        &refs,
+    );
+    let mut inst = Instance::new(&rig, &g);
+    // between points 9 and 10 (at 8 and 9), at a point, and past the last
+    for (p, want) in [(8.5, 0.475), (8.0, 0.45), (8.8, 0.49), (9.0, 0.5), (12.0, 0.5), (3.0, 0.2)] {
+        inst.evaluate(&g, &rig, &clips, &[p], &[], 0.0).unwrap();
+        assert!((qangle(inst.local()[1].r) - want).abs() < 2e-3, "cover {p}: {}", qangle(inst.local()[1].r));
+    }
+}
+
+#[test]
+fn a_blend1d_past_the_point_limit_is_refused_with_the_limit() {
+    use raa_anim_graph::layered::MAX_BLEND_POINTS;
+    assert_eq!(MAX_BLEND_POINTS, 16);
+    let rig = rig();
+    let json = |n: usize| {
+        let points: Vec<String> = (0..n).map(|i| format!(r#"{{"at":{i},"clip":"a"}}"#)).collect();
+        format!(
+            r#"{{"format":"etcito.anim-graph","version":1,"params":[{{"name":"x"}}],
+            "layers":[{{"source":{{"kind":"blend1d","param":"x","points":[{}]}}}}]}}"#,
+            points.join(",")
+        )
+    };
+    Graph::from_json(&json(MAX_BLEND_POINTS), &rig, &names(&["a"])).unwrap_or_else(|e| panic!("16 points: {e}"));
+    let e = Graph::from_json(&json(17), &rig, &names(&["a"])).unwrap_err().to_string();
+    assert!(e.contains("/points") && e.contains("17 points") && e.contains("16") && e.contains("blend point limit"), "{e}");
+}

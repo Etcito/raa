@@ -34,7 +34,7 @@ longer recomputes them per solve.
 | `raa.rig` v1, `raa.clip` v2 / v3 | the modeler's rig and clip documents (S16/S17), baked to dense 30 Hz ticks at load; v3 = v2 + the optional shared-clip blocks `retarget` and `meta` (below) |
 | `etcito.anim-skeleton` v1, `etcito.anim-clip` v1 | native skeleton and clip, any bone names, up to `MAX_BONES` bones |
 | `etcito.anim-rig` v1 (`Profile`) | named masks (per-bone weights, `base`, `subtree`, `feather`) and named chains (`twoBone`, `aim` with `aimBone`, `axis`, per-bone `weight` and `limitDeg`, `twist` with `source`, `end`, `driver`, per-bone `weight`) |
-| `etcito.anim-graph` v1 (`Graph`) | `params` (16), `goals` (4), `masks`, `layers` (16), `ik` (16), optional `twists`; refers to masks and chains by name |
+| `etcito.anim-graph` v1 (`Graph`) | `params` (64), `goals` (8), `masks`, `layers` (16), `ik` (16), optional `twists`; refers to masks and chains by name |
 
 The `etcito.*` names are kept because the files exist in the games (`data/anim/*.anim-rig.json`, `*.anim.json`) and in
 the engine's presentation-lane docs; renaming would break them, and `raa.animgraph` already names the S19 document,
@@ -171,7 +171,7 @@ and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to
 | tracks per clip | 3072 = 3 x bones (was 256) |
 | joints per skin pose (`raa_skin::MAX_JOINTS`) | 1024; GPU palette dynamic |
 | graph mask bones | 1024 |
-| layered params / goals / layers / ik / aim bones | 16 / 4 / 16 / 16 / 8 |
+| layered params / goals / layers / ik / aim bones / blend1d points | 64 / 8 / 16 / 16 / 8 / 16 |
 | twist chains per profile or graph / bones per twist chain | 16 (`MAX_IK`) / 8 (`MAX_AIM_BONES`) |
 
 Memory at the cap: cached inverse binds 64 KiB per rig, skin palette 64 KiB per posed instance (342 joints: 21.4 KiB

@@ -305,7 +305,7 @@ pub extern "C" fn ae_goal_space(inst: u32, slot: u32, bone: i32) -> i32 {
             return fail(s, "unknown instance".into());
         };
         if slot as usize >= MAX_GOALS {
-            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals (the anim graph goal limit)"));
         }
         instance.set_goal_space(slot as usize, (bone >= 0).then_some(bone as usize));
         0
@@ -322,7 +322,7 @@ pub extern "C" fn ae_goal_axis(inst: u32, slot: u32, x: f32, y: f32, z: f32) -> 
             return fail(s, "unknown instance".into());
         };
         if slot as usize >= MAX_GOALS {
-            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals (the anim graph goal limit)"));
         }
         instance.set_goal_axis(slot as usize, Some([x, y, z]));
         0
@@ -340,7 +340,7 @@ pub extern "C" fn ae_goal_rotation(inst: u32, slot: u32, x: f32, y: f32, z: f32,
             return fail(s, "unknown instance".into());
         };
         if slot as usize >= MAX_GOALS {
-            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals"));
+            return fail(s, format!("/goals/{slot}: at most {MAX_GOALS} goals (the anim graph goal limit)"));
         }
         let clear = x == 0.0 && y == 0.0 && z == 0.0 && w == 0.0;
         instance.set_goal_rotation(slot as usize, if clear { None } else { Some([x, y, z, w]) });
