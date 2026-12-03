@@ -85,7 +85,22 @@ pub struct Binder {
     changed: bool,
     last_names_ptr: usize,
     last_names_len: usize,
-    last_rows_ptr: usize,
+    /// The scope rows of the last resolve, by content: the host builds a new map at every push (wasm `uiCoreBind`), and a
+    /// fresh map often reuses the freed one's address, so an address check missed a changed row (a shared row read row 0).
+    last_rows: Vec<(String, f64)>,
+}
+
+fn rows_key(rows: Option<&HashMap<String, f64>>) -> Vec<(String, f64)> {
+    let mut v: Vec<(String, f64)> = rows.map(|r| r.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+fn rows_same(last: &[(String, f64)], rows: Option<&HashMap<String, f64>>) -> bool {
+    match rows {
+        None => last.is_empty(),
+        Some(r) => r.len() == last.len() && last.iter().all(|(k, v)| r.get(k) == Some(v)),
+    }
 }
 
 fn parse_format(format: &str) -> Vec<FormatPart> {
@@ -342,7 +357,7 @@ pub fn create_binder(doc: &UiDoc, props: HashMap<String, WidgetProps>) -> Option
         changed: false,
         last_names_ptr: 0,
         last_names_len: 0,
-        last_rows_ptr: 0,
+        last_rows: Vec::new(),
     })
 }
 
@@ -371,7 +386,7 @@ impl Binder {
     fn resolve(&mut self, src: &BindSource<'_>) {
         self.last_names_ptr = src.names.as_ptr() as usize;
         self.last_names_len = src.names.len();
-        self.last_rows_ptr = src.rows.map_or(0, |r| r as *const _ as usize);
+        self.last_rows = rows_key(src.rows);
         let stride = src.names.len() as f64;
         let mut slot = HashMap::with_capacity(src.names.len());
         for (i, n) in src.names.iter().enumerate() {
@@ -423,11 +438,10 @@ impl Binder {
     /// Applies a push; returns a mask of [`BIND_RELAYOUT`] and [`BIND_FLAGS`].
     pub fn apply(&mut self, src: &BindSource<'_>, now_ms: f64) -> u32 {
         let names_ptr = src.names.as_ptr() as usize;
-        let rows_ptr = src.rows.map_or(0, |r| r as *const _ as usize);
         if !self.resolved
             || names_ptr != self.last_names_ptr
             || src.names.len() != self.last_names_len
-            || rows_ptr != self.last_rows_ptr
+            || !rows_same(&self.last_rows, src.rows)
         {
             self.resolve(src);
         }
