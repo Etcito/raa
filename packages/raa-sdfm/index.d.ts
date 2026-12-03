@@ -367,6 +367,12 @@ export interface SdfmMappedMaterial {
   /** 'graph' when the graph reads the player colour itself (RAA then skips the tint multiply). */
   tintMode: 'graph' | 'multiply';
   /**
+   * With `options.maskTexture` (a saved mesh's mask texture, MAMA materials/mask-texture.ts, sampled at the mesh's atlas
+   * uv; the graph's curvature, cavity and ao come from it instead of the neutral fallback): the word of `words` holding
+   * the texture id. `words` is then always present (the id alone, or after the paged constants) and is the draw's data.
+   */
+  maskWord?: number;
+  /**
    * A material with `pages` only: its constants (each page word plus `pagesBase`), read as material data words. Add them
    * (`Engine.addMaterialData`) and set the base as `desc.data`; `functionName` is then a hash of the text, shared by
    * every material with the same graph structure.
@@ -617,7 +623,7 @@ export function validateClusterSection(value: unknown, where: string): ClusterSe
  * record, unknown field, unresolvable constant read, a remaining S11-forbidden token, an
  * identifier starting `raa_`, or more than 65536 bytes).
  */
-export function mapMaterial(material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number }): SdfmMappedMaterial;
+export function mapMaterial(material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number; maskTexture?: number }): SdfmMappedMaterial;
 
 /** S11 user functions are at most this many bytes. */
 export const MATERIAL_FUNCTION_MAX_BYTES: 65536;
@@ -681,6 +687,8 @@ export const FIELD_OPERAND_WORDS: 24;
 export const FIELD_FLAG_SINGLE: 1;
 export const FIELD_FLAG_DEBUG: 2;
 export const FIELD_FLAG_RELIEF: 4;
+/** Flag of data word 1: the masks come from the mask texture of word 7, the rest point from the mesh position. */
+export const FIELD_FLAG_MASKS: 8;
 /** Words of an interior record before its tile ids; the id of a picture not loaded yet; the relief march's steps. */
 export const INTERIOR_WORDS: 12;
 export const INTERIOR_NO_TEXTURE: 4294967295;
@@ -711,10 +719,13 @@ export function checkPartShading(shading: unknown): SdfmPartShading;
  * bytes, pages without `pagesBase`).
  */
 export function fieldPartShading(shading: SdfmPartShading, materials: ReadonlyMap<string, SdfmCompiledMaterial> | readonly SdfmCompiledMaterial[],
-  options: { field: string; debug?: boolean; interiors?: SdfmFieldInteriors; pagesBase?: number; compact?: (wgsl: string) => string | null }): { name: string; wgsl: string; words: Uint32Array; tintMode: 'graph' | 'multiply'; missing: string[];
+  /** `maskTexture`: the texture id of the part's mask texture (FIELD_FLAG_MASKS: masks at the atlas uv carried in the vertex
+   *  colour's xy by fieldSurfaceAttributes(…, maskUvs), rest point = the unskinned mesh position); the text is unchanged. */
+  options: { field: string; debug?: boolean; interiors?: SdfmFieldInteriors; pagesBase?: number; maskTexture?: number; compact?: (wgsl: string) => string | null }): { name: string; wgsl: string; words: Uint32Array; tintMode: 'graph' | 'multiply'; missing: string[];
     interiors: SdfmFieldInteriorSlot[] };
-/** The vertex streams of a field-shaded mesh: colours = rest position + rest normal z, uvs = rest normal xy, tangents = restTangent. */
-export function fieldSurfaceAttributes(positions: Float32Array, normals: Float32Array):
+/** The vertex streams of a field-shaded mesh: colours = rest position + rest normal z, uvs = rest normal xy, tangents = restTangent.
+ *  With `maskUvs` (a mesh drawn with options.maskTexture) the colour's xyz is (u, v, 0) of the atlas instead of the rest position. */
+export function fieldSurfaceAttributes(positions: Float32Array, normals: Float32Array, maskUvs?: Float32Array):
   { colors: Float32Array; uvs: Float32Array; tangents: Float32Array };
 /**
  * The interpreter's text without an entry point (structs, graphs, the field evaluator, the operand shading

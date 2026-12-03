@@ -145,3 +145,15 @@ test('malformed MamaMaterial inputs are refused', () => {
   expectUnmappable({ ...m, fields: [...m.fields, 'sparkle'] }, "'sparkle'");
   assert.throws(() => mapMaterial(null), { code: 'sdfm.material_unmappable' });
 });
+
+test('mapMaterial: options.maskTexture reads the masks from the texture at the mesh uv (its id is the data word)', () => {
+  const m = fixture('compiled-unmappable');
+  const plain = mapMaterial(m), masked = mapMaterial(m, { maskTexture: 5 });
+  assert.equal(plain.words, undefined);
+  assert.notEqual(masked.functionName, plain.functionName);
+  assert.deepEqual([Array.from(masked.words), masked.maskWord], [[5], 0]);
+  assert.ok(masked.wgsl.includes('sdfm_texture_masks(raa_material_word(raa_material_data_base(in.record)), in.uv)'));
+  assert.ok(masked.wgsl.includes('fn sdfm_texture_masks(id: u32, uv: vec2<f32>) -> SdfmMatMasks {'));
+  assert.ok(plain.wgsl.includes('SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0));'), 'without a texture: the neutral masks');
+  assert.throws(() => mapMaterial(m, { maskTexture: 1.5 }), SdfmError);
+});

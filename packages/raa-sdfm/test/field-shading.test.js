@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SdfmError } from '../src/errors.js';
 import {
-  FIELD_DATA_HEADER, FIELD_DATA_VERSION, FIELD_FLAG_DEBUG, FIELD_FLAG_RELIEF, FIELD_FLAG_SINGLE, FIELD_FRAME_WGSL, FIELD_OPERAND_WORDS,
+  FIELD_DATA_HEADER, FIELD_DATA_VERSION, FIELD_FLAG_DEBUG, FIELD_FLAG_MASKS, FIELD_FLAG_RELIEF, FIELD_FLAG_SINGLE, FIELD_FRAME_WGSL, FIELD_OPERAND_WORDS,
   INTERIOR_NO_TEXTURE, INTERIOR_WORDS, MATERIAL_FUNCTION_MAX_BYTES, RELIEF_MODULE_WORDS, REST_TANGENT_AXIS, checkPartShading, fieldPartShading, fieldSurfaceAttributes,
   restTangent,
 } from '../src/field-shading.js';
@@ -33,7 +33,7 @@ test('fieldPartShading: one fixed interpreter, the part is data words', () => {
   assert.equal(wgsl.match(/\bfn\s+material_main\s*\(/g).length, 1);
   assert.ok(wgsl.includes('fn pmf_f(i: u32) -> f32 { return raa_material_f32(i); }'), 'the evaluator reads the material data words');
   assert.ok(wgsl.includes('let base = raa_material_data_base(in.record);'));
-  assert.ok(wgsl.includes('let q0 = in.color.xyz;') && wgsl.includes('var pm = q0;') && wgsl.includes('s = pmf_eval(prog, pm);'), 'the field is read at the rest point');
+  assert.ok(wgsl.includes('let q0 = select(in.color.xyz, in.local_position, masked);') && wgsl.includes('var pm = q0;') && wgsl.includes('s = pmf_eval(prog, pm);'), 'the field is read at the rest point');
   assert.equal(wgsl.match(/pmf_eval\(/g).length, 2, 'one call site (and its definition): the relief march through a module reuses it');
   assert.ok(wgsl.includes('fn sdfm_graph_0('), 'one graph per distinct body');
   assert.ok(!/extra_words|SDFM_K/.test(wgsl), 'constants are data, not text');
@@ -213,4 +213,24 @@ test('oversized field modules use the host reducer and retain the same validatio
   assert.deepEqual(reduced.words, original.words);
   assert.throws(() => fieldPartShading(shading(), [], { ...oversized, compact: () => null }), /RAA limit/);
   assert.throws(() => fieldPartShading(shading(), [], { ...oversized, compact: text => '@group(0)' + text }), /forbidden/);
+});
+
+test('fieldPartShading: a mask texture is data (flag and word 7), the text is shared; masked attributes carry the atlas uv', () => {
+  const m = fixture('compiled-unmappable');
+  const plain = fieldPartShading(shading(), [m], { field: FIELD });
+  const masked = fieldPartShading(shading(), [m], { field: FIELD, maskTexture: 7 });
+  assert.equal(masked.wgsl, plain.wgsl, 'one interpreter text for both');
+  assert.ok(plain.wgsl.includes('var<private> sdff_mk: SdfmMatMasks = SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0);'), 'neutral masks by default');
+  assert.ok(/sdfm_graph_0\(b, p, pn, n, sdff_mk\)/.test(plain.wgsl), 'the graphs read sdff_mk');
+  assert.ok(plain.wgsl.includes('if (masked) { sdff_mk = sdfm_texture_masks(sdff_w(base + 7u), in.color.xy); }'));
+  assert.ok(plain.wgsl.includes('fn sdfm_texture_masks(id: u32, uv: vec2<f32>) -> SdfmMatMasks {'));
+  const u = new Uint32Array(masked.words.buffer), p = new Uint32Array(plain.words.buffer);
+  assert.deepEqual([u[0], u[1] & FIELD_FLAG_MASKS, u[7]], [FIELD_DATA_VERSION, FIELD_FLAG_MASKS, 7]);
+  assert.deepEqual([p[0], p[1] & FIELD_FLAG_MASKS, p[7]], [1, 0, 0], 'without a texture: the version 1 block, as before');
+  assert.deepEqual(Array.from(u.subarray(8)), Array.from(p.subarray(8)), 'the rest of the block is unchanged');
+  assert.throws(() => fieldPartShading(shading(), [m], { field: FIELD, maskTexture: -1 }), SdfmError);
+  const a = fieldSurfaceAttributes(new Float32Array([1, 2, 3]), new Float32Array([0, 0, 1]), new Float32Array([0.25, 0.75]));
+  assert.deepEqual(Array.from(a.colors), [0.25, 0.75, 0, 1], 'colour = (u, v, 0, rest normal z)');
+  assert.deepEqual(Array.from(a.uvs), [0, 0], 'uvs keep the rest normal xy');
+  assert.throws(() => fieldSurfaceAttributes(new Float32Array(3), new Float32Array([0, 0, 1]), new Float32Array(4)), SdfmError);
 });

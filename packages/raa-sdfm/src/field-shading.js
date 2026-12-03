@@ -51,7 +51,7 @@
 //     instance's cell seed (INSTANCE_PARAM_SLOTS.seed). The room is emitted behind the glass; the glass keeps its own look. Until the
 //     caller patches the tile ids (`interiors` of fieldPartShading) the pane shows its glass only.
 import { SdfmError } from './errors.js';
-import { FOOTPRINT_WGSL, checkShape, declaresFootprint, forbiddenToken, materialPages, pagesBaseOf, textHash, tokens, wordReads } from './map-material.js';
+import { FOOTPRINT_WGSL, TEXTURE_MASKS_WGSL, checkShape, declaresFootprint, forbiddenToken, materialPages, pagesBaseOf, textHash, tokens, wordReads } from './map-material.js';
 
 /**
  * The fixed axis of the rest tangent cross(axis, n): (1, 2, 3) / sqrt(14), parallel to no axis-aligned or 45-degree
@@ -68,7 +68,8 @@ export const FIELD_PROGRAM_VERSION = 1;
 /**
  * Layout of a part's data block (u32 words from the block base; f32 values stored as their bits):
  *   [0] FIELD_DATA_VERSION, [1] flags (FIELD_FLAG_*), [2] program offset, [3] operand table offset, [4] operand count,
- *   [5] the relief depth f32 (FIELD_FLAG_RELIEF; 0 otherwise), [6] the relief table offset (0 without), [7] 0,
+ *   [5] the relief depth f32 (FIELD_FLAG_RELIEF; 0 otherwise), [6] the relief table offset (0 without), [7] the mask
+ *   texture id (FIELD_FLAG_MASKS; 0 otherwise),
  *   [8..19] the part -> program frame as 3 rows of 4 f32 (identity when absent), then the field program, the operand
  *   table (FIELD_OPERAND_WORDS per operand), the graph constants, the interior records and the relief data.
  * The relief copies: [0] their count, then 2 words per copy: its module record offset and the index of its first operand.
@@ -84,7 +85,11 @@ export const FIELD_PROGRAM_VERSION = 1;
  *   [10] unlit level, [11] emissive scale, then per tile (INTERIOR_TILE_WORDS) the texture ids of its full and its small
  *   picture (INTERIOR_NO_TEXTURE until loaded) and its back-wall fraction f32 (the share of the picture its back wall
  *   fills: 0.5 for SDF Modeler's bake, the camera one room depth in front; a reference picture states its own).
- * Version 2 blocks carry relief or interiors; a part with neither packs exactly the version 1 block.
+ * Version 2 blocks carry relief, interiors or a mask texture; a part with none packs exactly the version 1 block.
+ * FIELD_FLAG_MASKS (options.maskTexture: a saved mesh's mask texture, MAMA materials/mask-texture.ts): the graphs read
+ * their curvature, cavity and ao from texture [7] at the atlas uv in the vertex colour's xy, and the rest point is the
+ * mesh position (MaterialInput.local_position: an unskinned mesh only, its colour no longer carries it); without the flag
+ * the masks are MAMA's neutral fallback (curvature 0.5, cavity 1, ao 1), as before.
  */
 export const FIELD_DATA_VERSION = 2;
 export const FIELD_DATA_HEADER = 20;
@@ -93,6 +98,8 @@ export const FIELD_OPERAND_WORDS = 24;
 export const FIELD_FLAG_SINGLE = 1;
 export const FIELD_FLAG_DEBUG = 2;
 export const FIELD_FLAG_RELIEF = 4;
+/** Flag of word 1: the masks come from the mask texture of word 7, the rest point from the mesh position (see the layout). */
+export const FIELD_FLAG_MASKS = 8;
 /** Words of an interior record before its tile ids. */
 export const INTERIOR_WORDS = 12;
 /** Texture id of a room picture not loaded yet: the pane shows its glass. */
@@ -448,7 +455,10 @@ fn material_main(in: MaterialInput) -> MaterialOutput {
   let base = raa_material_data_base(in.record);
   let flags = sdff_w(base + 1u);
   let program = base + sdff_w(base + 2u);
-  let q0 = in.color.xyz;
+  // A saved mesh with a mask texture: the masks at the atlas uv (colour xy), the rest point is the (unskinned) mesh position.
+  let masked = (flags & ${FIELD_FLAG_MASKS}u) != 0u;
+  let q0 = select(in.color.xyz, in.local_position, masked);
+  if (masked) { sdff_mk = sdfm_texture_masks(sdff_w(base + 7u), in.color.xy); }
   // The eye ray in rest space, into the surface (the relief march and the rooms behind panes follow it).
   let rd = sdff_rest_ray(in, q0);
   let relief = (flags & ${FIELD_FLAG_RELIEF}u) != 0u;
@@ -681,7 +691,7 @@ export { textHash };
 export function fieldPartShading(shading, materials, options) {
   const { core, words, tintMode, missing, interiors, footprint } = fieldShadingCore(shading, materials, options);
   const main = INTERPRETER_MAIN_WGSL.replace('__SDFF_FOOTPRINT__', footprint ? '  mat_footprint = sdfm_footprint(in);\n' : '');
-  let wgsl = [core, FIELD_FRAME_WGSL, FIELD_NORMAL_WGSL, INTERIOR_WGSL, ...(footprint ? [FOOTPRINT_WGSL] : []), main].join('\n');
+  let wgsl = [core, FIELD_FRAME_WGSL, FIELD_NORMAL_WGSL, INTERIOR_WGSL, TEXTURE_MASKS_WGSL, ...(footprint ? [FOOTPRINT_WGSL] : []), main].join('\n');
   const fail = (what) => { throw new SdfmError('sdfm.material_unmappable', what); };
   const forbidden = forbiddenToken(wgsl);
   if (forbidden) fail(`'${forbidden}' is forbidden in a material function (S11)`);
@@ -787,8 +797,11 @@ export function fieldShadingCore(shading, materials, options) {
       sdff_label_n = sdff_graph_normal(sdff_w(o + 4u), base + sdff_w(o + 5u), fr.gp, pn, j, fr.np, ${authored ? 'mat_out_normal' : 'vec3<f32>(0.0, 0.0, 1.0)'});
       return m.m;
     }`;
-  const masks = 'SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0)';
+  const masks = 'sdff_mk';
   const dispatch = `struct SdffGraph { ok: bool, m: SdfmMaterialFull }
+
+// The masks the graphs read: MAMA's neutral fallback, or the mask texture's (material_main, FIELD_FLAG_MASKS).
+var<private> sdff_mk: SdfmMatMasks = SdfmMatMasks(0.5, 1.0, 1.0, 0.0, 1.0);
 
 fn sdff_graph(k: u32, b: u32, p: vec3<f32>, pn: vec3<f32>, n: vec3<f32>) -> SdffGraph {
   var out = SdffGraph(false, SdfmMaterialFull(vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0));
@@ -817,7 +830,11 @@ ${bent.map((k) => `    case ${k}u: { sdff_bent = true; return sdfm_normal_${k}(b
     field.trim(),
     INTERPRETER_CORE_WGSL.replace('__SDFF_GRAPH_CALL__', graphCall),
   ].join('\n');
-  const { words, interiors } = fieldShadingWords(shading, graphOf, bodies, options.debug === true, options.interiors);
+  const maskTexture = options.maskTexture;
+  if (maskTexture !== undefined && (!Number.isInteger(maskTexture) || maskTexture < 0 || maskTexture > 0xffffffff)) {
+    throw new SdfmError('sdfm.schema', 'options.maskTexture is not a texture id (Engine.addTexture)');
+  }
+  const { words, interiors } = fieldShadingWords(shading, graphOf, bodies, options.debug === true, options.interiors, maskTexture);
   // The pointer words of each graph's image pages, relocated to the host's page block.
   for (const g of graphOf.values()) for (const i of g.pages) words[g.at + i] = (words[g.at + i] + pagesBase) >>> 0;
   const footprint = declaresFootprint([...helpers.values()]);
@@ -825,7 +842,7 @@ ${bent.map((k) => `    case ${k}u: { sdff_bent = true; return sdfm_normal_${k}(b
 }
 
 /** The data block of a part (FIELD_DATA_* layout) and where its panes' tile ids sit. */
-function fieldShadingWords(shading, graphOf, bodies, debug, interiorsDef) {
+function fieldShadingWords(shading, graphOf, bodies, debug, interiorsDef, maskTexture) {
   const ops = shading.operands, program = shading.program;
   const programAt = FIELD_DATA_HEADER, table = programAt + program.length;
   const constantsAt = new Map();
@@ -852,8 +869,10 @@ function fieldShadingWords(shading, graphOf, bodies, debug, interiorsDef) {
     for (const m of shading.relief.modules) { moduleAt.push(size); size += RELIEF_MODULE_WORDS + m.program.length; }
   }
   const words = new Uint32Array(size), floats = new Float32Array(words.buffer);
-  words[0] = relief || records.length ? FIELD_DATA_VERSION : 1;
-  words[1] = (shading.single ? FIELD_FLAG_SINGLE : 0) | (debug ? FIELD_FLAG_DEBUG : 0) | (relief ? FIELD_FLAG_RELIEF : 0);
+  const masked = maskTexture !== undefined;
+  words[0] = relief || records.length || masked ? FIELD_DATA_VERSION : 1;
+  words[1] = (shading.single ? FIELD_FLAG_SINGLE : 0) | (debug ? FIELD_FLAG_DEBUG : 0) | (relief ? FIELD_FLAG_RELIEF : 0) | (masked ? FIELD_FLAG_MASKS : 0);
+  if (masked) words[7] = maskTexture >>> 0;
   words[2] = programAt; words[3] = table; words[4] = ops.length;
   if (relief) {
     floats[5] = shading.relief.depth;
@@ -914,16 +933,21 @@ export function restTangent(n) {
 
 /**
  * The per-vertex streams of a field-shaded mesh (positions and normals in the part's mesh space, at rest): colours =
- * the rest position with w = the unit rest normal's z, uvs = its x and y, tangents = restTangent of it.
+ * the rest position with w = the unit rest normal's z, uvs = its x and y, tangents = restTangent of it. With `maskUvs`
+ * (the atlas uvs of a saved mesh with a mask texture, drawn with options.maskTexture, unskinned only) the colour's xyz is
+ * (u, v, 0) instead of the rest position, which the interpreter then reads from the mesh position.
  * @param {Float32Array} positions
  * @param {Float32Array} normals
+ * @param {Float32Array} [maskUvs]
  * @returns {{ colors: Float32Array, uvs: Float32Array, tangents: Float32Array }}
  */
-export function fieldSurfaceAttributes(positions, normals) {
+export function fieldSurfaceAttributes(positions, normals, maskUvs) {
   const count = positions.length / 3;
+  if (maskUvs !== undefined && maskUvs.length !== count * 2) throw new SdfmError('sdfm.schema', `maskUvs length ${maskUvs.length} for ${count} vertices`);
   const colors = new Float32Array(count * 4), uvs = new Float32Array(count * 2), tangents = new Float32Array(count * 4);
   for (let v = 0; v < count; v++) {
-    colors[v * 4] = positions[v * 3]; colors[v * 4 + 1] = positions[v * 3 + 1]; colors[v * 4 + 2] = positions[v * 3 + 2];
+    if (maskUvs) { colors[v * 4] = maskUvs[v * 2]; colors[v * 4 + 1] = maskUvs[v * 2 + 1]; colors[v * 4 + 2] = 0; }
+    else { colors[v * 4] = positions[v * 3]; colors[v * 4 + 1] = positions[v * 3 + 1]; colors[v * 4 + 2] = positions[v * 3 + 2]; }
     let n = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
     const l = Math.hypot(n[0], n[1], n[2]);
     n = l > 1e-12 ? n.map((c) => c / l) : [0, 0, 1];

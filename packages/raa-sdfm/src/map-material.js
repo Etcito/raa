@@ -40,6 +40,28 @@ const GRAPH_FN = 'sdfm_graph';
  */
 const MASKS_DECL = `struct ${MASKS_STRUCT} { curvature: f32, cavity: f32, ao: f32, height: f32, proximity: f32 }`;
 const MASKS_FALLBACK = `${MASKS_STRUCT}(0.5, 1.0, 1.0, 0.0, 1.0)`;
+/** The masks of options.maskTexture: the texture id is the material data word at `word`, the atlas uv is the mesh uv. */
+const MASKS_FROM_TEXTURE = (word) => `sdfm_texture_masks(raa_material_word(${word}), in.uv)`;
+
+/** options.maskTexture checked: a texture id (Engine.addTexture) or undefined. */
+function maskTextureOf(options, fail) {
+  const t = options?.maskTexture;
+  if (t !== undefined && (!Number.isInteger(t) || t < 0 || t > 0xffffffff)) fail('options.maskTexture is not a texture id (Engine.addTexture)');
+  return t;
+}
+
+/**
+ * `sdfm_texture_masks(id, uv)`: the masks of a saved mesh's mask texture (MAMA materials/mask-texture.ts: RGBA8 curvature,
+ * cavity, ao, alpha 255) at the atlas uv; a texture that reads as all zero (removed, not loaded) gives MAMA's neutral
+ * fallback. Height and proximity keep their fallbacks (0, 1). Shared by the field interpreter and mapMaterial.
+ */
+export const TEXTURE_MASKS_WGSL = /* wgsl */ `
+fn sdfm_texture_masks(id: u32, uv: vec2<f32>) -> ${MASKS_STRUCT} {
+  let t = raa_texture(id, uv);
+  if (t.w < 0.5) { return ${MASKS_STRUCT}(0.5, 1.0, 1.0, 0.0, 1.0); }
+  return ${MASKS_STRUCT}(t.x, t.y, t.z, 0.0, 1.0);
+}
+`;
 
 /** A binding-7 read of the graph's constants block: `extra_words[b + Ku]`. */
 const CONSTANT_READ = /extra_words\s*\[\s*b\s*\+\s*(\d+)u?\s*\]/g;
@@ -144,6 +166,7 @@ export function mapMaterial(m, options = {}) {
   }
   if (new Set(m.fields).size !== m.fields.length) fail('duplicate MaterialFull field');
   const pages = materialPages(m, fail);
+  const maskTexture = maskTextureOf(options, fail);
   if (pages.length > 0) return mapPagedMaterial(m, pages, options, fail);
 
   const n = m.constants.length;
@@ -185,8 +208,9 @@ export function mapMaterial(m, options = {}) {
     body.replace(/\s+$/, ''),
     '}',
     '',
+    ...(maskTexture === undefined ? [] : [TEXTURE_MASKS_WGSL]),
     'fn material_main(in: MaterialInput) -> MaterialOutput {',
-    `  let m = ${GRAPH_FN}(0u, in.position, in.local_position, in.normal, ${MASKS_FALLBACK});`,
+    `  let m = ${GRAPH_FN}(0u, in.position, in.local_position, in.normal, ${maskTexture === undefined ? MASKS_FALLBACK : MASKS_FROM_TEXTURE('raa_material_data_base(in.record)')});`,
     '  var out = raa_default_output(in);',
     ...copied.map((f) => `  out.${f} = m.${f};`),
     '  return out;',
@@ -199,8 +223,10 @@ export function mapMaterial(m, options = {}) {
   const bytes = new TextEncoder().encode(wgsl).length;
   if (bytes > MAX_BYTES) fail(`'${bytes} bytes' exceeds the ${MAX_BYTES}-byte limit`);
 
-  const functionName = `sdfm.${m.key.slice(0, 16)}`;
-  return { functionName, wgsl, desc: { function: functionName, blend: 'opaque', ...((options.cel ?? m.cel) === true ? { cel: true } : {}) }, dropped, tintMode };
+  const functionName = `sdfm.${m.key.slice(0, 16)}${maskTexture === undefined ? '' : '.m'}`;
+  const desc = { function: functionName, blend: 'opaque', ...((options.cel ?? m.cel) === true ? { cel: true } : {}) };
+  if (maskTexture === undefined) return { functionName, wgsl, desc, dropped, tintMode };
+  return { functionName, wgsl, desc, dropped, tintMode, words: Uint32Array.of(maskTexture >>> 0), maskWord: 0 };
 }
 
 /**
@@ -213,6 +239,8 @@ export function mapMaterial(m, options = {}) {
  */
 function mapPagedMaterial(m, pages, options, fail) {
   const pagesBase = pagesBaseOf(options, fail);
+  const maskTexture = maskTextureOf(options, fail);
+  const n = m.constants.length;
   const rewrite = (text) => wordReads(text, 'sdfm_word')
     .replace(/\bMaterialFull\b/g, FULL_STRUCT)
     .replace(/\bMatMasks\b/g, MASKS_STRUCT);
@@ -242,9 +270,10 @@ function mapPagedMaterial(m, pages, options, fail) {
     body.replace(/\s+$/, ''),
     '}',
     '',
+    ...(maskTexture === undefined ? [] : [TEXTURE_MASKS_WGSL]),
     'fn material_main(in: MaterialInput) -> MaterialOutput {',
     ...(footprint ? ['  mat_footprint = sdfm_footprint(in);'] : []),
-    `  let m = ${GRAPH_FN}(raa_material_data_base(in.record), in.position, in.local_position, in.normal, ${MASKS_FALLBACK});`,
+    `  let m = ${GRAPH_FN}(raa_material_data_base(in.record), in.position, in.local_position, in.normal, ${maskTexture === undefined ? MASKS_FALLBACK : MASKS_FROM_TEXTURE(`raa_material_data_base(in.record) + ${n}u`)});`,
     '  var out = raa_default_output(in);',
     ...copied.map((f) => `  out.${f} = m.${f};`),
     '  return out;',
@@ -255,11 +284,14 @@ function mapPagedMaterial(m, pages, options, fail) {
   if (forbidden) fail(`'${forbidden}' is forbidden in a material function (S11)`);
   const bytes = new TextEncoder().encode(wgsl).length;
   if (bytes > MAX_BYTES) fail(`'${bytes} bytes' exceeds the ${MAX_BYTES}-byte limit`);
-  const words = Uint32Array.from(m.constants, (w) => w >>> 0);
+  const words = new Uint32Array(n + (maskTexture === undefined ? 0 : 1));
+  words.set(Uint32Array.from(m.constants, (w) => w >>> 0));
   for (const i of pages) words[i] = (words[i] + pagesBase) >>> 0;
+  if (maskTexture !== undefined) words[n] = maskTexture >>> 0;
   const functionName = `sdfm.p${textHash(wgsl)}`;
   const cel = (options.cel ?? m.cel) === true;
-  return { functionName, wgsl, desc: { function: functionName, blend: 'opaque', ...(cel ? { cel: true } : {}) }, dropped, tintMode, words };
+  return { functionName, wgsl, desc: { function: functionName, blend: 'opaque', ...(cel ? { cel: true } : {}) }, dropped, tintMode, words,
+    ...(maskTexture === undefined ? {} : { maskWord: n }) };
 }
 
 /** Checks the MamaMaterial shape; returns its name. */
