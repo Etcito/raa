@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createFakeEngine } from './fake-engine.js';
+import { INSTANCE_PARAM_SLOTS } from '../src/instance-params.js';
 import { createProceduralRuntime } from '../src/procedural-runtime.js';
 import { createMamaLightOwner } from '../src/mama-light-owner.js';
 import { loadProceduralScene } from '../src/procedural.js';
@@ -563,8 +564,8 @@ test('an added instance forwards its procgen attributes and LOD bias to every sp
   assert.deepStrictEqual(engine.calls.setInstanceLodBias, [[partA, 1], [partB, 1]]);
   const params = engine.calls.setInstanceParams[0][1];
   assert.equal(params[3], 1);
-  assert.equal(params[4], 2);
-  assert.equal(params[6], 3);
+  assert.equal(params[INSTANCE_PARAM_SLOTS.wind], 2);
+  assert.equal(params[INSTANCE_PARAM_SLOTS.free], 3); // `moss` is no named slot: the first free one (seed is slot 6 since a2a009b9)
 });
 
 test('a new mesh key listed twice is requested once and shared by every added instance', async () => {
