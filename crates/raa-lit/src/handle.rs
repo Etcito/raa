@@ -1890,6 +1890,12 @@ impl LitHandle {
                     *word |= 1u64 << (slot % 64);
                 }
             }
+            // Pipeline warm-up (set_select_all): every caster, so the Shadow variants of draws outside
+            // the warm-up camera's cascades (a Play copy's props at the spawn) compile in the hidden
+            // frames, not at the first visible frame of the game.
+            if s.select_all.get() {
+                s.caster_bits.fill(u64::MAX);
+            }
             let texel_world = if resolution == 0 {
                 0.0
             } else {

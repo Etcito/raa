@@ -181,7 +181,8 @@ fn raa_csm_vsm_lite(level: u32, uv: vec2<f32>, depth: f32, home_in: RaaVsmPage) 
 }
 
 // Sun visibility from the virtual shadow map: the finest resident level at or above the
-// pixel's level (the coarse scene map when none is), normal-offset receiver, PCSS.
+// pixel's level, normal-offset receiver, PCSS. -1 when no level has a resident page: the caller
+// (raa_csm_sun_plan) then reads the coarse scene map, cascade layer 3.
 fn raa_csm_vsm_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>, view_depth: f32) -> f32 {
     let levels = u32(raa_csm_vsm_param(0u).y);
     if (levels == 0u) {
@@ -207,7 +208,7 @@ fn raa_csm_vsm_shadow(world_pos: vec3<f32>, n: vec3<f32>, frag: vec4<f32>, view_
         }
     }
     if (home.origin.z < 0) {
-        return raa_csm_cascade(world_pos, n, frag, 3u, view_depth);
+        return -1.0;
     }
     if (depth <= 0.0 || depth >= 1.0) {
         return 1.0;

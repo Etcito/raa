@@ -91,31 +91,25 @@ fn cloud_shadow_multiplies_both_result_paths() {
     let p = provider::csm_provider();
     // The common cloud helper belongs to the shared composer, never to provider text.
     assert!(!p.wgsl.contains("fn raa_cloud_shadow("), "{}", p.wgsl);
-    // Four result paths: the planar (mirror) capture branch of 67229f37 binds the cloud term
-    // once to `cloud` for both of its returns, then the cleared, the virtual shadow map and
-    // the cascade paths.
+    // The cloud term is read once, into `cloud`, and every result path multiplies it: the
+    // cleared (planar and screen), the screen-space mask and the cascade/virtual-map paths.
     assert_eq!(
         p.wgsl.matches("raa_cloud_shadow(world_pos)").count(),
-        4,
-        "cloud transmittance must be consumed exactly once in each result path"
+        1,
+        "cloud transmittance must be read once"
     );
-    assert!(
-        p.wgsl
-            .contains("if raa_shadow.params.w < 0.5 { return cloud; }")
-            && p.wgsl
-                .contains("return raa_csm_planar(world_pos, n, frag) * cloud;"),
-        "{}",
-        p.wgsl
-    );
-    assert!(
-        p.wgsl
-            .contains("return contact * raa_cloud_shadow(world_pos);"),
-        "{}",
-        p.wgsl
-    );
-    assert!(
-        p.wgsl
-            .contains("return raa_csm_sun(world_pos, n, frag, view_depth) * contact * raa_cloud_shadow(world_pos);"),
+    for path in [
+        "if raa_shadow.params.w < 0.5 { return cloud; }",
+        "return contact * cloud;",
+        "return contact_texel.g * contact * cloud;",
+        "return raa_csm_reads(world_pos, n, frag, plan) * contact * cloud;",
+    ] {
+        assert!(p.wgsl.contains(path), "missing `{path}`:\n{}", p.wgsl);
+    }
+    // One cascade kernel call site (raa_csm_reads): the shader compiler inlines each site.
+    assert_eq!(
+        p.wgsl.matches("raa_csm_cascade(world_pos, n, frag,").count(),
+        1,
         "{}",
         p.wgsl
     );
