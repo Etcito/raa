@@ -560,6 +560,11 @@ impl UiBrick {
             for p in self.pages.iter_mut().flatten() {
                 p.group = None;
             }
+            // An image's group binds the same pools: it goes stale with them (the picture stayed bound to the old glyph
+            // buffer, so a screen drawn after a frame that grew the buffers lost its image for good).
+            for p in self.images.values_mut() {
+                p.group = None;
+            }
         }
         let g = [size.0 as f32, size.1 as f32, self.pixel_ratio, 0.0];
         self.queue
