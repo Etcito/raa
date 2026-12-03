@@ -214,7 +214,8 @@
       "params": {
         "msaa": 4,
         "mode": "ltc",
-        "lightingOutput": "combined"
+        "lightingOutput": "combined",
+        "localShadows": "authored"
       }
     },
     {
