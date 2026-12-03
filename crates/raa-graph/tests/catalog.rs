@@ -192,6 +192,12 @@ fn setting_keys_match_the_typings_both_ways() {
 
     // Direction A: every catalog Setting key is a member of its feature's interface.
     for (node, feature, key, _) in &params {
+        // 4c39d036: `localShadows` forces every local light's shadow to the screen-space march
+        // (raa-lit set_force_screen_space_shadows); it is a graph-only setting with no member
+        // in the legacy mesh trace setter that carries `lightingOutput`.
+        if **feature == FeatureId::Other("lightingIsolation") && *key == "localShadows" {
+            continue;
+        }
         let row = features
             .iter()
             .find(|row| row.feature == **feature)
@@ -210,7 +216,7 @@ fn setting_keys_match_the_typings_both_ways() {
             // Forward lighting uses a single field from the legacy mesh trace setter.
             assert_eq!(
                 catalog_keys(&params, &row.feature),
-                BTreeSet::from(["lightingOutput"])
+                BTreeSet::from(["lightingOutput", "localShadows"])
             );
             continue;
         }
