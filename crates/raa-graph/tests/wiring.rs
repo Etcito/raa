@@ -381,17 +381,22 @@ fn full_gi_with_dof(dofs: &[(&str, f64)], wired: bool) -> String {
             },
         );
     }
-    if wired {
-        let into_bloom = doc
-            .links
-            .iter_mut()
-            .find(|link| link.to.node == "bloom" && link.to.port == "color")
-            .expect("bloom.color link");
-        let mut from = into_bloom.from.clone();
+    // bbf1249a: only the passes of the executed graph are validated, so the dof chain always feeds
+    // bloom (it is executed); `wired` only decides whether the chain takes its colour from the
+    // graph (an unlinked generic dof input is then refused, not skipped as unexecuted).
+    let into_bloom = doc
+        .links
+        .iter_mut()
+        .find(|link| link.to.node == "bloom" && link.to.port == "color")
+        .expect("bloom.color link");
+    let mut from = into_bloom.from.clone();
+    if let Some((last, _)) = dofs.last() {
         into_bloom.from = PortRef {
-            node: dofs.last().expect("a dof").0.to_string(),
+            node: (*last).to_string(),
             port: "color".to_string(),
         };
+    }
+    if wired {
         for (id, _) in dofs {
             doc.links.push(LinkDoc {
                 from,
