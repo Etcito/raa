@@ -99,6 +99,21 @@ fn particles_local_light(p: vec3<f32>, n: vec3<f32>, frag: vec4<f32>, wrap: f32)
     return sum * (1.0 / 3.14159265);
 }
 
+
+// The indirect slot's irradiance (over pi) at the particle's pixel, for a white matte surface: with a GI graph
+// (DDGI) the bounce of the surface behind the particle, else black. Lamps that light the level only through GI
+// (the far band of the forward tier) still light the smoke in front of it.
+fn particles_indirect(c: ShadeCtx, n: vec3<f32>) -> vec3<f32> {
+    var m: MaterialOutput;
+    m.base_color = vec3<f32>(1.0);
+    m.metallic = 0.0;
+    m.roughness = 1.0;
+    m.normal = n;
+    m.ao = 1.0;
+    m.opacity = 1.0;
+    return max(raa_slot_indirect(m, c), vec3<f32>(0.0));
+}
+
 struct ParticlesBlendVaryings {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_position: vec3<f32>,
@@ -419,8 +434,15 @@ fn fs_splash(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
     let l = -raa_frame.sun_dir.xyz;
     let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
     let glint = sun * pow(max(dot(r, l), 0.0), 256.0) * 4.0 * fresnel;
+    var gc: ShadeCtx;
+    gc.position = v.world_position;
+    gc.view_dir = view_dir;
+    gc.frag = v.clip;
+    gc.n_dot_v = n_dot_v;
+    gc.ao = 1.0;
+    gc.shadow = 1.0;
     let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) / 3.14159265
-        + particles_local_light(v.world_position, n, v.clip, 0.0);
+        + particles_local_light(v.world_position, n, v.clip, 0.0) + particles_indirect(gc, n);
     let water = fresnel * particles_env(r) + glint + 0.08 * v.color * lit;
     // The opaque body keeps a wet skin: the env reflection at fresnel strength and a
     // broader sun highlight on top of the lit palette colour.
@@ -495,13 +517,6 @@ fn fs_smoke(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
             + normalize(v.facing) * sqrt(max(1.0 - r2, 0.0)),
     );
     let view_dir = normalize(raa_frame.camera_pos.xyz - v.world_position);
-    let l = -raa_frame.sun_dir.xyz;
-    let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
-    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) * 0.5
-        + particles_local_light(v.world_position, n, v.clip, 0.6);
-    // `emissive` adds self-light of the palette colour (a puff lit from inside by a fire).
-    let shaded = max(v.color, vec3<f32>(0.0)) * (lit + vec3<f32>(max(v.emissive, 0.0)));
-
     var c: ShadeCtx;
     c.position = v.world_position;
     c.view_dir = view_dir;
@@ -510,6 +525,13 @@ fn fs_smoke(v: ParticlesBlendVaryings) -> @location(0) vec4<f32> {
     c.ao = 1.0;
     c.shadow = 1.0;
     c.f0 = vec3<f32>(0.0);
+    let l = -raa_frame.sun_dir.xyz;
+    let sun = raa_directional_radiance(raa_frame.sun_color.rgb);
+    let lit = raa_frame.ambient.rgb + sun * max(dot(n, l), 0.0) * 0.5
+        + particles_local_light(v.world_position, n, v.clip, 0.6) + particles_indirect(c, n);
+    // `emissive` adds self-light of the palette colour (a puff lit from inside by a fire).
+    let shaded = max(v.color, vec3<f32>(0.0)) * (lit + vec3<f32>(max(v.emissive, 0.0)));
+
     let fogged = raa_slot_fog(shaded, v.world_position, c);
     if (alpha <= 0.0) {
         discard;
