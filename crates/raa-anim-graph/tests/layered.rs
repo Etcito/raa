@@ -718,3 +718,41 @@ fn bad_graph_references_are_refused_with_a_pointer() {
     let e = Graph::from_json(r#"{"format":"etcito.anim-graph","version":1,"masks":[{"name":"m","entries":[{"bone":"zzz"}]}]}"#, &rig, &[]).unwrap_err();
     assert!(e.starts_with("/masks/0/entries/0/bone"), "{e}");
 }
+
+#[test]
+fn a_graph_loads_up_to_the_parameter_limit_and_names_it_past() {
+    use raa_anim_graph::layered::MAX_PARAMS;
+    let rig = rig();
+    let json = |n: usize| {
+        let params: Vec<String> = (0..n).map(|i| format!(r#"{{"name":"p{i}","default":{i}}}"#)).collect();
+        format!(r#"{{"format":"etcito.anim-graph","version":1,"params":[{}]}}"#, params.join(","))
+    };
+    for n in [17, 40, MAX_PARAMS] {
+        let g = Graph::from_json(&json(n), &rig, &[]).unwrap_or_else(|e| panic!("{n} params: {e}"));
+        assert_eq!(g.params.len(), n);
+        assert_eq!(g.defaults[n - 1], (n - 1) as f32);
+    }
+    let e = Graph::from_json(&json(MAX_PARAMS + 1), &rig, &[]).unwrap_err().to_string();
+    assert!(e.contains(&format!("at most {MAX_PARAMS}")) && e.contains("parameter limit"), "{e}");
+}
+
+#[test]
+fn a_parameter_past_slot_16_drives_its_layer() {
+    let rig = rig();
+    let a = clip(&rig, "a", &[(1, qaxis_angle([0., 0., 1.], 0.4))], 4);
+    let params: Vec<String> = (0..31).map(|i| format!(r#"{{"name":"p{i}","default":0}}"#)).collect();
+    let g = graph(
+        &rig,
+        &format!(r#"{{"format":"etcito.anim-graph","version":1,"params":[{}],
+        "layers":[{{"name":"base","source":{{"kind":"clip","clip":"a"}},"weight":{{"param":"p30"}}}}]}}"#, params.join(",")),
+        &["a"],
+    );
+    let mut inst = Instance::new(&rig, &g);
+    let mut p = vec![0.0f32; 31];
+    p[30] = 1.0;
+    inst.evaluate(&g, &rig, &[a.clone()], &p, &[], 0.0).unwrap();
+    assert!((qangle(inst.local()[1].r) - 0.4).abs() < 1e-4, "p30 = 1 applies the layer");
+    p[30] = 0.0;
+    inst.evaluate(&g, &rig, &[a], &p, &[], 0.0).unwrap();
+    assert!(qangle(inst.local()[1].r) < 1e-4, "p30 = 0 leaves the rest pose");
+}

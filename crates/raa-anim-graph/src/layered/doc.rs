@@ -10,8 +10,9 @@ use raa_ik::AimBone;
 pub const FORMAT: &str = "etcito.anim-graph";
 pub const PROFILE_FORMAT: &str = "etcito.anim-rig";
 pub const VERSION: u64 = 1;
-/// Parameter slots of one visual (the engine's per-visual block).
-pub const MAX_PARAMS: usize = 16;
+/// Parameter slots of one graph (the host's per-instance block; a character graph declares locomotion, posture, action,
+/// hold and hand parameters, so 16 was too few).
+pub const MAX_PARAMS: usize = 64;
 /// IK goal slots of one visual.
 pub const MAX_GOALS: usize = 4;
 pub const MAX_LAYERS: usize = 16;
@@ -527,7 +528,7 @@ impl Graph {
             defaults.push(opt_num(get(p, "default"), 0.0, &format!("{ptr}/default"))?);
         }
         if params.len() > MAX_PARAMS {
-            return err("/params", format!("at most {MAX_PARAMS} parameters"));
+            return err("/params", format!("{} parameters: at most {MAX_PARAMS} (the anim graph parameter limit)", params.len()));
         }
         let mut goals = Vec::new();
         for (i, g) in items(get(&o, "goals")).iter().enumerate() {
