@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mapMaterial } from '../src/map-material.js';
+import { mapMaterial, mapGraphLibrary, mapLibraryMaterial } from '../src/map-material.js';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { SdfmError } from '../src/errors.js';
 
@@ -195,4 +195,45 @@ test('mapMaterial dataConstants keeps the inlined form refusals: a read past the
   assert.throws(() => mapMaterial(withHelper(m, 'fn texel(i: u32) -> u32 { return extra_words[i]; }'), { dataConstants: true }), /extra_words/);
   const dynamic = mapMaterial({ ...m, body: `let i = b + 1u;\n  let w = extra_words[i];\n  ${m.body}` }, { dataConstants: true });
   assert.ok(dynamic.wgsl.includes('let w = sdfm_word(i);'), 'a dynamic read is a material data read');
+});
+
+test('mapGraphLibrary: one function for several graph shapes; a library material reads [graph, mask, constants]', () => {
+  const noise = fixture('compiled-unmappable'), basic = fixture('compiled-basic');
+  const other = { ...noise, key: 'e'.repeat(64), constants: noise.constants.map((w, i) => (i === 0 ? (w ^ 1) >>> 0 : w)) };
+  const { libraries, refused } = mapGraphLibrary([noise, basic, other, noise]);
+  assert.deepEqual(refused, []);
+  assert.equal(libraries.length, 1);
+  const [lib] = libraries;
+  assert.equal(lib.shapes.length, 2, 'two shapes: the noise one (twice, two colours) and the constant one');
+  assert.match(lib.functionName, /^sdfm\.l[0-9a-f]{16}$/);
+  assert.ok(lib.wgsl.includes('switch raa_material_word(base)'));
+  assert.ok(lib.wgsl.includes('fn sdfm_graph_0(') && lib.wgsl.includes('fn sdfm_graph_1('));
+  // Helpers once each, whatever the number of shapes using them.
+  for (const h of noise.helpers) assert.equal(lib.wgsl.split(`// MAMA helper ${h.id}\n`).length, 2, h.id);
+  const a = mapLibraryMaterial(libraries, noise), b = mapLibraryMaterial(libraries, other, { maskTexture: 4 }), c = mapLibraryMaterial(libraries, basic);
+  assert.equal(a.functionName, lib.functionName);
+  assert.equal(b.desc.function, lib.functionName);
+  assert.equal(c.wgsl, lib.wgsl);
+  const shapeOf = (m) => mapMaterial(m, { dataConstants: true }).functionName;
+  assert.deepEqual([a.graph, c.graph], [lib.shapes.indexOf(shapeOf(noise)), lib.shapes.indexOf(shapeOf(basic))]);
+  assert.deepEqual(Array.from(a.words), [a.graph, 0, ...noise.constants]);
+  assert.deepEqual([b.words[0], b.words[b.maskWord]], [a.graph, 5]);
+  // Same library text whatever the order or repeats of the representatives.
+  assert.equal(mapGraphLibrary([basic, other]).libraries[0].wgsl, lib.wgsl);
+  // A shape outside the libraries maps on its own.
+  const outside = { ...basic, key: 'd'.repeat(64), body: basic.body.replace(/return\s+MaterialFull\s*\(/, 'let unused = 1.0;\n  return MaterialFull(') };
+  assert.match(mapLibraryMaterial(libraries, outside).functionName, /^sdfm\.w/);
+});
+
+test('mapGraphLibrary refuses a shape reading the player colour and one whose helper differs from another shape\'s', () => {
+  const noise = fixture('compiled-unmappable'), basic = fixture('compiled-basic');
+  const tint = { ...basic, name: 'tinted', key: 'c'.repeat(64), body: basic.body.replace(/return\s+MaterialFull\s*\(/, 'let tint = mat_instance_tint;\n  return MaterialFull('), helpers: [...basic.helpers, { id: 'tint', wgsl: 'var<private> mat_instance_tint: vec3<f32>;' }] };
+  const h = noise.helpers[0];
+  const clash = { ...basic, name: 'clashing', key: 'b'.repeat(64), helpers: [...basic.helpers, { id: h.id, wgsl: `${h.wgsl}\nfn extra_helper() {}` }] };
+  const { libraries, refused } = mapGraphLibrary([noise, tint, clash]);
+  assert.equal(libraries[0].shapes.length, 1);
+  assert.equal(refused.length, 2);
+  assert.match(refused.find((r) => r.name === 'tinted').reason, /player colour/);
+  // Of the two shapes sharing a helper id with different texts, the first in shape order stays, the other is refused.
+  assert.match(refused.find((r) => r.name !== 'tinted').reason, new RegExp(`helper '${h.id}' differs`));
 });

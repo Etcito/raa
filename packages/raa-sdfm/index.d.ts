@@ -626,6 +626,18 @@ export function validateClusterSection(value: unknown, where: string): ClusterSe
  * identifier starting `raa_`, or more than 65536 bytes).
  */
 export function mapMaterial(material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number; maskTexture?: number; dataConstants?: boolean }): SdfmMappedMaterial;
+/** One material function for several graph shapes (see map-material.js mapGraphLibrary). */
+export interface SdfmGraphLibrary { functionName: string; wgsl: string; shapes: string[] }
+/**
+ * Packs the graph shapes of `materials` (mapMaterial `dataConstants` shapes) into as few material functions as fit,
+ * switched by the record's first data word; `refused` lists the shapes left to map on their own and why.
+ */
+export function mapGraphLibrary(materials: readonly SdfmCompiledMaterial[]): { libraries: SdfmGraphLibrary[]; refused: { name: string; reason: string }[] };
+/**
+ * mapMaterial of a material whose shape is in one of `libraries`: the library's function, `words` = [graph index, mask word
+ * (texture id + 1, 0 = neutral), constants], `maskWord` 1, `graph` the index. Another shape maps on its own (dataConstants).
+ */
+export function mapLibraryMaterial(libraries: readonly SdfmGraphLibrary[], material: SdfmCompiledMaterial, options?: { cel?: boolean; pagesBase?: number; maskTexture?: number }): SdfmMappedMaterial & { graph?: number };
 
 /** S11 user functions are at most this many bytes. */
 export const MATERIAL_FUNCTION_MAX_BYTES: 65536;

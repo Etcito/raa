@@ -390,3 +390,119 @@ export function forbiddenToken(src) {
   }
   return null;
 }
+
+/**
+ * A graph library: ONE material function holding several graph shapes (mapMaterial `dataConstants` shapes, by their
+ * `sdfm.w<hash>` name), switched by a material data word, so a game whose materials use a handful of graph shapes
+ * compiles one material function (one set of RAA lit pipelines) for all of them. The host builds it once, from a
+ * representative material of each shape it will draw, before registering materials (a standalone build lists them),
+ * then maps each material with {@link mapLibraryMaterial}.
+ * Words of a library material: [graph index, mask word (texture id + 1, 0 = neutral), constants (pages relocated)]; the
+ * graph's `b` is the record's data base + 2. A shape is left out (`refused`, the host maps it on its own) when it does not
+ * map, reads the player colour (RAA would skip the tint multiply of every shape), has other MaterialFull fields than the
+ * first shape, or ships a helper whose text differs from another shape's helper of the same id. Shapes are taken in
+ * name order and packed into as few functions as fit MATERIAL_FUNCTION_MAX_BYTES; the text depends only on the set of
+ * shapes.
+ *
+ * @param {readonly object[]} materials MamaMaterial representatives (one per shape is enough; repeats are ignored)
+ * @returns {{ libraries: { functionName: string, wgsl: string, shapes: string[] }[], refused: { name: string, reason: string }[] }}
+ */
+export function mapGraphLibrary(materials) {
+  const shapes = new Map(), refused = [];
+  for (const m of materials) {
+    let a;
+    try { a = mapMaterial(m, { dataConstants: true, pagesBase: 0 }); } catch (e) { refused.push({ name: m?.name ?? '(unnamed)', reason: e.message }); continue; }
+    if (shapes.has(a.functionName)) continue;
+    if (a.tintMode === 'graph') { refused.push({ name: m.name, reason: 'reads the player colour (input.player_color)' }); continue; }
+    const rewrite = (text) => wordReads(text, 'sdfm_word').replace(/\bMaterialFull\b/g, FULL_STRUCT).replace(/\bMatMasks\b/g, MASKS_STRUCT);
+    shapes.set(a.functionName, {
+      name: m.name, fields: m.fields, body: rewrite(m.body).replace(/\s+$/, ''),
+      helpers: m.helpers.map((h) => ({ id: h.id, text: rewrite(h.wgsl).trim() })),
+      masks: a.wgsl.includes('sdfm_word_masks('), footprint: declaresFootprint(m.helpers.map((h) => h.wgsl)),
+    });
+  }
+  const ordered = [...shapes.keys()].sort();
+  const fields = ordered.length ? shapes.get(ordered[0]).fields : [];
+  const helperText = new Map();
+  const accepted = [];
+  for (const key of ordered) {
+    const s = shapes.get(key);
+    if (s.fields.join() !== fields.join()) { refused.push({ name: s.name, reason: `MaterialFull fields ${s.fields.join(', ')}; the library's are ${fields.join(', ')}` }); continue; }
+    const clash = s.helpers.find((h) => helperText.has(h.id) && helperText.get(h.id) !== h.text);
+    if (clash) { refused.push({ name: s.name, reason: `helper '${clash.id}' differs from another shape's` }); continue; }
+    for (const h of s.helpers) helperText.set(h.id, h.text);
+    accepted.push(key);
+  }
+  const build = (keys) => libraryText(keys.map((k) => shapes.get(k)), fields);
+  const libraries = [];
+  let group = [];
+  const fits = (keys) => new TextEncoder().encode(build(keys)).length <= MAX_BYTES;
+  for (const key of accepted) {
+    if (fits([...group, key])) { group.push(key); continue; }
+    if (group.length) libraries.push(group);
+    if (fits([key])) group = [key];
+    else { refused.push({ name: shapes.get(key).name, reason: `more than ${MAX_BYTES} bytes on its own` }); group = []; }
+  }
+  if (group.length) libraries.push(group);
+  return {
+    libraries: libraries.map((keys) => { const wgsl = build(keys); return { functionName: `sdfm.l${textHash(wgsl)}`, wgsl, shapes: keys }; }),
+    refused,
+  };
+}
+
+/** The WGSL of a library: the shapes' graph functions (helpers once each) and the switch on the record's first data word. */
+function libraryText(list, fields) {
+  const helpers = new Map();
+  for (const s of list) for (const h of s.helpers) if (!helpers.has(h.id)) helpers.set(h.id, h.text);
+  const masks = list.some((s) => s.masks), footprint = list.some((s) => s.footprint);
+  const copied = fields.filter((f) => OUTPUT_TYPES[f] === MAMA_FIELD_TYPES[f]);
+  const mask = 'sdfm_word_masks(raa_material_word(base + 1u), in.uv)';
+  const wgsl = [
+    `// sdfm graph library: ${list.length} graph shapes (graph index, mask texture, constants and pages in material data words)`,
+    `struct ${FULL_STRUCT} { ${fields.map((f) => `${f}: ${MAMA_FIELD_TYPES[f]}`).join(', ')} }`,
+    MASKS_DECL,
+    'fn sdfm_word(i: u32) -> u32 { return raa_material_word(i); }',
+    ...(footprint ? [FOOTPRINT_WGSL] : []),
+    '',
+    ...[...helpers].map(([id, text]) => `// MAMA helper ${id}\n${text}\n`),
+    ...list.map((s, k) => [`fn ${GRAPH_FN}_${k}(b: u32, p: vec3<f32>, pn: vec3<f32>, n: vec3<f32>, mk: ${MASKS_STRUCT}) -> ${FULL_STRUCT} {`, s.body, '}', ''].join('\n')),
+    ...(masks ? [TEXTURE_MASKS_WGSL, WORD_MASKS_WGSL] : []),
+    'fn material_main(in: MaterialInput) -> MaterialOutput {',
+    ...(footprint ? ['  mat_footprint = sdfm_footprint(in);'] : []),
+    '  let base = raa_material_data_base(in.record);',
+    `  var m: ${FULL_STRUCT};`,
+    '  switch raa_material_word(base) {',
+    ...list.map((s, k) => `    case ${k}u: { m = ${GRAPH_FN}_${k}(base + 2u, in.position, in.local_position, in.normal, ${s.masks ? mask : MASKS_FALLBACK}); }`),
+    '    default: { }',
+    '  }',
+    '  var out = raa_default_output(in);',
+    ...copied.map((f) => `  out.${f} = m.${f};`),
+    '  return out;',
+    '}',
+    '',
+  ].join('\n');
+  return wgsl;
+}
+
+/**
+ * mapMaterial of a material whose shape is in one of `libraries` (mapGraphLibrary): that library's function, and `words`
+ * [graph index, mask word, constants] (`maskWord` 1, `graph` the index). A shape in no library maps on its own
+ * (mapMaterial `dataConstants`). Same checks and refusals as mapMaterial.
+ *
+ * @param {readonly { functionName: string, wgsl: string, shapes: string[] }[]} libraries
+ * @param {object} m MamaMaterial
+ * @param {{cel?: boolean, pagesBase?: number, maskTexture?: number}} [options]
+ */
+export function mapLibraryMaterial(libraries, m, options = {}) {
+  const a = mapMaterial(m, { ...options, dataConstants: true });
+  for (const lib of libraries) {
+    const k = lib.shapes.indexOf(a.functionName);
+    if (k < 0) continue;
+    const words = new Uint32Array(a.words.length + 1);
+    words[0] = k;
+    words[1] = a.words[a.maskWord];
+    words.set(a.words.subarray(0, a.maskWord), 2);
+    return { ...a, functionName: lib.functionName, wgsl: lib.wgsl, desc: { ...a.desc, function: lib.functionName }, words, maskWord: 1, graph: k };
+  }
+  return a;
+}
