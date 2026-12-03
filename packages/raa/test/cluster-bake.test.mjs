@@ -100,11 +100,19 @@ function raa() {
   return loaded;
 }
 
-test('the packaged wasm stays within the baseline-relative gzip cap (Q2)', () => {
+test('the packaged wasm stays within the baseline-relative gzip cap (Q2)', t => {
   if (!existsSync(sizesPath)) {
     throw new Error(`missing ${sizesPath}: build the package first with bash scripts/build-package.sh`);
   }
   const sizes = JSON.parse(readFileSync(sizesPath, 'utf8'));
+  // The cap is a release size: a dev-profile brick (tools/brick-build.sh default, dist/bricks/bricks.json
+  // "profile":"dev") is several times larger by design. Sizes are checked on release builds only.
+  const bricksPath = join(here, '..', '..', '..', 'dist', 'bricks', 'bricks.json');
+  const profile = sizes.profile ?? (existsSync(bricksPath) ? JSON.parse(readFileSync(bricksPath, 'utf8')).profile : undefined);
+  if (profile === 'dev') {
+    t.skip(`the wasm in ${sizesPath} is a dev-profile build; the Q2 gzip cap needs a release build (RAA_PROFILE=release)`);
+    return;
+  }
   const cap = WASM_GZIP_BASELINE + WASM_GZIP_MAX;
   assert.ok(
     sizes.gzip <= cap,
