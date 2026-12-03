@@ -41,6 +41,61 @@ pub struct Instance {
     b: Vec<Trs>,
     refp: Vec<Trs>,
     phase: Vec<f32>,
+    /// Per layer (`Layer::fade` > 0 only): the cross-fade state.
+    fades: Vec<Fade>,
+    /// The root bones (no parent): a blend point's `yaw` turns them.
+    roots: Vec<usize>,
+}
+
+/// The cross-fade state of one layer with a `fade`: its smoothed weight, the clips it sampled last, its last pose and
+/// the frozen pose a change of clips fades from (sized once, empty for layers without a fade).
+#[derive(Debug, Clone, Default)]
+struct Fade {
+    weight: f32,
+    keys: [usize; 2],
+    last: Vec<Trs>,
+    from: Vec<Trs>,
+    from_w: f32,
+}
+
+/// Turns the root bones of `pose` by `turns` quarter turns about +Y (exact: no trig).
+fn turn_roots(pose: &mut [Trs], roots: &[usize], turns: u8) {
+    if turns == 0 {
+        return;
+    }
+    const H: f32 = core::f32::consts::FRAC_1_SQRT_2;
+    let q: Q = match turns {
+        1 => [0.0, H, 0.0, H],
+        2 => [0.0, 1.0, 0.0, 0.0],
+        _ => [0.0, -H, 0.0, H],
+    };
+    for &i in roots {
+        let x = &mut pose[i];
+        let [tx, ty, tz] = x.t;
+        x.t = match turns {
+            1 => [tz, ty, -tx],
+            2 => [-tx, ty, -tz],
+            _ => [-tz, ty, tx],
+        };
+        x.r = qnorm(qmul(q, x.r));
+    }
+}
+
+/// `blend_pair` by point index: the two points around `p` and the weight of the second.
+fn blend_index(points: &[(f32, usize)], p: f32) -> (usize, usize, f32) {
+    let n = points.len();
+    if p <= points[0].0 {
+        return (0, 0, 0.0);
+    }
+    if p >= points[n - 1].0 {
+        return (n - 1, n - 1, 0.0);
+    }
+    let mut i = 0;
+    while points[i + 1].0 < p {
+        i += 1;
+    }
+    let span = points[i + 1].0 - points[i].0;
+    (i, i + 1, if span > 1e-9 { (p - points[i].0) / span } else { 0.0 })
 }
 
 fn blend_pair(points: &[(f32, usize)], p: f32) -> (usize, usize, f32) {
@@ -83,6 +138,18 @@ impl Instance {
             b: arm.rest.clone(),
             refp: arm.rest.clone(),
             phase: vec![0.0; graph.layers.len()],
+            fades: graph
+                .layers
+                .iter()
+                .map(|l| {
+                    if l.fade > 0.0 {
+                        Fade { last: arm.rest.clone(), from: arm.rest.clone(), keys: [usize::MAX; 2], ..Fade::default() }
+                    } else {
+                        Fade::default()
+                    }
+                })
+                .collect(),
+            roots: (0..n).filter(|&i| arm.rig.bones[i].parent.is_none()).collect(),
         }
     }
 
@@ -122,7 +189,7 @@ impl Instance {
         self.buf.local[..n].copy_from_slice(&arm.rest);
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         for (li, layer) in graph.layers.iter().enumerate() {
-            let w = clamp(layer.weight.get(params), 0.0, 1.0);
+            let target = clamp(layer.weight.get(params), 0.0, 1.0);
             let secs = source_seconds(&layer.source, params, clips);
             let phase = match (&layer.source, layer.timing) {
                 (Source::Pose { phase, .. }, _) => phase.get(params),
@@ -136,25 +203,68 @@ impl Instance {
                     let v = params.get(slot).copied().unwrap_or(0.0);
                     if seconds && secs > 1e-6 { v / secs } else { v }
                 }
+                (_, Timing::Stride { slot }) => {
+                    let v = params.get(slot).copied().unwrap_or(0.0);
+                    let stride = source_stride(&layer.source, params, clips);
+                    if stride > 1e-6 {
+                        self.phase[li] += dt * v.abs() / stride;
+                    } else if secs > 1e-6 {
+                        self.phase[li] += dt / secs;
+                    }
+                    self.phase[li]
+                }
             };
             if layer.looping {
                 self.phase[li] -= self.phase[li].floor();
             }
+            let looping = layer.looping && !matches!(layer.source, Source::Pose { .. });
+            // Cross-fades (`fade` > 0): the weight eases toward the written one; fading out holds the last pose.
+            let w = if layer.fade > 0.0 {
+                let f = &mut self.fades[li];
+                let step = dt / layer.fade;
+                let on = target >= 0.0005;
+                if !on {
+                    f.weight = (f.weight - step).max(0.0);
+                    f.from_w = 0.0;
+                    if f.weight < 0.0005 || layer.additive {
+                        f.keys = [usize::MAX; 2];
+                        if f.weight < 0.0005 {
+                            continue;
+                        }
+                    } else {
+                        self.a.copy_from_slice(&f.last);
+                    }
+                } else {
+                    f.weight = if f.weight < target { (f.weight + step).min(target) } else { (f.weight - step).max(target) };
+                }
+                if on || layer.additive {
+                    sample_source(&layer.source, phase, looping, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, false);
+                    if on && !layer.additive {
+                        let keys = source_keys(&layer.source, params);
+                        let shared = keys.iter().any(|k| f.keys.contains(k));
+                        if !shared && f.keys[0] != usize::MAX && f.weight > 0.0005 {
+                            f.from.copy_from_slice(&f.last);
+                            f.from_w = 1.0;
+                        }
+                        f.keys = keys;
+                        if f.from_w > 0.0 {
+                            f.from_w = (f.from_w - step).max(0.0);
+                            lerp_pose(&mut self.a, &f.from, f.from_w);
+                        }
+                        f.last.copy_from_slice(&self.a);
+                    }
+                }
+                f.weight
+            } else {
+                if target < 0.0005 {
+                    continue;
+                }
+                sample_source(&layer.source, phase, looping, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, false);
+                target
+            };
             if w < 0.0005 {
                 continue;
             }
-            let looping = layer.looping && !matches!(layer.source, Source::Pose { .. });
-            sample_source(
-                &layer.source,
-                phase,
-                looping,
-                params,
-                clips,
-                &arm.rest,
-                &mut self.a,
-                &mut self.b,
-                false,
-            );
             if layer.additive {
                 sample_source(
                     &layer.source,
@@ -163,6 +273,7 @@ impl Instance {
                     params,
                     clips,
                     &arm.rest,
+                    &self.roots,
                     &mut self.refp,
                     &mut self.b,
                     true,
@@ -256,11 +367,46 @@ fn two_bone(
     )
 }
 
+/// The stride (metres per cycle) of the clips `src` samples now, blended like them; 0 when one has none.
+fn source_stride(src: &Source, params: &[f32], clips: &[BakedClip]) -> f32 {
+    match src {
+        Source::Rest => 0.0,
+        Source::Clip { clip } | Source::Pose { clip, .. } => clips[*clip].stride,
+        Source::Blend1D { param, points, .. } => {
+            let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
+            let (sa, sb) = (clips[a].stride, clips[b].stride);
+            if sa <= 0.0 || sb <= 0.0 {
+                return 0.0;
+            }
+            sa + (sb - sa) * u
+        }
+    }
+}
+
+/// The clips `src` samples now with a non-zero weight (`usize::MAX` = none): a layer's cross-fade starts when two
+/// successive frames share none of them.
+fn source_keys(src: &Source, params: &[f32]) -> [usize; 2] {
+    match src {
+        Source::Rest => [usize::MAX - 1, usize::MAX - 1],
+        Source::Clip { clip } | Source::Pose { clip, .. } => [*clip, *clip],
+        Source::Blend1D { param, points, .. } => {
+            let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
+            if a == b || u <= 0.0 {
+                [a, a]
+            } else if u >= 1.0 {
+                [b, b]
+            } else {
+                [a, b]
+            }
+        }
+    }
+}
+
 fn source_seconds(src: &Source, params: &[f32], clips: &[BakedClip]) -> f32 {
     match src {
         Source::Rest => 1.0,
         Source::Clip { clip } | Source::Pose { clip, .. } => clips[*clip].seconds(),
-        Source::Blend1D { param, points } => {
+        Source::Blend1D { param, points, .. } => {
             let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
             let (la, lb) = (clips[a].seconds(), clips[b].seconds());
             la + (lb - la) * u
@@ -276,6 +422,7 @@ fn sample_source(
     params: &[f32],
     clips: &[BakedClip],
     rest: &[Trs],
+    roots: &[usize],
     out: &mut [Trs],
     tmp: &mut [Trs],
     reference: bool,
@@ -290,11 +437,16 @@ fn sample_source(
     match src {
         Source::Rest => out.copy_from_slice(rest),
         Source::Clip { clip } | Source::Pose { clip, .. } => get(&clips[*clip], phase, out),
-        Source::Blend1D { param, points } => {
-            let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
+        Source::Blend1D { param, points, turns } => {
+            let p = params.get(*param).copied().unwrap_or(0.0);
+            let (ia, ib, u) = blend_index(points, p);
+            let (ia, u) = if u >= 1.0 { (ib, 0.0) } else { (ia, u) };
+            let (a, b) = (points[ia].1, points[ib].1);
             get(&clips[a], phase, out);
-            if a != b && u > 0.0 {
+            turn_roots(out, roots, turns[ia]);
+            if ia != ib && u > 0.0 {
                 get(&clips[b], phase, tmp);
+                turn_roots(tmp, roots, turns[ib]);
                 lerp_pose(out, tmp, u);
             }
         }

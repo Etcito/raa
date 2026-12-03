@@ -30,6 +30,9 @@ pub struct BakedClip {
     /// The load-time retarget scale of a shared `raa.clip` v3 (`H_rig / refPelvisHeight`, raa_anim::retarget);
     /// 1 for every other clip. A character's stride and speed are the clip's `meta` values times this scale.
     pub scale: f32,
+    /// The character's stride, metres per locomotion cycle (`meta.stride * scale` of a shared clip); 0 when unknown.
+    /// A layer timed by `unit: "stride"` advances its phase by the distance over this stride.
+    pub stride: f32,
 }
 
 impl BakedClip {
@@ -58,6 +61,7 @@ impl BakedClip {
             frames,
             looping: false,
             scale: 1.0,
+            stride: 0.0,
         })
     }
 
@@ -81,6 +85,7 @@ impl BakedClip {
         let mut baked = BakedClip::new(name, TICK_HZ, clip.length_ticks, n, frames)?;
         baked.looping = clip.looping;
         baked.scale = clip.retarget_scale;
+        baked.stride = clip.stride().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
         Ok(baked)
     }
 

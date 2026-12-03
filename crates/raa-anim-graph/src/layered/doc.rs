@@ -47,6 +47,9 @@ pub enum Source {
     Blend1D {
         param: usize,
         points: Vec<(f32, usize)>,
+        /// Per point (same order as `points`): quarter turns 0..=3 about the up axis (+Y) applied to the root bones of
+        /// that clip's sample (point field `yaw`, degrees, a multiple of 90): a clip authored facing another way.
+        turns: Vec<u8>,
     },
     /// A clip frozen at a phase (0..1) given by a value (a lean amount, a vault progress).
     Pose { clip: usize, phase: Val },
@@ -58,6 +61,9 @@ pub enum Timing {
     Clock { rate: f32 },
     /// The phase (or seconds) is a parameter written by the game.
     Param { slot: usize, seconds: bool },
+    /// The parameter is a ground speed (metres per second): the phase advances `speed / stride` per second, the stride
+    /// being the clips' own (`BakedClip::stride`, blended like the clips); a clip without a stride runs on the clock.
+    Stride { slot: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +75,10 @@ pub struct Layer {
     pub weight: Val,
     pub timing: Timing,
     pub looping: bool,
+    /// Seconds of the layer's cross-fades (0 = none): its weight moves toward the written weight at `1 / fade` per
+    /// second, a change of the sampled clips with no clip in common fades from the layer's previous pose, and a layer
+    /// whose weight drops to 0 fades out on its last pose.
+    pub fade: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -565,12 +575,17 @@ impl Graph {
                     let param = find_name(&params, pn)
                         .ok_or_else(|| format!("{sp}/param: unknown parameter '{pn}'"))?;
                     let mut points = Vec::new();
+                    let mut point_turns = Vec::new();
                     for (j, p) in items(get(s, "points")).iter().enumerate() {
                         let pp = format!("{sp}/points/{j}");
-                        points.push((
-                            num(get_or_null(p, "at"), &format!("{pp}/at"))?,
-                            clip_of(get_or_null(p, "clip"), &format!("{pp}/clip"))?,
-                        ));
+                        let at = num(get_or_null(p, "at"), &format!("{pp}/at"))?;
+                        points.push((at, clip_of(get_or_null(p, "clip"), &format!("{pp}/clip"))?));
+                        let yaw = opt_num(get(p, "yaw"), 0.0, &format!("{pp}/yaw"))?;
+                        let q = yaw / 90.0;
+                        if q != (q as i32) as f32 || !(-3.0..=3.0).contains(&q) {
+                            return err(&format!("{pp}/yaw"), "expected a multiple of 90 degrees (-270 to 270)");
+                        }
+                        point_turns.push((at, ((q as i32).rem_euclid(4)) as u8));
                     }
                     if points.is_empty() || points.len() > MAX_BLEND_POINTS {
                         return err(
@@ -578,10 +593,13 @@ impl Graph {
                             format!("1 to {MAX_BLEND_POINTS} points"),
                         );
                     }
-                    points.sort_by(|a, b| {
-                        a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal)
+                    let mut order: Vec<usize> = (0..points.len()).collect();
+                    order.sort_by(|&a, &b| {
+                        points[a].0.partial_cmp(&points[b].0).unwrap_or(core::cmp::Ordering::Equal)
                     });
-                    Source::Blend1D { param, points }
+                    let turns = order.iter().map(|&i| point_turns[i].1).collect();
+                    let points = order.iter().map(|&i| points[i]).collect();
+                    Source::Blend1D { param, points, turns }
                 }
                 _ => {
                     return err(
@@ -616,12 +634,12 @@ impl Graph {
                         let n = str_of(pn, &format!("{tp}/param"))?;
                         let slot = find_name(&params, n)
                             .ok_or_else(|| format!("{tp}/param: unknown parameter '{n}'"))?;
-                        let seconds = match as_str(get_or_null(t, "unit")).unwrap_or("phase") {
-                            "phase" => false,
-                            "seconds" => true,
-                            _ => return err(&format!("{tp}/unit"), "expected phase or seconds"),
-                        };
-                        Timing::Param { slot, seconds }
+                        match as_str(get_or_null(t, "unit")).unwrap_or("phase") {
+                            "phase" => Timing::Param { slot, seconds: false },
+                            "seconds" => Timing::Param { slot, seconds: true },
+                            "stride" => Timing::Stride { slot },
+                            _ => return err(&format!("{tp}/unit"), "expected phase, seconds or stride"),
+                        }
                     } else {
                         Timing::Clock {
                             rate: opt_num(get(t, "rate"), 1.0, &format!("{tp}/rate"))?,
@@ -637,6 +655,13 @@ impl Graph {
                 weight,
                 timing,
                 looping: as_bool(get(l, "loop")).unwrap_or(true),
+                fade: {
+                    let f = opt_num(get(l, "fade"), 0.0, &format!("{ptr}/fade"))?;
+                    if !(0.0..=10.0).contains(&f) {
+                        return err(&format!("{ptr}/fade"), "expected 0 to 10 seconds");
+                    }
+                    f
+                },
             });
         }
         if layers.len() > MAX_LAYERS {
