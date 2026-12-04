@@ -14,7 +14,8 @@ a 342-bone character with blend, masked and additive layers, two two-bone passes
 1. the rig rest pose;
 2. the layers in order. `override`: per-bone weight `layer weight * mask[bone]` (translation and scale lerp, rotation
    shortest-path nlerp). `additive`: the delta from the first frame of the source, same per-bone weight. Sources:
-   `rest`, `clip`, `blend1d` and `pose` (a clip frozen at a value);
+   `rest`, `clip`, `blend1d`, `pose` (a clip frozen at a value), and in graph version 2 `blend2d` and `states` (a
+   state machine; below, "Version 2");
 3. the IK passes in order (`raa_ik`, written once against `PoseAccess`): two-bone with a pole point
    (`solve_two_bone`; the S20 `two_bone` entry point is the same core plus S16 limits) and an aim chain with
    per-bone weights and angle limits (`aim_chain`). Forward kinematics is lazy (stale flags, ancestor-path recompute
@@ -23,7 +24,9 @@ a 342-bone character with blend, masked and additive layers, two two-bone passes
    twist bones, on the final pose of the layers and IK;
 5. the skin matrices `model * inverse bind` (column-major `[f32; 16]`) and the model matrices.
 
-Kept from raa unchanged: state machines and 2D blend spaces (S19), CCD, FABRIK, look-at, hand reach, foot placement
+Kept from raa unchanged: the S19 state machines and 2D blend spaces of the deterministic tick (the layered `blend2d`
+reuses the S19 load-time Delaunay triangulation, `crate::triangulate`; the layered `states` is its own presentation
+machine, below), CCD, FABRIK, look-at, hand reach, foot placement
 (S20 `IkPose`). `Rig` now caches its inverse binds (`refresh_inverse_binds()` after editing `bones`), so `pose` no
 longer recomputes them per solve.
 
@@ -34,12 +37,15 @@ longer recomputes them per solve.
 | `raa.rig` v1, `raa.clip` v2 / v3 | the modeler's rig and clip documents (S16/S17), baked to dense 30 Hz ticks at load; v3 = v2 + the optional shared-clip blocks `retarget` and `meta` (below) |
 | `etcito.anim-skeleton` v1, `etcito.anim-clip` v1 | native skeleton and clip, any bone names, up to `MAX_BONES` bones |
 | `etcito.anim-rig` v1 (`Profile`) | named masks (per-bone weights, `base`, `subtree`, `feather`) and named chains (`twoBone`, `aim` with `aimBone`, `axis`, per-bone `weight` and `limitDeg`, `twist` with `source`, `end`, `driver`, per-bone `weight`) |
-| `etcito.anim-graph` v1 (`Graph`) | `params` (64), `goals` (8), `masks`, `layers` (16), `ik` (16), optional `twists`; refers to masks and chains by name |
+| `etcito.anim-graph` v1 / v2 (`Graph`) | `params` (64), `goals` (8), `masks`, `layers` (16), `ik` (16), optional `twists`; refers to masks and chains by name. v2 adds the `blend2d` and `states` sources; v1 files load and evaluate unchanged (bit-identical, `tests/layered_v2.rs`) |
 
 The `etcito.*` names are kept because the files exist in the games (`data/anim/*.anim-rig.json`, `*.anim.json`) and in
 the engine's presentation-lane docs; renaming would break them, and `raa.animgraph` already names the S19 document,
-so a second `raa.*` graph name would be ambiguous. Loaders refuse any other `format`/`version`; every refusal starts
-with a JSON pointer.
+so a second `raa.*` graph name would be ambiguous. Loaders refuse any other `format`/`version` (graph: 1 or 2,
+`/version: expected 1 to 2`; rig profile: `/version: expected 1`); every refusal starts with a JSON pointer. A version 1
+graph that names `blend2d` or `states` is refused at that `kind` (`'states' needs version 2 (the file says 1)`): a writer
+emits version 2 only when it uses them, so an older brick refuses a file it cannot evaluate at `/version` instead of
+misreading it.
 
 Coordinates: metres, quaternions `[x, y, z, w]`, right-handed, column-major matrices. Goals (`weight`, `flags`
 `GOAL_DIRECTION` = 1 / `GOAL_HAS_POLE` = 2, `pos`, `pole`) are in model space.
@@ -157,6 +163,72 @@ translation the clip animates (IK helpers). `meta.stride` (metres per cycle) and
   factor on the BEZIER handle offsets), so the bone turns from its own rest by the clip's rotation relative to the shared
   rest; every other rotation and scale track: untouched.
 
+## Version 2: 2D blends and state machines
+
+```json
+{ "name": "move", "timing": { "param": "speed", "unit": "stride" },
+  "source": { "kind": "blend2d", "x": "moveX", "y": "moveY", "points": [
+    { "at": [0, 0], "clip": "idle" }, { "at": [0, 1.6], "clip": "walk_f" }, { "at": [1.4, 0], "clip": "walk_r" },
+    { "at": [-1.4, 0], "clip": "walk_r", "yaw": 180 }, { "at": [0, -1.2], "clip": "walk_b" } ] } },
+{ "name": "body", "source": { "kind": "states", "initial": "idle",
+  "states": [
+    { "name": "idle", "motion": { "kind": "clip", "clip": "idle" } },
+    { "name": "move", "motion": { "kind": "blend1d", "param": "speed", "points": [ { "at": 1.6, "clip": "walk" }, { "at": 4.9, "clip": "run" } ] } },
+    { "name": "hit", "motion": { "kind": "clip", "clip": "hit" }, "loop": false, "rate": 1.2 } ],
+  "transitions": [
+    { "from": "*", "to": "hit", "when": [ { "param": "hit", "op": ">", "value": 0.5 } ], "duration": 0.05 },
+    { "from": "idle", "to": "move", "when": [ { "param": "speed", "op": ">", "value": 0.2 } ], "duration": 0.25 },
+    { "from": "move", "to": "idle", "when": [ { "param": "speed", "op": "<=", "value": 0.2 } ], "duration": 0.3 },
+    { "from": "hit", "to": "idle", "exit": 1, "duration": 0.2 } ] } }
+```
+
+**`blend2d`** (3 to 16 points `{ at: [x, y], clip, yaw? }`, parameters `x` and `y`). Weights: barycentric in the
+triangle of a load-time Delaunay triangulation that contains `(x, y)`; outside the hull, the projection onto the nearest
+hull edge (two points); on a point, that point alone. Chosen over gradient-band interpolation because it samples at
+most three clips per frame whatever the point count (gradient-band weighs every point: up to 16 clip samples per
+frame), is exact on every point and continuous everywhere, and reuses the S19 triangulation that is already
+deterministic (source-ordered candidates and f32 predicates, so equal points give equal triangles on every
+platform). Its known weakness is direction spaces (velocity in polar form), where gradient-band polar weights avoid
+the triangulation's creases; place points on rings (the example) to keep triangles small. The triangulation refuses
+fewer than three points, duplicates and collinear sets (`/layers/i/source/points: 2D points must span an area`).
+Sync: every point plays at the layer's one phase; the cycle duration and the stride are the weighted sums of the
+points' (a stride of 0 at any weighted point: the clock), exactly like `blend1d`. Point `yaw` as in `blend1d`.
+
+**`states`** (1 to 16 states, up to 32 transitions, up to 4 conditions each). A state is `{ name, motion, loop?, rate? }`:
+`motion` is any source but `states` (`rest`, `clip`, `pose`, `blend1d`, `blend2d`), `loop` defaults to true (a one-shot
+state ends at phase 1 and holds), `rate` multiplies the layer's clock (or stride advance). The layer's `timing` drives
+the active state; each state keeps its own phase. A transition is `{ from?, to, when?, exit?, duration?, sync? }`:
+`from` a state name, or `"*"` / absent = any state but `to`; `when` = conditions `{ param, op, value }` with `op` one of
+`> >= < <= == !=`, all must hold (none = always); `exit` (0..1, default 0) = the active state's phase at or beyond
+which it may fire (`exit: 1` on a one-shot = at its end); `duration` (0..10 s, default 0.2) = the cross-fade (0 = a
+cut); `sync` (default false) = the new state starts at the active state's phase instead of 0.
+
+Per frame, whatever the layer's weight: the active state's clock advances (and the fading-out state's), a finished fade
+drops the fading-out state, then the transitions are tested in document order and the first that holds fires (at most
+one per frame). The fade weight of the new state is `elapsed / duration` (linear), the pose `nlerp(previous, current)`
+per bone with both states playing. A transition during a fade replaces the fading-out state by the state that was
+active (the older one is dropped). The layer's own `fade` still smooths its weight; a machine never starts the layer's
+clip-change cross-fade (its own transitions do that). Refusals keep the pointer: `/layers/i/source/transitions/j/to: no
+state 'walk'`, `.../states/j/name: duplicate or empty state name`, `.../when/k/op`, `.../exit`, `.../duration`, a
+transition to the state it leaves, a nested `states` (`.../motion/kind: a state's motion cannot be another state
+machine`), `.../initial: no state 'x'`.
+
+**Instance state (snapshot, restore, rollback).** Everything an evaluation carries to the next lives in `Instance` as
+plain numbers: per layer the clock phase, the fade weight and, for a `states` layer, a `MachineState` (current state,
+the state fading out, both phases, fade elapsed and duration). `Instance::save_state(&mut [f32])` writes it
+(`state_len()` = 2 + 8 per layer: layout tag 1, layer count, then per layer phase, fade weight, current, previous (-1
+none), current phase, previous phase, elapsed, duration; -1 / 0 for a layer that is not a machine) and
+`load_state(&[f32])` restores it on an instance of the same graph, validating everything first (nothing changes on
+`Err`). Restoring and replaying the same inputs gives the same bits (`tests/layered_v2.rs`), and neither call
+allocates (`tests/layered_alloc.rs`). Not saved: the pose buffers and the frozen pose of a `fade` layer's in-progress
+clip-change cross-fade (a restored instance resumes with it settled); goal spaces, axes and rotations are host inputs.
+`Instance::machine_state(layer)` reads a machine. Brick: `ae_state_len(inst)`, `ae_state_save(inst, ptr, cap)`,
+`ae_state_load(inst, ptr, len)`; engine glue `AnimInstance.saveState()` / `loadState()` / `animMachineState()`.
+
+Determinism: the machine uses comparisons and `+ - * /` in a fixed order; the 2D weights use the same f32 predicates
+as S19. Tests: `tests/layered_v2.rs` (version handling, barycentric and hull weights, phase sync, refusals, transitions,
+fades, one-shot exit, any-state priority, sync, save/load replay), `tests/layered_alloc.rs` (no allocation).
+
 `Clip::retarget_scale` is `s` (1 without `retarget`); `Clip::stride()` / `speed()` are `meta * s`; `BakedClip::scale`
 and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to hosts. Refusals: `clip.retarget`
 (mode, non-positive height, pelvis bone absent from the rig, negative meta), `clip.bone_unknown` (`refBones`),
@@ -171,7 +243,8 @@ and the brick's `ae_clip_scale(model, clip)` (-1 for an unknown id) report it to
 | tracks per clip | 3072 = 3 x bones (was 256) |
 | joints per skin pose (`raa_skin::MAX_JOINTS`) | 1024; GPU palette dynamic |
 | graph mask bones | 1024 |
-| layered params / goals / layers / ik / aim bones / blend1d points | 64 / 8 / 16 / 16 / 8 / 16 |
+| layered params / goals / layers / ik / aim bones / blend1d and blend2d points | 64 / 8 / 16 / 16 / 8 / 16 |
+| states / transitions per machine / conditions per transition | 16 / 32 / 4 |
 | twist chains per profile or graph / bones per twist chain | 16 (`MAX_IK`) / 8 (`MAX_AIM_BONES`) |
 
 Memory at the cap: cached inverse binds 64 KiB per rig, skin palette 64 KiB per posed instance (342 joints: 21.4 KiB
@@ -189,7 +262,8 @@ version compare in `doc.rs`, no unordered collections); the IK trig is in `raa-i
 ## Brick
 
 `bash scripts/build-anim-brick.sh [--out dir]` builds `bricks/anim` (standalone, offline) to `raa-anim.wasm` and checks
-the ABI: no import, exactly the 19 `ae_*` functions of `bricks/anim/src/abi.rs` plus `memory`.
+the ABI: no import, exactly the 25 `ae_*` functions of `bricks/anim/src/abi.rs` plus `memory` (`ae_abi` stays 1: the
+goal and state exports are optional for the glue, which checks their presence).
 
 After a change to raa-anim (layered evaluator, twist chains, retarget) the engine's copies of `raa-anim.wasm` are stale until
 refreshed: they are gitignored build outputs, never committed. The copies are `packages/game-engine/wasm/raa-anim.wasm` and

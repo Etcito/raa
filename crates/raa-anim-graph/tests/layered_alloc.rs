@@ -7,6 +7,9 @@ use raa_anim_graph::layered::{
 #[global_allocator]
 static COUNT: CountingAlloc = CountingAlloc;
 
+/// The allocation counter is process-wide: the tests of this file run one at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const N: usize = 342;
 
 fn rest(i: usize) -> Trs {
@@ -82,6 +85,7 @@ fn goals() -> [Goal; 2] {
 
 #[test]
 fn evaluate_allocates_nothing_and_is_reproducible() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let arm = armature();
     let clips = [clip(&arm, "a", 0.0), clip(&arm, "b", 1.0)];
     let names = ["a".to_string(), "b".to_string()];
@@ -139,4 +143,36 @@ fn evaluate_allocates_nothing_and_is_reproducible() {
     assert!(inst.local()[7].r[..3].iter().any(|v| v.abs() > 1e-4));
     // Both twist chains ran (the profile's twist chains run when the graph has no `twists` field).
     assert_eq!(graph.twists.len(), 2);
+}
+
+const GRAPH_V2: &str = r#"{"format":"etcito.anim-graph","version":2,"params":[{"name":"x"},{"name":"y"},{"name":"go"}],
+  "layers":[{"source":{"kind":"states","states":[
+      {"name":"move","motion":{"kind":"blend2d","x":"x","y":"y","points":[{"at":[0,0],"clip":"a"},{"at":[1,0],"clip":"b"},{"at":[0,1],"clip":"b","yaw":90},{"at":[1,1],"clip":"a"}]}},
+      {"name":"still","motion":{"kind":"pose","clip":"a","phase":0.5}}],
+    "transitions":[{"from":"move","to":"still","when":[{"param":"go","op":"<","value":0.5}],"duration":0.1},
+                   {"from":"still","to":"move","when":[{"param":"go","op":">=","value":0.5}],"duration":0.1}]}},
+    {"source":{"kind":"blend2d","x":"y","y":"x","points":[{"at":[0,0],"clip":"a"},{"at":[2,0],"clip":"b"},{"at":[0,2],"clip":"a"}]},"mode":"additive","weight":0.5,"fade":0.2}]}"#;
+
+#[test]
+fn version_2_sources_allocate_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let arm = armature();
+    let clips = [clip(&arm, "a", 0.0), clip(&arm, "b", 1.0)];
+    let names = ["a".to_string(), "b".to_string()];
+    let graph = Graph::from_json(GRAPH_V2, &arm, &names).unwrap();
+    let mut inst = Instance::new(&arm, &graph);
+    let input = |f: usize| [(f % 13) as f32 * 0.1, (f % 7) as f32 * 0.2 - 0.3, ((f / 9) % 2) as f32];
+    for f in 0..20 {
+        inst.evaluate(&graph, &arm, &clips, &input(f), &[], 0.016).unwrap();
+    }
+    let mut state = [0.0f32; 2 + 8 * 2];
+    let before = allocations();
+    for f in 0..200 {
+        inst.evaluate(&graph, &arm, &clips, &input(f), &[], 0.016).unwrap();
+        if f == 100 {
+            inst.save_state(&mut state);
+            inst.load_state(&state).unwrap();
+        }
+    }
+    assert_eq!(allocations() - before, 0, "evaluate, save_state or load_state allocated");
 }

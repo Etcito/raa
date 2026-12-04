@@ -13,5 +13,8 @@ fn abi_roundtrip() {
     assert_eq!(ae_skin_ptr(3), 0);
     assert_eq!(ae_bone_index(1, 0, 0), -1);
     assert_eq!(ae_clip_scale(5, 0), -1.0);
+    assert!(ae_state_len(9) < 0);
+    assert!(ae_state_save(9, 0, 0) < 0);
+    assert!(ae_state_load(9, 0, 0) < 0);
     ae_instance_free(9);
 }

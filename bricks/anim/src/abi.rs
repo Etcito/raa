@@ -8,7 +8,7 @@
 //! engine glue already speaks (`ae_abi() == 1`); `ae_max_bones` reports the bone cap.
 
 use raa_anim_graph::layered::{
-    Armature, BakedClip, Goal, Graph, Instance, MAX_GOALS, MAX_PARAMS, Profile, native_clip,
+    Armature, BakedClip, Goal, Graph, Instance, MAX_GOALS, MAX_LAYERS, MAX_PARAMS, Profile, STATE_FLOATS_PER_LAYER, native_clip,
     native_skeleton,
 };
 use std::cell::RefCell;
@@ -402,5 +402,61 @@ pub extern "C" fn ae_goal_index(model: u32, ptr: u32, len: u32) -> i32 {
             g.goals.iter().position(|p| p == t).map_or(-1, |i| i as i32)
         }
         _ => -1,
+    })
+}
+
+/// The float count of the evaluator state of `inst` (layer clocks, fade weights, state machines: `Instance::save_state`),
+/// or a negative status. Glue built before this export never calls it (`ae_abi` stays 1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_state_len(inst: u32) -> i32 {
+    with(|s| match s.instances.get((inst as usize).wrapping_sub(1)) {
+        Some(Some((_, i))) => i.state_len() as i32,
+        _ => fail(s, "unknown instance".into()),
+    })
+}
+
+/// Writes the evaluator state of `inst` to `ptr` (`cap` f32); returns the float count or a negative status (snapshot for
+/// a rollback or a save: restore it with `ae_state_load`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_state_save(inst: u32, ptr: u32, cap: u32) -> i32 {
+    with(|s| {
+        let Some(Some((_, i))) = s.instances.get((inst as usize).wrapping_sub(1)) else {
+            return fail(s, "unknown instance".into());
+        };
+        let n = i.state_len();
+        if (cap as usize) < n {
+            return fail(s, format!("state: {n} floats, the block holds {cap}"));
+        }
+        let mut tmp = [0.0f32; 2 + STATE_FLOATS_PER_LAYER * MAX_LAYERS];
+        let n = i.save_state(&mut tmp);
+        for (k, v) in tmp[..n].iter().enumerate() {
+            // SAFETY: host block of `cap` >= n f32 (unaligned writes) (test: abi_roundtrip, test/abi.test.mjs)
+            unsafe { core::ptr::write_unaligned((ptr as usize + k * 4) as *mut f32, *v) };
+        }
+        n as i32
+    })
+}
+
+/// Restores a state written by `ae_state_save` for an instance of the same graph (`len` f32 at `ptr`); 0 or a negative
+/// status (nothing changes on error).
+#[unsafe(no_mangle)]
+pub extern "C" fn ae_state_load(inst: u32, ptr: u32, len: u32) -> i32 {
+    with(|s| {
+        let idx = (inst as usize).wrapping_sub(1);
+        let Some(Some((_, i))) = s.instances.get_mut(idx) else {
+            return fail(s, "unknown instance".into());
+        };
+        let mut tmp = [0.0f32; 2 + STATE_FLOATS_PER_LAYER * MAX_LAYERS];
+        if len as usize > tmp.len() {
+            return fail(s, format!("state: {len} floats, at most {}", tmp.len()));
+        }
+        for (k, v) in tmp[..len as usize].iter_mut().enumerate() {
+            // SAFETY: host block of `len` f32 (unaligned reads) (test: abi_roundtrip, test/abi.test.mjs)
+            *v = unsafe { core::ptr::read_unaligned((ptr as usize + k * 4) as *const f32) };
+        }
+        match i.load_state(&tmp[..len as usize]) {
+            Ok(()) => 0,
+            Err(e) => fail(s, e),
+        }
     })
 }

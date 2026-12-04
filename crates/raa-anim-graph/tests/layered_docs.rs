@@ -114,7 +114,7 @@ fn profile_and_graph_refusals_keep_a_pointer() {
     let e = Graph::from_json(r#"{"format":"etcito.anim-graph","version":1,"ik":[{"goal":"g","chain":"c"}],"goals":["g"]}"#, &arm, &[]).unwrap_err();
     assert!(e.starts_with("/ik/0/chain"), "{e}");
     let e =
-        Graph::from_json(r#"{"format":"etcito.anim-graph","version":2}"#, &arm, &[]).unwrap_err();
+        Graph::from_json(r#"{"format":"etcito.anim-graph","version":3}"#, &arm, &[]).unwrap_err();
     assert!(e.starts_with("/version"), "{e}");
     let e = Graph::from_json("{", &arm, &[]).unwrap_err();
     assert!(e.starts_with("/:"), "{e}");

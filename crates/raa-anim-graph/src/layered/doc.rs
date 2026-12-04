@@ -9,7 +9,12 @@ use raa_ik::AimBone;
 
 pub const FORMAT: &str = "etcito.anim-graph";
 pub const PROFILE_FORMAT: &str = "etcito.anim-rig";
-pub const VERSION: u64 = 1;
+/// The newest `etcito.anim-graph` version. Version 1 files load unchanged; version 2 adds the `blend2d` and `states`
+/// layer sources (a version 1 file naming one is refused at its `kind`, so an older brick refuses a version 2 file at
+/// `/version` instead of misreading it).
+pub const VERSION: u64 = 2;
+/// The `etcito.anim-rig` version.
+pub const PROFILE_VERSION: u64 = 1;
 /// Parameter slots of one graph (the host's per-instance block; a character graph declares locomotion, posture, action,
 /// hold and hand parameters, so 16 was too few).
 pub const MAX_PARAMS: usize = 64;
@@ -20,6 +25,12 @@ pub const MAX_LAYERS: usize = 16;
 pub const MAX_IK: usize = 16;
 /// Points of one `blend1d` (a soldier's cover blend has 10 postures, so 8 was too few).
 pub const MAX_BLEND_POINTS: usize = 16;
+/// States of one `states` source.
+pub const MAX_STATES: usize = 16;
+/// Transitions of one `states` source.
+pub const MAX_TRANSITIONS: usize = 32;
+/// Conditions of one transition (all must hold).
+pub const MAX_CONDITIONS: usize = 4;
 pub use raa_ik::MAX_AIM_BONES;
 
 /// A number that is a constant or `bias + scale * param`.
@@ -56,6 +67,93 @@ pub enum Source {
     },
     /// A clip frozen at a phase (0..1) given by a value (a lean amount, a vault progress).
     Pose { clip: usize, phase: Val },
+    /// A 2D blend of clips by two parameters (version 2): barycentric weights in the triangle of a load-time Delaunay
+    /// triangulation that contains `(x, y)`, else the projection onto the nearest hull edge. At most three clips are
+    /// sampled per frame, all at the layer's one phase (durations and strides blended by the weights, like `blend1d`).
+    Blend2D(Box<Blend2D>),
+    /// A state machine (version 2): one state's motion plays, a transition whose conditions hold switches to another
+    /// with a cross-fade. Its state (current and fading-out state, their phases, the fade progress) lives in the
+    /// instance ([`super::Instance::save_state`]).
+    States(Box<Machine>),
+}
+
+/// The points and geometry of a `blend2d` source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend2D {
+    pub x: usize,
+    pub y: usize,
+    /// `(position, clip)` in document order.
+    pub points: Vec<([f32; 2], usize)>,
+    /// Quarter turns of each point's root bones (field `yaw`, as `blend1d`).
+    pub turns: Vec<u8>,
+    /// Counter-clockwise triangles of point indices (`crate::triangulate`, deterministic).
+    pub triangles: Vec<[usize; 3]>,
+    /// Counter-clockwise hull edges of point indices.
+    pub hull: Vec<[usize; 2]>,
+}
+
+/// A comparison of a transition condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpOp {
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Eq,
+    Ne,
+}
+
+impl CmpOp {
+    pub fn holds(self, a: f32, b: f32) -> bool {
+        match self {
+            CmpOp::Gt => a > b,
+            CmpOp::Ge => a >= b,
+            CmpOp::Lt => a < b,
+            CmpOp::Le => a <= b,
+            CmpOp::Eq => a == b,
+            CmpOp::Ne => a != b,
+        }
+    }
+}
+
+/// `param op value`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Condition {
+    pub param: usize,
+    pub op: CmpOp,
+    pub value: f32,
+}
+
+/// One state: a motion (any source but `states`), its clock rate factor and whether it loops.
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub name: String,
+    pub source: Source,
+    pub rate: f32,
+    pub looping: bool,
+}
+
+/// A transition, tested in document order once per evaluation; the first that holds fires.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    /// The state it leaves (`None` = any state but `to`).
+    pub from: Option<usize>,
+    pub to: usize,
+    /// All must hold (none = always).
+    pub when: Vec<Condition>,
+    /// The phase of the current state at or beyond which it may fire (0 = any time; a one-shot state ends at 1).
+    pub exit: f32,
+    /// Cross-fade seconds (0 = a cut).
+    pub duration: f32,
+    /// The new state starts at the current state's phase instead of 0 (locomotion cycles that share a gait).
+    pub sync: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machine {
+    pub states: Vec<State>,
+    pub transitions: Vec<Transition>,
+    pub initial: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,17 +310,19 @@ fn bone_of(arm: &Armature, v: &JsonValue, ptr: &str) -> Result<usize, String> {
         .map_or_else(|| err(ptr, format!("no bone '{name}' in the rig")), Ok)
 }
 
-fn header(root: &JsonValue, format: &str) -> Result<(), String> {
+/// Checks the format and returns the version (1 to `newest`).
+fn header(root: &JsonValue, format: &str, newest: u64) -> Result<u64, String> {
     if !matches!(root, JsonValue::Object(_)) {
         return err("/", "expected an object");
     }
     if as_str(get_or_null(root, "format")) != Some(format) {
         return err("/format", format!("expected '{format}'"));
     }
-    if get(root, "version") != Some(&JsonValue::Number(VERSION as f64)) {
-        return err("/version", format!("expected {VERSION}"));
+    match get(root, "version") {
+        Some(JsonValue::Number(v)) if *v >= 1.0 && *v <= newest as f64 && v.fract() == 0.0 => Ok(*v as u64),
+        _ if newest == 1 => err("/version", "expected 1"),
+        _ => err("/version", format!("expected 1 to {newest}")),
     }
-    Ok(())
 }
 
 fn parse_text(text: &str) -> Result<JsonValue, String> {
@@ -245,6 +345,196 @@ fn val(v: &JsonValue, params: &[String], ptr: &str) -> Result<Val, String> {
     } else {
         Ok(Val::Const(num(v, ptr)?))
     }
+}
+
+fn param_of(v: &JsonValue, params: &[String], ptr: &str) -> Result<usize, String> {
+    let n = str_of(v, ptr)?;
+    find_name(params, n).ok_or_else(|| format!("{ptr}: unknown parameter '{n}'"))
+}
+
+/// The quarter turns of a blend point's `yaw` (degrees, a multiple of 90).
+fn point_turns(p: &JsonValue, pp: &str) -> Result<u8, String> {
+    let yaw = opt_num(get(p, "yaw"), 0.0, &format!("{pp}/yaw"))?;
+    let q = yaw / 90.0;
+    if q != (q as i32) as f32 || !(-3.0..=3.0).contains(&q) {
+        return err(&format!("{pp}/yaw"), "expected a multiple of 90 degrees (-270 to 270)");
+    }
+    Ok(((q as i32).rem_euclid(4)) as u8)
+}
+
+fn points_count(n: usize, min: usize, ptr: &str) -> Result<(), String> {
+    if n < min || n > MAX_BLEND_POINTS {
+        return err(
+            ptr,
+            format!("{n} points: {min} to {MAX_BLEND_POINTS} (the anim graph blend point limit)"),
+        );
+    }
+    Ok(())
+}
+
+type ClipOf<'a> = &'a dyn Fn(&JsonValue, &str) -> Result<usize, String>;
+
+/// One layer source (or one state's motion: `machine` false refuses a nested `states`).
+fn parse_source(
+    s: &JsonValue,
+    sp: &str,
+    version: u64,
+    machine: bool,
+    params: &[String],
+    clip_of: ClipOf<'_>,
+) -> Result<Source, String> {
+    let kind = as_str(get_or_null(s, "kind"));
+    if version < 2 && matches!(kind, Some("blend2d" | "states")) {
+        return err(&format!("{sp}/kind"), format!("'{}' needs version 2 (the file says 1)", kind.unwrap_or("")));
+    }
+    Ok(match kind {
+        Some("rest") => Source::Rest,
+        Some("clip") => Source::Clip {
+            clip: clip_of(get_or_null(s, "clip"), &format!("{sp}/clip"))?,
+        },
+        Some("pose") => Source::Pose {
+            clip: clip_of(get_or_null(s, "clip"), &format!("{sp}/clip"))?,
+            phase: val(get_or_null(s, "phase"), params, &format!("{sp}/phase"))?,
+        },
+        Some("blend1d") => {
+            let param = param_of(get_or_null(s, "param"), params, &format!("{sp}/param"))?;
+            let mut points = Vec::new();
+            let mut point_turn = Vec::new();
+            for (j, p) in items(get(s, "points")).iter().enumerate() {
+                let pp = format!("{sp}/points/{j}");
+                let at = num(get_or_null(p, "at"), &format!("{pp}/at"))?;
+                points.push((at, clip_of(get_or_null(p, "clip"), &format!("{pp}/clip"))?));
+                point_turn.push(point_turns(p, &pp)?);
+            }
+            points_count(points.len(), 1, &format!("{sp}/points"))?;
+            let mut order: Vec<usize> = (0..points.len()).collect();
+            order.sort_by(|&a, &b| {
+                points[a].0.partial_cmp(&points[b].0).unwrap_or(core::cmp::Ordering::Equal)
+            });
+            let turns = order.iter().map(|&i| point_turn[i]).collect();
+            let points = order.iter().map(|&i| points[i]).collect();
+            Source::Blend1D { param, points, turns }
+        }
+        Some("blend2d") => {
+            let x = param_of(get_or_null(s, "x"), params, &format!("{sp}/x"))?;
+            let y = param_of(get_or_null(s, "y"), params, &format!("{sp}/y"))?;
+            let mut points = Vec::new();
+            let mut turns = Vec::new();
+            for (j, p) in items(get(s, "points")).iter().enumerate() {
+                let pp = format!("{sp}/points/{j}");
+                let at = items(get(p, "at"));
+                if at.len() != 2 {
+                    return err(&format!("{pp}/at"), "expected [x, y]");
+                }
+                let at = [num(&at[0], &format!("{pp}/at/0"))?, num(&at[1], &format!("{pp}/at/1"))?];
+                points.push((at, clip_of(get_or_null(p, "clip"), &format!("{pp}/clip"))?));
+                turns.push(point_turns(p, &pp)?);
+            }
+            points_count(points.len(), 3, &format!("{sp}/points"))?;
+            let at: Vec<[f32; 2]> = points.iter().map(|p| p.0).collect();
+            let geometry = crate::triangulation::triangulate(&at, &format!("{sp}/points"))
+                .map_err(|e| format!("{}: {} (three or more distinct points that span an area)", e.path, e.message))?;
+            Source::Blend2D(Box::new(Blend2D {
+                x,
+                y,
+                points,
+                turns,
+                triangles: geometry.triangles,
+                hull: geometry.hull,
+            }))
+        }
+        Some("states") if machine => parse_machine(s, sp, version, params, clip_of)?,
+        Some("states") => return err(&format!("{sp}/kind"), "a state's motion cannot be another state machine"),
+        _ => {
+            return err(
+                &format!("{sp}/kind"),
+                if version < 2 { "expected rest, clip, pose or blend1d" } else { "expected rest, clip, pose, blend1d, blend2d or states" },
+            );
+        }
+    })
+}
+
+fn parse_machine(
+    s: &JsonValue,
+    sp: &str,
+    version: u64,
+    params: &[String],
+    clip_of: ClipOf<'_>,
+) -> Result<Source, String> {
+    let mut states: Vec<State> = Vec::new();
+    for (j, st) in items(get(s, "states")).iter().enumerate() {
+        let pp = format!("{sp}/states/{j}");
+        let name = str_of(get_or_null(st, "name"), &format!("{pp}/name"))?;
+        if name.is_empty() || states.iter().any(|x| x.name == name) {
+            return err(&format!("{pp}/name"), format!("duplicate or empty state name '{name}'"));
+        }
+        let motion = get(st, "motion").ok_or_else(|| format!("{pp}/motion: missing"))?;
+        let rate = opt_num(get(st, "rate"), 1.0, &format!("{pp}/rate"))?;
+        states.push(State {
+            name: name.to_string(),
+            source: parse_source(motion, &format!("{pp}/motion"), version, false, params, clip_of)?,
+            rate,
+            looping: as_bool(get(st, "loop")).unwrap_or(true),
+        });
+    }
+    if states.is_empty() || states.len() > MAX_STATES {
+        return err(&format!("{sp}/states"), format!("{} states: 1 to {MAX_STATES} (the anim graph state limit)", states.len()));
+    }
+    let state_of = |v: &JsonValue, ptr: &str| -> Result<usize, String> {
+        let n = str_of(v, ptr)?;
+        states.iter().position(|x| x.name == n).ok_or_else(|| format!("{ptr}: no state '{n}'"))
+    };
+    let initial = match get(s, "initial") {
+        None | Some(JsonValue::Null) => 0,
+        Some(v) => state_of(v, &format!("{sp}/initial"))?,
+    };
+    let mut transitions = Vec::new();
+    for (j, t) in items(get(s, "transitions")).iter().enumerate() {
+        let pp = format!("{sp}/transitions/{j}");
+        let from = match get(t, "from") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::String(n)) if n == "*" => None,
+            Some(v) => Some(state_of(v, &format!("{pp}/from"))?),
+        };
+        let to = state_of(get_or_null(t, "to"), &format!("{pp}/to"))?;
+        if from == Some(to) {
+            return err(&format!("{pp}/to"), "a transition to the state it leaves");
+        }
+        let mut when = Vec::new();
+        for (k, c) in items(get(t, "when")).iter().enumerate() {
+            let cp = format!("{pp}/when/{k}");
+            let op = match as_str(get_or_null(c, "op")) {
+                Some(">") => CmpOp::Gt,
+                Some(">=") => CmpOp::Ge,
+                Some("<") => CmpOp::Lt,
+                Some("<=") => CmpOp::Le,
+                Some("==") => CmpOp::Eq,
+                Some("!=") => CmpOp::Ne,
+                _ => return err(&format!("{cp}/op"), "expected >, >=, <, <=, == or !="),
+            };
+            when.push(Condition {
+                param: param_of(get_or_null(c, "param"), params, &format!("{cp}/param"))?,
+                op,
+                value: num(get_or_null(c, "value"), &format!("{cp}/value"))?,
+            });
+        }
+        if when.len() > MAX_CONDITIONS {
+            return err(&format!("{pp}/when"), format!("at most {MAX_CONDITIONS} conditions"));
+        }
+        let exit = opt_num(get(t, "exit"), 0.0, &format!("{pp}/exit"))?;
+        if !(0.0..=1.0).contains(&exit) {
+            return err(&format!("{pp}/exit"), "expected a phase from 0 to 1");
+        }
+        let duration = opt_num(get(t, "duration"), 0.2, &format!("{pp}/duration"))?;
+        if !(0.0..=10.0).contains(&duration) {
+            return err(&format!("{pp}/duration"), "expected 0 to 10 seconds");
+        }
+        transitions.push(Transition { from, to, when, exit, duration, sync: as_bool(get(t, "sync")).unwrap_or(false) });
+    }
+    if transitions.len() > MAX_TRANSITIONS {
+        return err(&format!("{sp}/transitions"), format!("at most {MAX_TRANSITIONS} transitions"));
+    }
+    Ok(Source::States(Box::new(Machine { states, transitions, initial })))
 }
 
 fn unit_axis(v: &JsonValue, ptr: &str) -> Result<V3, String> {
@@ -465,7 +755,7 @@ pub struct Profile {
 impl Profile {
     pub fn from_json(text: &str, arm: &Armature) -> Result<Profile, String> {
         let root = parse_text(text)?;
-        header(&root, PROFILE_FORMAT)?;
+        header(&root, PROFILE_FORMAT, PROFILE_VERSION)?;
         let mut p = Profile {
             rig: as_str(get_or_null(&root, "rig")).unwrap_or("").to_string(),
             ..Profile::default()
@@ -516,7 +806,7 @@ impl Graph {
         clips: &[String],
     ) -> Result<Graph, String> {
         let o = parse_text(text)?;
-        header(&o, FORMAT)?;
+        let version = header(&o, FORMAT, VERSION)?;
         let name = as_str(get_or_null(&o, "name")).unwrap_or("").to_string();
         let mut params = Vec::new();
         let mut defaults = Vec::new();
@@ -564,56 +854,7 @@ impl Graph {
             let ptr = format!("/layers/{i}");
             let s = get(l, "source").ok_or_else(|| format!("{ptr}/source: missing"))?;
             let sp = format!("{ptr}/source");
-            let source = match as_str(get_or_null(s, "kind")) {
-                Some("rest") => Source::Rest,
-                Some("clip") => Source::Clip {
-                    clip: clip_of(get_or_null(s, "clip"), &format!("{sp}/clip"))?,
-                },
-                Some("pose") => Source::Pose {
-                    clip: clip_of(get_or_null(s, "clip"), &format!("{sp}/clip"))?,
-                    phase: val(get_or_null(s, "phase"), &params, &format!("{sp}/phase"))?,
-                },
-                Some("blend1d") => {
-                    let pn = str_of(get_or_null(s, "param"), &format!("{sp}/param"))?;
-                    let param = find_name(&params, pn)
-                        .ok_or_else(|| format!("{sp}/param: unknown parameter '{pn}'"))?;
-                    let mut points = Vec::new();
-                    let mut point_turns = Vec::new();
-                    for (j, p) in items(get(s, "points")).iter().enumerate() {
-                        let pp = format!("{sp}/points/{j}");
-                        let at = num(get_or_null(p, "at"), &format!("{pp}/at"))?;
-                        points.push((at, clip_of(get_or_null(p, "clip"), &format!("{pp}/clip"))?));
-                        let yaw = opt_num(get(p, "yaw"), 0.0, &format!("{pp}/yaw"))?;
-                        let q = yaw / 90.0;
-                        if q != (q as i32) as f32 || !(-3.0..=3.0).contains(&q) {
-                            return err(&format!("{pp}/yaw"), "expected a multiple of 90 degrees (-270 to 270)");
-                        }
-                        point_turns.push((at, ((q as i32).rem_euclid(4)) as u8));
-                    }
-                    if points.is_empty() || points.len() > MAX_BLEND_POINTS {
-                        return err(
-                            &format!("{sp}/points"),
-                            format!(
-                                "{} points: 1 to {MAX_BLEND_POINTS} (the anim graph blend point limit)",
-                                points.len()
-                            ),
-                        );
-                    }
-                    let mut order: Vec<usize> = (0..points.len()).collect();
-                    order.sort_by(|&a, &b| {
-                        points[a].0.partial_cmp(&points[b].0).unwrap_or(core::cmp::Ordering::Equal)
-                    });
-                    let turns = order.iter().map(|&i| point_turns[i].1).collect();
-                    let points = order.iter().map(|&i| points[i]).collect();
-                    Source::Blend1D { param, points, turns }
-                }
-                _ => {
-                    return err(
-                        &format!("{sp}/kind"),
-                        "expected rest, clip, pose or blend1d",
-                    );
-                }
-            };
+            let source = parse_source(s, &sp, version, true, &params, &clip_of)?;
             let mask = match get(l, "mask") {
                 None | Some(JsonValue::Null) => None,
                 Some(m) => {

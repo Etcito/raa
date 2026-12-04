@@ -2,7 +2,7 @@
 //! matrices. All buffers are sized once by `Instance::new`; `evaluate` allocates nothing.
 
 use super::clip::BakedClip;
-use super::doc::{Graph, IkKind, Source, Timing, TwistDriver};
+use super::doc::{Blend2D, Graph, IkKind, Machine, Source, Timing, TwistDriver};
 use super::qm::*;
 use super::twist;
 use super::{Armature, Trs};
@@ -35,14 +35,40 @@ impl Goal {
     };
 }
 
+/// The layout tag of [`Instance::save_state`] (its first float).
+pub const STATE_LAYOUT: f32 = 1.0;
+/// Floats per layer in [`Instance::save_state`]: phase, fade weight, current state, previous state, current phase,
+/// previous phase, fade elapsed, fade duration (the state fields are -1 / 0 for a layer that is not a state machine).
+pub const STATE_FLOATS_PER_LAYER: usize = 8;
+
+/// The state of one `states` layer: plain numbers, so it is saved, restored and rolled back with the instance.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MachineState {
+    /// The active state (index into `Machine::states`).
+    pub current: usize,
+    /// The state fading out (a transition with a duration), if any.
+    pub previous: Option<usize>,
+    /// The stored phase of the active state (the layer clock of that state).
+    pub phase: f32,
+    /// The stored phase of the state fading out.
+    pub previous_phase: f32,
+    /// Seconds since the transition fired, and its duration: the active state's weight is `elapsed / duration`.
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
 /// The state of one animated character: the pose scratch, the layer clocks and the output.
 #[derive(Debug, Clone)]
 pub struct Instance {
     buf: FkBuf,
     a: Vec<Trs>,
     b: Vec<Trs>,
+    c: Vec<Trs>,
     refp: Vec<Trs>,
     phase: Vec<f32>,
+    /// Per layer: the state machine state (`states` layers only; `states[li] == 0` for the others).
+    machines: Vec<MachineState>,
+    states: Vec<usize>,
     /// Per layer (`Layer::fade` > 0 only): the cross-fade state.
     fades: Vec<Fade>,
     /// The root bones (no parent): a blend point's `yaw` turns them.
@@ -60,7 +86,7 @@ pub struct Instance {
 #[derive(Debug, Clone, Default)]
 struct Fade {
     weight: f32,
-    keys: [usize; 2],
+    keys: [usize; 3],
     last: Vec<Trs>,
     from: Vec<Trs>,
     from_w: f32,
@@ -144,14 +170,31 @@ impl Instance {
             buf,
             a: arm.rest.clone(),
             b: arm.rest.clone(),
+            c: arm.rest.clone(),
             refp: arm.rest.clone(),
             phase: vec![0.0; graph.layers.len()],
+            machines: graph
+                .layers
+                .iter()
+                .map(|l| match &l.source {
+                    Source::States(m) => MachineState { current: m.initial, ..MachineState::default() },
+                    _ => MachineState::default(),
+                })
+                .collect(),
+            states: graph
+                .layers
+                .iter()
+                .map(|l| match &l.source {
+                    Source::States(m) => m.states.len(),
+                    _ => 0,
+                })
+                .collect(),
             fades: graph
                 .layers
                 .iter()
                 .map(|l| {
                     if l.fade > 0.0 {
-                        Fade { last: arm.rest.clone(), from: arm.rest.clone(), keys: [usize::MAX; 2], ..Fade::default() }
+                        Fade { last: arm.rest.clone(), from: arm.rest.clone(), keys: [usize::MAX; 3], ..Fade::default() }
                     } else {
                         Fade::default()
                     }
@@ -231,6 +274,102 @@ impl Instance {
         }
     }
 
+    /// The state machine state of `layer` (`None` when that layer is not a `states` source).
+    pub fn machine_state(&self, layer: usize) -> Option<MachineState> {
+        (self.states.get(layer).copied().unwrap_or(0) > 0).then(|| self.machines[layer])
+    }
+
+    /// The float count of [`Instance::save_state`]: 2 + [`STATE_FLOATS_PER_LAYER`] per layer.
+    pub fn state_len(&self) -> usize {
+        2 + STATE_FLOATS_PER_LAYER * self.phase.len()
+    }
+
+    /// Writes the evaluator state of this instance (everything that carries from one evaluation to the next and that
+    /// a game must restore to replay: the layer clocks, the layer fade weights and the state machines) into `out` as
+    /// plain floats; returns the count, or 0 when `out` is shorter than [`Instance::state_len`]. Not saved: the pose
+    /// buffers, and the frozen pose of an in-progress clip-change cross-fade of a `fade` layer (a restored instance
+    /// resumes with that cross-fade settled). Goal spaces, axes and rotations are host inputs, set again by the host.
+    pub fn save_state(&self, out: &mut [f32]) -> usize {
+        let n = self.state_len();
+        if out.len() < n {
+            return 0;
+        }
+        out[0] = STATE_LAYOUT;
+        out[1] = self.phase.len() as f32;
+        for li in 0..self.phase.len() {
+            let o = &mut out[2 + li * STATE_FLOATS_PER_LAYER..2 + (li + 1) * STATE_FLOATS_PER_LAYER];
+            let m = &self.machines[li];
+            let machine = self.states[li] > 0;
+            o[0] = self.phase[li];
+            o[1] = self.fades[li].weight;
+            o[2] = if machine { m.current as f32 } else { -1.0 };
+            o[3] = match m.previous {
+                Some(p) if machine => p as f32,
+                _ => -1.0,
+            };
+            o[4] = m.phase;
+            o[5] = m.previous_phase;
+            o[6] = m.elapsed;
+            o[7] = m.duration;
+        }
+        n
+    }
+
+    /// Restores a state written by [`Instance::save_state`] of an instance of the same graph; nothing changes on `Err`.
+    pub fn load_state(&mut self, data: &[f32]) -> Result<(), String> {
+        let layers = self.phase.len();
+        if data.len() != self.state_len() {
+            return Err(format!("state: {} floats, expected {} for {layers} layers", data.len(), self.state_len()));
+        }
+        if data[0] != STATE_LAYOUT || data[1] != layers as f32 {
+            return Err("state: another layout or another graph".into());
+        }
+        let index = |v: f32, n: usize| -> Option<usize> {
+            (v >= 0.0 && v.fract() == 0.0 && (v as usize) < n).then_some(v as usize)
+        };
+        for li in 0..layers {
+            let o = &data[2 + li * STATE_FLOATS_PER_LAYER..2 + (li + 1) * STATE_FLOATS_PER_LAYER];
+            if !o.iter().all(|v| v.is_finite()) {
+                return Err(format!("state: layer {li} has a non-finite value"));
+            }
+            let n = self.states[li];
+            if n == 0 {
+                if o[2] != -1.0 || o[3] != -1.0 {
+                    return Err(format!("state: layer {li} is not a state machine"));
+                }
+                continue;
+            }
+            let Some(cur) = index(o[2], n) else {
+                return Err(format!("state: layer {li} current state {} out of range", o[2]));
+            };
+            if o[3] != -1.0 && index(o[3], n).is_none_or(|p| p == cur) {
+                return Err(format!("state: layer {li} previous state {} invalid", o[3]));
+            }
+            if o[6] < 0.0 || o[7] < 0.0 {
+                return Err(format!("state: layer {li} negative fade time"));
+            }
+        }
+        for li in 0..layers {
+            let o = &data[2 + li * STATE_FLOATS_PER_LAYER..2 + (li + 1) * STATE_FLOATS_PER_LAYER];
+            self.phase[li] = o[0];
+            let f = &mut self.fades[li];
+            f.weight = clamp(o[1], 0.0, 1.0);
+            f.keys = [usize::MAX; 3];
+            f.from_w = 0.0;
+            if self.states[li] > 0 {
+                self.machines[li] = MachineState {
+                    current: o[2] as usize,
+                    previous: (o[3] >= 0.0).then_some(o[3] as usize),
+                    phase: o[4],
+                    previous_phase: o[5],
+                    elapsed: o[6],
+                    duration: o[7],
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluates the graph for `params` (slot order of the graph) and `goals` over `dt` seconds. `Err` only when a
     /// pose matrix is not finite (a non-finite parameter or clip value); the pose is then not usable.
     pub fn evaluate(
@@ -247,33 +386,15 @@ impl Instance {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         for (li, layer) in graph.layers.iter().enumerate() {
             let target = clamp(layer.weight.get(params), 0.0, 1.0);
-            let secs = source_seconds(&layer.source, params, clips);
-            let phase = match (&layer.source, layer.timing) {
-                (Source::Pose { phase, .. }, _) => phase.get(params),
-                (_, Timing::Clock { rate }) => {
-                    if secs > 1e-6 {
-                        self.phase[li] += dt * rate / secs;
-                    }
-                    self.phase[li]
-                }
-                (_, Timing::Param { slot, seconds }) => {
-                    let v = params.get(slot).copied().unwrap_or(0.0);
-                    if seconds && secs > 1e-6 { v / secs } else { v }
-                }
-                (_, Timing::Stride { slot }) => {
-                    let v = params.get(slot).copied().unwrap_or(0.0);
-                    let stride = source_stride(&layer.source, params, clips);
-                    if stride > 1e-6 {
-                        self.phase[li] += dt * v.abs() / stride;
-                    } else if secs > 1e-6 {
-                        self.phase[li] += dt / secs;
-                    }
-                    self.phase[li]
-                }
+            // A state machine steps (clocks, fade, transitions) every frame, whatever the layer weight.
+            let (phase, mph) = if let Source::States(m) = &layer.source {
+                let ph = step_machine(m, layer.timing, &mut self.machines[li], dt, params, clips);
+                (ph.0, ph)
+            } else {
+                let ph = advance(&layer.source, layer.timing, &mut self.phase[li], 1.0, layer.looping, dt, params, clips);
+                (ph, (0.0, 0.0))
             };
-            if layer.looping {
-                self.phase[li] -= self.phase[li].floor();
-            }
+            let ms = (&self.machines[li], mph.0, mph.1);
             let looping = layer.looping && !matches!(layer.source, Source::Pose { .. });
             // Cross-fades (`fade` > 0): the weight eases toward the written one; fading out holds the last pose.
             let w = if layer.fade > 0.0 {
@@ -284,7 +405,7 @@ impl Instance {
                     f.weight = (f.weight - step).max(0.0);
                     f.from_w = 0.0;
                     if f.weight < 0.0005 || layer.additive {
-                        f.keys = [usize::MAX; 2];
+                        f.keys = [usize::MAX; 3];
                         if f.weight < 0.0005 {
                             continue;
                         }
@@ -295,7 +416,7 @@ impl Instance {
                     f.weight = if f.weight < target { (f.weight + step).min(target) } else { (f.weight - step).max(target) };
                 }
                 if on || layer.additive {
-                    sample_source(&layer.source, phase, looping, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, false);
+                    sample_source(&layer.source, phase, looping, ms, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, &mut self.c, false);
                     if on && !layer.additive {
                         let keys = source_keys(&layer.source, params);
                         let shared = keys.iter().any(|k| f.keys.contains(k));
@@ -316,7 +437,7 @@ impl Instance {
                 if target < 0.0005 {
                     continue;
                 }
-                sample_source(&layer.source, phase, looping, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, false);
+                sample_source(&layer.source, phase, looping, ms, params, clips, &arm.rest, &self.roots, &mut self.a, &mut self.b, &mut self.c, false);
                 target
             };
             if w < 0.0005 {
@@ -327,12 +448,14 @@ impl Instance {
                     &layer.source,
                     phase,
                     looping,
+                    ms,
                     params,
                     clips,
                     &arm.rest,
                     &self.roots,
                     &mut self.refp,
                     &mut self.b,
+                    &mut self.c,
                     true,
                 );
             }
@@ -452,10 +575,166 @@ fn tip_rotation(view: &mut raa_ik::FkView<'_>, tip: usize, q: [f32; 4], w: f32) 
     view.set_model_rotation(tip, raa_math::Quat::slerp(current, target, w))
 }
 
+/// The layer phase of `src` after `dt` (the sampled phase; `stored` is the clock it advances, wrapped when looping).
+#[allow(clippy::too_many_arguments)]
+fn advance(
+    src: &Source,
+    timing: Timing,
+    stored: &mut f32,
+    rate_mul: f32,
+    looping: bool,
+    dt: f32,
+    params: &[f32],
+    clips: &[BakedClip],
+) -> f32 {
+    let secs = source_seconds(src, params, clips);
+    let phase = match (src, timing) {
+        (Source::Pose { phase, .. }, _) => phase.get(params),
+        (_, Timing::Clock { rate }) => {
+            if secs > 1e-6 {
+                *stored += dt * (rate * rate_mul) / secs;
+            }
+            *stored
+        }
+        (_, Timing::Param { slot, seconds }) => {
+            let v = params.get(slot).copied().unwrap_or(0.0);
+            if seconds && secs > 1e-6 { v / secs } else { v }
+        }
+        (_, Timing::Stride { slot }) => {
+            let v = params.get(slot).copied().unwrap_or(0.0);
+            let stride = source_stride(src, params, clips);
+            if stride > 1e-6 {
+                *stored += dt * (v.abs() * rate_mul) / stride;
+            } else if secs > 1e-6 {
+                *stored += dt * rate_mul / secs;
+            }
+            *stored
+        }
+    };
+    if looping {
+        *stored -= stored.floor();
+    }
+    phase
+}
+
+/// One frame of a state machine: the clocks of the active and fading-out states advance, a finished fade drops the
+/// fading-out state, then the transitions are tested in document order and the first that holds fires (at most one per
+/// frame). Returns the sampled phases of the active and the fading-out state. Deterministic: plain comparisons and
+/// `+ - * /` in a fixed order, no allocation.
+fn step_machine(
+    m: &Machine,
+    timing: Timing,
+    st: &mut MachineState,
+    dt: f32,
+    params: &[f32],
+    clips: &[BakedClip],
+) -> (f32, f32) {
+    let cur = &m.states[st.current];
+    let mut pc = advance(&cur.source, timing, &mut st.phase, cur.rate, cur.looping, dt, params, clips);
+    let mut pp = 0.0;
+    if let Some(p) = st.previous {
+        let ps = &m.states[p];
+        pp = advance(&ps.source, timing, &mut st.previous_phase, ps.rate, ps.looping, dt, params, clips);
+        st.elapsed += dt;
+        if st.elapsed >= st.duration {
+            st.previous = None;
+            st.elapsed = 0.0;
+            st.duration = 0.0;
+        }
+    }
+    let at = if cur.looping { pc - pc.floor() } else { pc };
+    for t in &m.transitions {
+        if t.to == st.current || t.from.is_some_and(|f| f != st.current) || at < t.exit {
+            continue;
+        }
+        if !t.when.iter().all(|c| c.op.holds(params.get(c.param).copied().unwrap_or(0.0), c.value)) {
+            continue;
+        }
+        if t.duration > 0.0 {
+            st.previous = Some(st.current);
+            st.previous_phase = st.phase;
+            st.elapsed = 0.0;
+            st.duration = t.duration;
+            pp = pc;
+        } else {
+            st.previous = None;
+            st.elapsed = 0.0;
+            st.duration = 0.0;
+        }
+        st.current = t.to;
+        st.phase = if t.sync { at } else { 0.0 };
+        let next = &m.states[t.to];
+        pc = advance(&next.source, timing, &mut st.phase, next.rate, next.looping, 0.0, params, clips);
+        break;
+    }
+    (pc, pp)
+}
+
+fn orient2(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// The weights of a `blend2d` at `(x, y)`: up to three `(point index, weight)` (unused entries weigh 0), summing to 1.
+/// Barycentric in the first (document-ordered, load-time Delaunay) triangle that contains the query, else the
+/// projection onto the nearest hull edge (ties: the smaller sorted endpoint pair); a point itself weighs 1.
+fn blend2d_weights(b: &Blend2D, params: &[f32]) -> [(usize, f32); 3] {
+    let q = [params.get(b.x).copied().unwrap_or(0.0), params.get(b.y).copied().unwrap_or(0.0)];
+    let single = |i: usize| [(i, 1.0), (i, 0.0), (i, 0.0)];
+    if !(q[0].is_finite() && q[1].is_finite()) {
+        return single(0);
+    }
+    let at = |i: usize| b.points[i].0;
+    if let Some(i) = (0..b.points.len()).find(|&i| at(i) == q) {
+        return single(i);
+    }
+    for t in &b.triangles {
+        let v = [at(t[0]), at(t[1]), at(t[2])];
+        let total = orient2(v[0], v[1], v[2]);
+        if total <= 0.0 || !total.is_finite() {
+            continue;
+        }
+        let e = [orient2(v[1], v[2], q), orient2(v[2], v[0], q), orient2(v[0], v[1], q)];
+        if e.iter().any(|&x| x < 0.0 || x.is_nan()) {
+            continue;
+        }
+        let w = e.map(|x| clamp(x / total, 0.0, 1.0));
+        let sum = w[0] + w[1] + w[2];
+        if sum > 0.0 {
+            return [(t[0], w[0] / sum), (t[1], w[1] / sum), (t[2], w[2] / sum)];
+        }
+    }
+    let mut best: Option<(f32, [usize; 2], [usize; 2], f32)> = None;
+    for &edge in &b.hull {
+        let (a, c) = (at(edge[0]), at(edge[1]));
+        let d = [c[0] - a[0], c[1] - a[1]];
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        let t = if l2.is_finite() && l2 > 0.0 {
+            clamp(((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l2, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = [a[0] + d[0] * t, a[1] + d[1] * t];
+        let dist = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+        if !dist.is_finite() {
+            continue;
+        }
+        let key = if edge[0] < edge[1] { edge } else { [edge[1], edge[0]] };
+        if best.is_none_or(|(bd, bk, _, _)| dist < bd || (dist == bd && key < bk)) {
+            best = Some((dist, key, edge, t));
+        }
+    }
+    match best {
+        None => single(0),
+        Some((_, _, e, t)) if t <= 0.0 => single(e[0]),
+        Some((_, _, e, t)) if t >= 1.0 => single(e[1]),
+        Some((_, _, e, t)) => [(e[0], 1.0 - t), (e[1], t), (e[1], 0.0)],
+    }
+}
+
 /// The stride (metres per cycle) of the clips `src` samples now, blended like them; 0 when one has none.
 fn source_stride(src: &Source, params: &[f32], clips: &[BakedClip]) -> f32 {
     match src {
-        Source::Rest => 0.0,
+        Source::Rest | Source::States(_) => 0.0,
         Source::Clip { clip } | Source::Pose { clip, .. } => clips[*clip].stride,
         Source::Blend1D { param, points, .. } => {
             let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
@@ -465,36 +744,64 @@ fn source_stride(src: &Source, params: &[f32], clips: &[BakedClip]) -> f32 {
             }
             sa + (sb - sa) * u
         }
+        Source::Blend2D(b) => {
+            let mut s = 0.0;
+            for (i, w) in blend2d_weights(b, params) {
+                if w > 0.0 {
+                    let st = clips[b.points[i].1].stride;
+                    if st <= 0.0 {
+                        return 0.0;
+                    }
+                    s += st * w;
+                }
+            }
+            s
+        }
     }
 }
 
 /// The clips `src` samples now with a non-zero weight (`usize::MAX` = none): a layer's cross-fade starts when two
-/// successive frames share none of them.
-fn source_keys(src: &Source, params: &[f32]) -> [usize; 2] {
+/// successive frames share none of them. A state machine cross-fades its own states, so it never starts one.
+fn source_keys(src: &Source, params: &[f32]) -> [usize; 3] {
     match src {
-        Source::Rest => [usize::MAX - 1, usize::MAX - 1],
-        Source::Clip { clip } | Source::Pose { clip, .. } => [*clip, *clip],
+        Source::Rest => [usize::MAX - 1; 3],
+        Source::States(_) => [usize::MAX - 2; 3],
+        Source::Clip { clip } | Source::Pose { clip, .. } => [*clip; 3],
         Source::Blend1D { param, points, .. } => {
             let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
             if a == b || u <= 0.0 {
-                [a, a]
+                [a; 3]
             } else if u >= 1.0 {
-                [b, b]
+                [b; 3]
             } else {
-                [a, b]
+                [a, b, b]
             }
+        }
+        Source::Blend2D(b) => {
+            let w = blend2d_weights(b, params);
+            let first = w.iter().find(|x| x.1 > 0.0).map_or(w[0].0, |x| x.0);
+            w.map(|(i, x)| b.points[if x > 0.0 { i } else { first }].1)
         }
     }
 }
 
 fn source_seconds(src: &Source, params: &[f32], clips: &[BakedClip]) -> f32 {
     match src {
-        Source::Rest => 1.0,
+        Source::Rest | Source::States(_) => 1.0,
         Source::Clip { clip } | Source::Pose { clip, .. } => clips[*clip].seconds(),
         Source::Blend1D { param, points, .. } => {
             let (a, b, u) = blend_pair(points, params.get(*param).copied().unwrap_or(0.0));
             let (la, lb) = (clips[a].seconds(), clips[b].seconds());
             la + (lb - la) * u
+        }
+        Source::Blend2D(b) => {
+            let mut s = 0.0;
+            for (i, w) in blend2d_weights(b, params) {
+                if w > 0.0 {
+                    s += clips[b.points[i].1].seconds() * w;
+                }
+            }
+            s
         }
     }
 }
@@ -504,12 +811,14 @@ fn sample_source(
     src: &Source,
     phase: f32,
     looping: bool,
+    machine: (&MachineState, f32, f32),
     params: &[f32],
     clips: &[BakedClip],
     rest: &[Trs],
     roots: &[usize],
     out: &mut [Trs],
     tmp: &mut [Trs],
+    extra: &mut [Trs],
     reference: bool,
 ) {
     let get = |c: &BakedClip, ph: f32, o: &mut [Trs]| {
@@ -533,6 +842,44 @@ fn sample_source(
                 get(&clips[b], phase, tmp);
                 turn_roots(tmp, roots, turns[ib]);
                 lerp_pose(out, tmp, u);
+            }
+        }
+        Source::Blend2D(b) => {
+            // Incremental nlerp in weight order: the running pose of weight `total` meets the next point by `w / (total + w)`.
+            let mut total = 0.0;
+            for (i, w) in blend2d_weights(b, params) {
+                if w <= 0.0 {
+                    continue;
+                }
+                let clip = &clips[b.points[i].1];
+                if total <= 0.0 {
+                    get(clip, phase, out);
+                    turn_roots(out, roots, b.turns[i]);
+                    total = w;
+                } else {
+                    get(clip, phase, tmp);
+                    turn_roots(tmp, roots, b.turns[i]);
+                    total += w;
+                    lerp_pose(out, tmp, w / total);
+                }
+            }
+            if total <= 0.0 {
+                out.copy_from_slice(rest);
+            }
+        }
+        Source::States(m) => {
+            let (st, pc, pp) = machine;
+            let cur = &m.states[st.current];
+            let none = (st, 0.0, 0.0);
+            match st.previous {
+                Some(p) if st.duration > 0.0 => {
+                    let prev = &m.states[p];
+                    let u = clamp(st.elapsed / st.duration, 0.0, 1.0);
+                    sample_source(&prev.source, pp, prev.looping, none, params, clips, rest, roots, out, tmp, &mut [], reference);
+                    sample_source(&cur.source, pc, cur.looping, none, params, clips, rest, roots, extra, tmp, &mut [], reference);
+                    lerp_pose(out, extra, u);
+                }
+                _ => sample_source(&cur.source, pc, cur.looping, none, params, clips, rest, roots, out, tmp, &mut [], reference),
             }
         }
     }

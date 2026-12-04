@@ -9,7 +9,8 @@
 //! Documents (one set, the names the game files already use):
 //! * `etcito.anim-rig` v1, the half that knows the skeleton: named masks (per-bone weights, subtree, feather) and
 //!   named chains (`twoBone`, `aim`, and `twist`: the procedural twist-bone distribution): [`Profile`].
-//! * `etcito.anim-graph` v1, the half that knows the animation: params, goals, layers, ik passes, by name: [`Graph`].
+//! * `etcito.anim-graph` v1 and v2, the half that knows the animation: params, goals, layers, ik passes, by name:
+//!   [`Graph`]. Version 2 adds the `blend2d` and `states` (state machine) layer sources; version 1 files load unchanged.
 //! * `etcito.anim-skeleton` v1 and `etcito.anim-clip` v1: native skeleton and clip documents, no bone cap beyond
 //!   [`raa_anim::MAX_BONES`] (`raa.rig` / `raa.clip` documents work too: [`Armature::from_raa`], [`BakedClip::bake`]).
 //!
@@ -28,11 +29,15 @@ mod twist;
 
 pub use clip::{BakedClip, CLIP_FORMAT, SKELETON_FORMAT, TICK_HZ, native_clip, native_skeleton};
 pub use doc::{
-    FORMAT, Graph, IkKind, IkPass, Layer, MAX_AIM_BONES, MAX_BLEND_POINTS, MAX_GOALS, MAX_IK,
-    MAX_LAYERS, MAX_PARAMS, PROFILE_FORMAT, Profile, Source, Timing, TwistBone, TwistChain,
+    Blend2D, CmpOp, Condition, FORMAT, Graph, IkKind, IkPass, Layer, MAX_AIM_BONES, MAX_BLEND_POINTS,
+    MAX_CONDITIONS, MAX_GOALS, MAX_IK, MAX_LAYERS, MAX_PARAMS, MAX_STATES, MAX_TRANSITIONS, Machine,
+    PROFILE_FORMAT, PROFILE_VERSION, Profile, Source, State, Timing, Transition, TwistBone, TwistChain,
     TwistDriver, VERSION, Val,
 };
-pub use eval::{GOAL_DIRECTION, GOAL_HAS_POLE, GOAL_POLE_MODEL, Goal, Instance};
+pub use eval::{
+    GOAL_DIRECTION, GOAL_HAS_POLE, GOAL_POLE_MODEL, Goal, Instance, MachineState, STATE_FLOATS_PER_LAYER,
+    STATE_LAYOUT,
+};
 pub use raa_anim::LocalPose as Trs;
 pub use raa_ik::AimBone;
 
