@@ -825,6 +825,65 @@ mod tests {
             std::mem::forget(gpu);
         }
 
+        /// The gas volumes create their pipelines on their first active frame: the classic
+        /// solver (`fluid.advection` step, `fluid.volume` draw), the cinematic domains
+        /// (`step`/`relax`/`project` on `pyro.fields`, `fluid.volume` draw) and the flame jet
+        /// (`step`/`relax`/`project` on `jet.fields`, `jet.volume` draw). All three, active in
+        /// the same frames at the default MSAA, build and record on a device with WebGPU's
+        /// default limits; turning them off again keeps the frame valid.
+        #[test]
+        fn gas_volume_pipelines_fit_the_webgpu_default_limits() {
+            let test = "gas_volume_pipelines_fit_the_webgpu_default_limits";
+            let Some(gpu) = software_gpu() else {
+                skip(test, "software_gpu returned None");
+                return;
+            };
+            assert_eq!(
+                gpu.limits(),
+                wgpu::Limits::default(),
+                "software_gpu must hold the WebGPU default limits"
+            );
+            let pipeline = Rc::new(RefCell::new(Pipeline::new(&gpu, FORMAT, false)));
+            let mut lit = LitRenderer::new(&gpu, &pipeline, LitOptions::default()).unwrap();
+            let handle = FogFeature::install(&gpu, &pipeline, &mut lit).unwrap();
+            handle.set(FogDesc::preset("haze").unwrap()).unwrap();
+            // One classic source, a ground vent plus one flame, and a feeding jet.
+            handle
+                .set_legacy_fluid_sources(&[0.0, 0.0, -3.0, 1.0])
+                .unwrap();
+            handle
+                .set_fluid_sources(&[0.0, 0.0, -3.0, 1.0, 0.5, 0.5, -3.0, 1.0])
+                .unwrap();
+            handle
+                .set_flame_jet(&[0.0, 0.0, -2.0, 1.0, 0.0, 0.0, -1.0, 2.0, 0.3, 7.0, 1.0])
+                .unwrap();
+            let target = OffscreenTarget::new(&gpu, SIZE, SIZE, FORMAT);
+            let mut graph = FrameGraph::new(FORMAT);
+            Pipeline::install(&pipeline, &mut graph);
+            graph.compile().unwrap();
+            for k in 0..2 {
+                let error = frame(&gpu, &mut graph, &target);
+                assert!(
+                    error.is_none(),
+                    "frame {k}: GPU validation error: {error:?}"
+                );
+            }
+            handle.set_legacy_fluid_sources(&[]).unwrap();
+            handle.set_fluid_sources(&[]).unwrap();
+            handle.set_flame_jet(&[]).unwrap();
+            let error = frame(&gpu, &mut graph, &target);
+            assert!(
+                error.is_none(),
+                "idle frame: GPU validation error: {error:?}"
+            );
+            std::mem::forget(handle);
+            std::mem::forget(lit);
+            std::mem::forget(graph);
+            std::mem::forget(target);
+            std::mem::forget(pipeline);
+            std::mem::forget(gpu);
+        }
+
         /// One frame; returns the validation error, if any.
         fn frame(
             gpu: &GpuContext,
