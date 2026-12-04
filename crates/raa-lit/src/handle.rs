@@ -3398,59 +3398,39 @@ mod tests {
         pipeline.expect("VG shade pipeline");
     }
 
-    /// Whether a pipeline layout of `groups` passes wgpu validation on `gpu`.
+    // [vertex, fragment] x [sampled textures, samplers, storage buffers, storage textures,
+    // uniform buffers] of the lit pipeline layouts (lit_layouts_fit_the_webgpu_default_limits).
     #[cfg(not(target_arch = "wasm32"))]
-    fn layout_fits(gpu: &GpuContext, groups: &[&wgpu::BindGroupLayout]) -> bool {
-        let groups: Vec<_> = groups.iter().map(|group| Some(*group)).collect();
-        let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
-        let _layout = gpu
-            .device()
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("test.layout_fits"),
-                bind_group_layouts: &groups,
-                immediate_size: 0,
-            });
-        raa_core::testing::block_on(scope.pop()).is_none()
-    }
-
-    /// A group of `count` FRAGMENT sampled 2D textures.
+    const LIT_GROUP0_COUNTS: [[u32; 5]; 2] = [[2, 1, 6, 0, 1], [2, 1, 5, 0, 1]];
     #[cfg(not(target_arch = "wasm32"))]
-    fn textures_layout(gpu: &GpuContext, count: u32) -> wgpu::BindGroupLayout {
-        let entries: Vec<_> = (0..count)
-            .map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            })
-            .collect();
-        gpu.device()
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("test.textures"),
-                entries: &entries,
-            })
-    }
+    const LIT_FORWARD_COUNTS: [[u32; 5]; 2] = [[9, 3, 6, 0, 4], [15, 3, 6, 0, 8]];
+    #[cfg(not(target_arch = "wasm32"))]
+    const LIT_TRANSPARENT_COUNTS: [[u32; 5]; 2] = [[9, 3, 6, 0, 4], [15, 3, 5, 0, 8]];
+    #[cfg(not(target_arch = "wasm32"))]
+    const LIT_VG_SHADE_COUNTS: [[u32; 5]; 2] = [[7, 3, 6, 0, 4], [16, 3, 6, 0, 9]];
+    #[cfg(not(target_arch = "wasm32"))]
+    const LIT_IMPOSTOR_COUNTS: [[u32; 5]; 2] = [[7, 3, 7, 0, 4], [15, 4, 7, 0, 8]];
+    #[cfg(not(target_arch = "wasm32"))]
+    const LIT_FOLIAGE_COUNTS: [[u32; 5]; 2] = [[7, 3, 6, 0, 4], [16, 4, 6, 0, 10]];
 
-    /// The fragment sampled-texture count of the real group layouts of the lit passes, measured
-    /// by wgpu's own validation on a device with the WebGPU default limits (16 per stage): each
-    /// set fits, with `textures` exactly (one more texture in a probe group is refused). Since
-    /// 68acbe7d group 0 carries two (the material atlas and the texture pages); the impostor
-    /// atlas group carries two (albedo, and normal/surface/emissive as layers of one array).
+    /// Every per-stage binding count of the real group layouts of the lit passes, measured by
+    /// wgpu's own validation on a device with the WebGPU default limits
+    /// (`raa_core::testing::stage_bindings_used`): sampled textures, samplers, storage buffers,
+    /// storage textures and uniform buffers in the vertex and fragment stages, each pinned and
+    /// within its default limit. Since 68acbe7d group 0 carries two fragment textures (the
+    /// material atlas and the texture pages); the impostor atlas group carries two (albedo, and
+    /// normal/surface/emissive as layers of one array).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn lit_layouts_fit_the_webgpu_default_sampled_texture_limit() {
-        let test = "lit_layouts_fit_the_webgpu_default_sampled_texture_limit";
+    fn lit_layouts_fit_the_webgpu_default_limits() {
+        use raa_core::testing::{StageBinding, stage_bindings_used};
+        let test = "lit_layouts_fit_the_webgpu_default_limits";
         let Some(gpu) = raa_core::testing::software_gpu() else {
             raa_core::testing::skip(test, "software_gpu returned None");
             return;
         };
-        let limit = wgpu::Limits::default().max_sampled_textures_per_shader_stage;
-        assert_eq!(limit, 16);
-        assert_eq!(gpu.limits().max_sampled_textures_per_shader_stage, limit);
+        let defaults = wgpu::Limits::default();
+        assert_eq!(gpu.limits(), defaults);
         let lighting = raa_pipeline::LightingResources::new(&gpu);
         let device = gpu.device();
         let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3466,34 +3446,63 @@ mod tests {
             label: Some("test.impostor"),
             entries: &crate::impostor::system::atlas_layout_entries(),
         });
-        let cases: [(&str, Vec<&wgpu::BindGroupLayout>, u32); 6] = [
-            ("group 0", vec![&frame], 2),
-            ("forward", vec![&frame, lighting.layout()], 15),
+        // Per case: [vertex, fragment] counts of sampled textures, samplers, storage buffers,
+        // storage textures (fragment only: write-only storage is refused in the vertex stage)
+        // and uniform buffers, in StageBinding::ALL order.
+        type Counts = [[u32; 5]; 2];
+        let cases: [(&str, Vec<&wgpu::BindGroupLayout>, Counts); 6] = [
+            ("group 0", vec![&frame], LIT_GROUP0_COUNTS),
+            (
+                "forward",
+                vec![&frame, lighting.layout()],
+                LIT_FORWARD_COUNTS,
+            ),
             (
                 "transparent",
                 vec![&frame, lighting.transparent_layout()],
-                15,
+                LIT_TRANSPARENT_COUNTS,
             ),
-            ("vg.shade", vec![&frame, lighting.opaque_layout(), &vg], 16),
+            (
+                "vg.shade",
+                vec![&frame, lighting.opaque_layout(), &vg],
+                LIT_VG_SHADE_COUNTS,
+            ),
             (
                 "impostor prepass/forward",
                 vec![&frame, lighting.opaque_layout(), &impostor],
-                15,
+                LIT_IMPOSTOR_COUNTS,
             ),
             (
                 "foliage",
                 vec![&frame, lighting.opaque_layout(), &foliage],
-                crate::foliage_bindings::FoliageLayoutCounts::complete().textures,
+                LIT_FOLIAGE_COUNTS,
             ),
         ];
-        for (label, groups, textures) in cases {
-            assert!(layout_fits(&gpu, &groups), "{label}: refused");
-            let spare = limit - textures;
-            let fill = textures_layout(&gpu, spare);
-            let over = textures_layout(&gpu, spare + 1);
-            let with = |extra| groups.iter().copied().chain([extra]).collect::<Vec<_>>();
-            assert!(layout_fits(&gpu, &with(&fill)), "{label}: not {textures}");
-            assert!(!layout_fits(&gpu, &with(&over)), "{label}: over {textures}");
+        let stages = [wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT];
+        let mut failures = Vec::new();
+        for (label, groups, expected) in &cases {
+            for (s, stage) in stages.iter().enumerate() {
+                for (k, kind) in StageBinding::ALL.iter().enumerate() {
+                    if *kind == StageBinding::StorageTexture && s == 0 {
+                        continue;
+                    }
+                    let used = stage_bindings_used(&gpu, groups, *kind, *stage);
+                    let limit = kind.limit(&defaults);
+                    eprintln!("{label} {stage:?} {kind:?}: {used:?} of {limit}");
+                    if used != Some(expected[s][k]) || expected[s][k] > limit {
+                        failures.push(format!(
+                            "{label} {stage:?} {kind:?}: {used:?}, pinned {} ({} {limit})",
+                            expected[s][k],
+                            kind.limit_name()
+                        ));
+                    }
+                }
+            }
         }
+        assert!(
+            crate::foliage_bindings::FoliageLayoutCounts::complete().textures
+                == LIT_FOLIAGE_COUNTS[1][0]
+        );
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

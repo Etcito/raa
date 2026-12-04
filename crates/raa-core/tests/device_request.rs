@@ -49,3 +49,25 @@ fn device_request_intersects_adapter_features() {
     // adapter (WSL) segfaults inside the driver; leak the context at the end of the test.
     std::mem::forget(gpu);
 }
+
+/// Every crate's GPU tests run on `testing::software_gpu()`; that device holds exactly the
+/// WebGPU default limits (wgpu panics on an uncaptured validation error), so a pipeline that a
+/// test creates is a pipeline that fits a device booted with the defaults.
+#[test]
+fn software_gpu_holds_the_webgpu_default_limits() {
+    let Some(gpu) = raa_core::testing::software_gpu() else {
+        skip(
+            "software_gpu_holds_the_webgpu_default_limits",
+            "software_gpu returned None",
+        );
+        return;
+    };
+    let defaults = wgpu::Limits::default();
+    let limits = gpu.limits();
+    assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
+    assert_eq!(limits.max_sampled_textures_per_shader_stage, 16);
+    assert_eq!(limits.max_storage_textures_per_shader_stage, 4);
+    assert_eq!(limits.max_storage_buffer_binding_size, 128 << 20);
+    assert_eq!(limits, defaults, "software_gpu must not raise any limit");
+    std::mem::forget(gpu);
+}

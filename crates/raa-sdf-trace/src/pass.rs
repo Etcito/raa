@@ -656,9 +656,19 @@ struct VolumePipelines {
     mip: wgpu::ComputePipeline,
     coarse: wgpu::ComputePipeline,
     trace: wgpu::ComputePipeline,
+    /// Group 0 of `sdf_coarse`/`sdf_trace`: program sections 0..=7, frame, colour, depth.
     frame: wgpu::BindGroupLayout,
-    volume: wgpu::BindGroupLayout,
+    /// Group 0 of `sdf_stamp`/`sdf_mip`: program sections 0..=6 (the stamp never reads
+    /// the materials at 7, nor the frame and the trace targets).
+    build_frame: wgpu::BindGroupLayout,
+    /// Group 1 of `sdf_stamp`/`sdf_mip`: volume uniform, field, voxels.
+    volume_build: wgpu::BindGroupLayout,
+    /// Group 1 of `sdf_coarse`/`sdf_trace`: volume uniform, field, coarse in and out.
+    volume_trace: wgpu::BindGroupLayout,
 }
+
+/// Program sections bound to the stamp and mip passes: all but the materials (section 7).
+const BUILD_SECTIONS: usize = 7;
 
 const READ_ONLY: wgpu::BufferBindingType = wgpu::BufferBindingType::Storage { read_only: true };
 const READ_WRITE: wgpu::BufferBindingType = wgpu::BufferBindingType::Storage { read_only: false };
@@ -706,7 +716,11 @@ fn storage_entry(binding: u32, format: wgpu::TextureFormat) -> wgpu::BindGroupLa
 }
 
 impl VolumePipelines {
-    /// Group 0 is exactly `trace_module`'s layout; group 1 is the frozen volume ABI.
+    /// The bindings are the frozen volume ABI of `volume_module`; each pipeline layout holds
+    /// only the bindings its entry points use. One layout with all of them needs 9 storage
+    /// buffers in the compute stage (the 8 program sections and the voxels) where WebGPU's
+    /// default `maxStorageBuffersPerShaderStage` is 8: the stamp/mip layout has 8 (sections
+    /// 0..=6 and the voxels), the coarse/trace layout 8 (sections 0..=7) and 3 storage textures.
     fn new(gpu: &GpuContext, module: &wgpu::ShaderModule) -> VolumePipelines {
         let device = gpu.device();
         let frame_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..8)
@@ -721,26 +735,44 @@ impl VolumePipelines {
             label: Some("raa-sdf-trace.frame-layout"),
             entries: &frame_entries,
         });
-        let volume_entries = [
-            buffer_entry(0, wgpu::BufferBindingType::Uniform),
-            texture_entry(1, wgpu::TextureViewDimension::D3),
-            buffer_entry(2, READ_WRITE),
-            texture_entry(3, wgpu::TextureViewDimension::D2),
-            storage_entry(4, wgpu::TextureFormat::Rgba32Float),
-        ];
-        let volume = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("raa-sdf-trace.volume-layout"),
-            entries: &volume_entries,
+        let build_frame_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..BUILD_SECTIONS as u32)
+            .map(|binding| buffer_entry(binding, READ_ONLY))
+            .collect();
+        let build_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("raa-sdf-trace.build-frame-layout"),
+            entries: &build_frame_entries,
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("raa-sdf-trace.pipeline-layout"),
-            bind_group_layouts: &[Some(&frame), Some(&volume)],
+        let volume_build = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("raa-sdf-trace.volume-build-layout"),
+            entries: &[
+                buffer_entry(0, wgpu::BufferBindingType::Uniform),
+                texture_entry(1, wgpu::TextureViewDimension::D3),
+                buffer_entry(2, READ_WRITE),
+            ],
+        });
+        let volume_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("raa-sdf-trace.volume-trace-layout"),
+            entries: &[
+                buffer_entry(0, wgpu::BufferBindingType::Uniform),
+                texture_entry(1, wgpu::TextureViewDimension::D3),
+                texture_entry(3, wgpu::TextureViewDimension::D2),
+                storage_entry(4, wgpu::TextureFormat::Rgba32Float),
+            ],
+        });
+        let build_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("raa-sdf-trace.build-pipeline-layout"),
+            bind_group_layouts: &[Some(&build_frame), Some(&volume_build)],
             immediate_size: 0,
         });
-        let compute = |label: &str, entry: &str| {
+        let trace_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("raa-sdf-trace.pipeline-layout"),
+            bind_group_layouts: &[Some(&frame), Some(&volume_trace)],
+            immediate_size: 0,
+        });
+        let compute = |label: &str, entry: &str, layout: &wgpu::PipelineLayout| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
@@ -748,18 +780,21 @@ impl VolumePipelines {
             })
         };
         VolumePipelines {
-            stamp: compute("raa-sdf-trace.stamp", "sdf_stamp"),
-            mip: compute("raa-sdf-trace.mip", "sdf_mip"),
-            coarse: compute("raa-sdf-trace.coarse", "sdf_coarse"),
-            trace: compute("raa-sdf-trace.trace", "sdf_trace"),
+            stamp: compute("raa-sdf-trace.stamp", "sdf_stamp", &build_layout),
+            mip: compute("raa-sdf-trace.mip", "sdf_mip", &build_layout),
+            coarse: compute("raa-sdf-trace.coarse", "sdf_coarse", &trace_layout),
+            trace: compute("raa-sdf-trace.trace", "sdf_trace", &trace_layout),
             frame,
-            volume,
+            build_frame,
+            volume_build,
+            volume_trace,
         }
     }
 }
 
 struct VolumeGroups {
     frame: wgpu::BindGroup,
+    build_frame: wgpu::BindGroup,
     mips: [wgpu::BindGroup; VOLUME_MIPS as usize],
     coarse: wgpu::BindGroup,
     trace: wgpu::BindGroup,
@@ -802,7 +837,20 @@ impl VolumeGroups {
             layout: &pipelines.frame,
             entries: &frame_entries,
         });
-        let volume_group = |uniform: &wgpu::Buffer| {
+        let build_frame_entries: Vec<wgpu::BindGroupEntry> = buffers[..BUILD_SECTIONS]
+            .iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        let build_frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raa-sdf-trace.build-frame-group"),
+            layout: &pipelines.build_frame,
+            entries: &build_frame_entries,
+        });
+        let build_group = |uniform: &wgpu::Buffer| {
             let entries = [
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -816,6 +864,23 @@ impl VolumeGroups {
                     binding: 2,
                     resource: volume.buffer.as_entire_binding(),
                 },
+            ];
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("raa-sdf-trace.volume-build-group"),
+                layout: &pipelines.volume_build,
+                entries: &entries,
+            })
+        };
+        let trace_group = |uniform: &wgpu::Buffer| {
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&volume.view),
+                },
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&targets.coarse_view),
@@ -826,16 +891,17 @@ impl VolumeGroups {
                 },
             ];
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("raa-sdf-trace.volume-group"),
-                layout: &pipelines.volume,
+                label: Some("raa-sdf-trace.volume-trace-group"),
+                layout: &pipelines.volume_trace,
                 entries: &entries,
             })
         };
         VolumeGroups {
             frame,
-            mips: core::array::from_fn(|level| volume_group(&volume.mip_uniforms[level])),
-            coarse: volume_group(&volume.coarse_uniform),
-            trace: volume_group(&volume.uniform),
+            build_frame,
+            mips: core::array::from_fn(|level| build_group(&volume.mip_uniforms[level])),
+            coarse: trace_group(&volume.coarse_uniform),
+            trace: trace_group(&volume.uniform),
         }
     }
 }
@@ -1010,7 +1076,7 @@ impl FeaturePass for TracePass {
                 } else {
                     &pipelines.mip
                 });
-                pass.set_bind_group(0, &groups.frame, &[]);
+                pass.set_bind_group(0, &groups.build_frame, &[]);
                 pass.set_bind_group(1, &groups.mips[level as usize], &[]);
                 pass.dispatch_workgroups(mip.workgroups[0], mip.workgroups[1], mip.workgroups[2]);
                 drop(pass);

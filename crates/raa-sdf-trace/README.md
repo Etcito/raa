@@ -77,6 +77,13 @@ and order, and the materials, then schedules the Claybook-style world volume and
    refines every candidate with the exact packed programs and retained BVH. Final hit
    distance, position and normal come from the exact evaluator, never from baked data;
    material lookup and named unsupported-shape placeholders are preserved.
+   Bindings keep the volume ABI numbers, but each pipeline layout holds only what its entry
+   points use, so both fit WebGPU's default 8 storage buffers per stage: `sdf_stamp`/`sdf_mip`
+   bind group 0 sections 0..=6 and group 1 uniform, field and voxels (8 storage buffers);
+   `sdf_coarse`/`sdf_trace` bind group 0 sections 0..=7, frame and trace targets, and group 1
+   uniform, field and coarse in/out (8 storage buffers, 3 storage textures). One layout with
+   every binding needed 9 and invalidated the whole frame on a default-limits device, even
+   with no SDF content (`tests/default_limits.rs`).
 4. **Composite.** `trace.composite` loads the frame colour and depth attachments and draws the
    trace colour with the trace depth as `frag_depth` under RAA's `Less` depth test, discarding
    misses, so meshes occlude traced surfaces and later overlays see the composed depth.

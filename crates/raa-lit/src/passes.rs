@@ -1128,6 +1128,9 @@ impl FeaturePass for ForwardPass {
         {
             shadow.record(ctx.encoder, ctx.targets.size());
         }
+        // Before the planar view: that Ref borrows the shared state for the rest of the record,
+        // and lighting_view_group borrows it mutably (a ready planar mirror panicked here).
+        let lighting_view = self.lit.lighting_view_group(ctx.gpu);
         let lit = self.lit.clone();
         let reflection = lit.planar_view();
         if let Some(view) = reflection.as_deref() {
@@ -1190,7 +1193,7 @@ impl FeaturePass for ForwardPass {
             self.drop_layers();
         }
         let own = self.targets.as_ref().expect("forward targets");
-        if let Some(preview) = self.lit.lighting_view_group(ctx.gpu) {
+        if let Some(preview) = lighting_view {
             if self.combined_lighting.is_none() {
                 let combined = ctx.gpu.device().create_texture(&wgpu::TextureDescriptor {
                     label: Some("raa.lit.forward.combined-lighting"),
