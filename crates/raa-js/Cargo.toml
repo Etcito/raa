@@ -56,6 +56,9 @@ raa-sdf-trace = { path = "../raa-sdf-trace" }
 raa-graph = { path = "../raa-graph" }
 raa-exposure = { path = "../raa-exposure" }
 raa-sharpen = { path = "../raa-sharpen" }
+naga = { workspace = true }
+serde_json = "1"
+sha2 = "0.10"
 
 [build-dependencies]
 naga = { workspace = true }

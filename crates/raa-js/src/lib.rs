@@ -43,15 +43,20 @@ mod engine;
 #[cfg(target_arch = "wasm32")]
 pub use engine::Engine;
 
-#[cfg(target_arch = "wasm32")]
+// The prediction recorders (wasm32); built natively for their device-limits unit tests.
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod prediction_browser;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod prediction_camera;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod prediction_model;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod prediction_warp;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub use prediction_warp::{
     PREDICTION_REFRESH_WGSL, PredictionGuides, PredictionRefresh, PredictionRenderer,
     PredictionResolve,

@@ -366,3 +366,91 @@ fn storage_texture() -> wgpu::BindingType {
 fn unsupported(message: &str) -> RaaError {
     RaaError::Unsupported(message.into())
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::prediction_browser::BrowserPrediction;
+    use raa_core::testing::{block_on, skip, software_gpu};
+
+    pub(crate) const SIZE: (u32, u32) = (64, 48);
+    pub(crate) const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    pub(crate) fn texture(
+        gpu: &GpuContext,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
+        gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("prediction test"),
+            size: wgpu::Extent3d {
+                width: SIZE.0,
+                height: SIZE.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    }
+
+    /// The warp, resolve, browser repair, generated model and display all record on the default
+    /// device (the browser prediction path of the engine, without its wasm host).
+    #[test]
+    fn prediction_warp_fits_the_webgpu_default_limits() {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "prediction_warp_fits_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = raa_pipeline::Pipeline::new(&gpu, SURFACE, false);
+        let warp = PredictionWarp::new(&gpu);
+        let mut browser = BrowserPrediction::new(&gpu, &pipeline);
+        let model = crate::prediction_model::zero_model(&gpu);
+        let sampled = U::TEXTURE_BINDING;
+        let source = raa_tonemap::TonemapSource {
+            hdr: texture(&gpu, F::Rgba16Float, sampled),
+            depth: texture(&gpu, F::Depth32Float, sampled),
+        };
+        let target_depth = texture(&gpu, F::R32Float, sampled);
+        let target_motion = texture(&gpu, F::Rgba32Float, sampled);
+        let lighting_changed = texture(&gpu, F::R32Uint, sampled);
+        let samples = texture(&gpu, F::Rgba32Float, sampled);
+        let output = texture(&gpu, SURFACE, U::RENDER_ATTACHMENT);
+        for learned in [None, Some((&model, 1))] {
+            let mut renderer = browser
+                .frame(
+                    raa_tonemap::ToneMapping::default(),
+                    raa_pipeline::EnvGpu::default(),
+                    &source.depth,
+                    &samples,
+                    learned,
+                )
+                .expect("browser frame");
+            let guides = PredictionGuides {
+                target_depth: &target_depth,
+                target_motion: &target_motion,
+                lighting_changed: &lighting_changed,
+                depth_tolerance: 0.01,
+                refresh_limit: 64,
+            };
+            let (commands, _validation) = warp
+                .record(&gpu, &source, guides, &output, &mut renderer)
+                .unwrap_or_else(|e| panic!("prediction record: {e}"));
+            gpu.queue().submit([commands]);
+        }
+        gpu.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+    }
+}

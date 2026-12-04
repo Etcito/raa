@@ -284,3 +284,61 @@ impl CameraPrediction {
         Ok((encoder.finish(), validation, learned.is_some()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prediction_warp::tests::{SURFACE, texture};
+    use raa_core::testing::{block_on, skip, software_gpu};
+
+    /// The camera optics (`reproject_optics`) and the fused model pipelines
+    /// (`reproject_model_stem`, `reproject_model_residual`, auto layouts over two groups)
+    /// record with the browser display on the default device.
+    #[test]
+    fn camera_prediction_fits_the_webgpu_default_limits() {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "camera_prediction_fits_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = raa_pipeline::Pipeline::new(&gpu, SURFACE, false);
+        let mut camera = CameraPrediction::new(&gpu);
+        let mut browser = BrowserPrediction::new(&gpu, &pipeline);
+        let model = crate::prediction_model::zero_model(&gpu);
+        let source = TonemapSource {
+            hdr: texture(&gpu, F::Rgba16Float, U::TEXTURE_BINDING),
+            depth: texture(&gpu, F::Depth32Float, U::TEXTURE_BINDING),
+        };
+        let output = texture(&gpu, SURFACE, U::RENDER_ATTACHMENT);
+        for learned in [None, Some((&model, 1))] {
+            let warp = CameraWarp {
+                target_to_source: Mat4::IDENTITY,
+                source_to_target: Mat4::IDENTITY,
+            };
+            let (commands, _validation, used) = camera
+                .record(
+                    &gpu,
+                    &source,
+                    warp,
+                    &output,
+                    &mut browser,
+                    ToneMapping::default(),
+                    &EnvGpu::default(),
+                    learned,
+                )
+                .unwrap_or_else(|e| panic!("camera prediction record: {e}"));
+            assert_eq!(used, learned.is_some());
+            gpu.queue().submit([commands]);
+        }
+        gpu.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+    }
+}

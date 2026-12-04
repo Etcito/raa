@@ -703,6 +703,116 @@ impl FeaturePass for ReconstructPass {
 mod tests {
     use super::*;
 
+    /// `raa.lighting.reconstruct` (10 sampled textures, a sampler, 2 uniforms and 3 storage
+    /// textures in the compute stage) builds and dispatches on the default device. Its source,
+    /// the forward in "layers-interlaced", is not on such a device: 5 Rgba16Float targets need
+    /// 40 bytes per sample (`forward.layers_limits`), so the pass is bound here by hand.
+    #[test]
+    fn reconstruct_pass_fits_the_webgpu_default_limits() {
+        use raa_core::testing::{block_on, skip, software_gpu};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "reconstruct_pass_fits_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = Rc::new(RefCell::new(raa_pipeline::Pipeline::new(
+            &gpu,
+            wgpu::TextureFormat::Rgba8Unorm,
+            false,
+        )));
+        let options = raa_lit::LitOptions {
+            max_instances: 16,
+            max_materials: 4,
+            msaa: 1,
+        };
+        let lit = raa_lit::LitRenderer::new(&gpu, &pipeline, options).expect("lit renderer");
+        let settings = Settings {
+            alpha: [0.5; 4],
+            q_miss: 0.3,
+            decay: 0.98,
+            jitter_correct: true,
+            history_clamp: true,
+            history_cubic: true,
+            signals: InterlaceSignals::default(),
+            debug: 0,
+        };
+        let pass = ReconstructPass::new(
+            &gpu,
+            format!("{TYPE}#recon"),
+            lit.handle(),
+            vec![None; 7],
+            settings,
+            Rc::new(RefCell::new(Report::default())),
+        );
+        let size = (64, 48);
+        let texture = |format, usage| {
+            gpu.device()
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("reconstruct test"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let sampled = || texture(HISTORY_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING);
+        let written = || texture(HISTORY_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+        let depth = texture(
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let inputs: Vec<_> = (0..9).map(|_| sampled()).collect();
+        let outputs: Vec<_> = (0..3).map(|_| written()).collect();
+        let frame = lit.handle().frame_buffer();
+        let view = wgpu::BindingResource::TextureView;
+        let mut resources: Vec<_> = inputs[..5].iter().map(view).collect();
+        resources.push(view(&depth));
+        resources.extend(inputs[5..].iter().map(view));
+        resources.extend([
+            wgpu::BindingResource::Sampler(&pass.sampler),
+            pass.params.as_entire_binding(),
+            frame.as_entire_binding(),
+        ]);
+        resources.extend(outputs.iter().map(view));
+        let group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("reconstruct test"),
+            layout: &pass.layout,
+            entries: &resources
+                .into_iter()
+                .enumerate()
+                .map(|(binding, resource)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource,
+                })
+                .collect::<Vec<_>>(),
+        });
+        let mut encoder = gpu.device().create_command_encoder(&Default::default());
+        {
+            let mut compute = encoder.begin_compute_pass(&Default::default());
+            compute.set_pipeline(&pass.pipeline);
+            compute.set_bind_group(0, &group, &[]);
+            compute.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        gpu.queue().submit([encoder.finish()]);
+        gpu.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device poll");
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+    }
+
     #[test]
     fn signal_options_and_frame_flags() {
         let rank1 = signals_of("every", "phase60", false);

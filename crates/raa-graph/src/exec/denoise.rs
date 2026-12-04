@@ -777,6 +777,38 @@ fn dispatch(
 mod tests {
     use super::*;
 
+    /// The SIGMA (array signal) and ReLAX (both output formats) pipelines build on the default
+    /// device.
+    #[test]
+    fn denoise_pipelines_fit_the_webgpu_default_limits() {
+        use raa_core::testing::{block_on, skip, software_gpu};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "denoise_pipelines_fit_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        for (kind, layers, format) in [
+            (
+                Kind::Sigma,
+                SLOTS.div_ceil(2) as u32,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            (Kind::Relax, 1, wgpu::TextureFormat::Rgba16Float),
+            (Kind::Relax, 1, wgpu::TextureFormat::Rgba32Float),
+        ] {
+            let resources = Resources::new(&gpu, kind, ((64, 48), layers, format))
+                .unwrap_or_else(|e| panic!("{kind:?} {format:?}: {e}"));
+            let expected = if kind == Kind::Sigma { 2 } else { 4 };
+            assert_eq!(resources.pipelines.len(), expected);
+        }
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+    }
+
     #[test]
     fn denoise_routes_follow_the_signal_links() {
         let mut doc: serde_json::Value =

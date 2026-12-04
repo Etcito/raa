@@ -1126,3 +1126,56 @@ impl Kernels {
         self.weights.size() + 3 * 32 + 16
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every real-frame kernel (all heads) and its tensors build on the default device. The graph
+    /// refuses software adapters, so they are built directly. The guide tensor (128 bytes per
+    /// pixel) bounds the scene extent to 1 Mi pixels under the default 128 MiB storage binding:
+    /// 1920x1080 is refused with `graph.neural_limits` before any allocation.
+    #[test]
+    fn real_model_kernels_fit_the_webgpu_default_limits() {
+        use raa_core::testing::{block_on, skip, software_gpu};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "real_model_kernels_fit_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let heads = RealModelHeads {
+            area: true,
+            reflection: true,
+            sr: true,
+        };
+        let package = RealModelPackage {
+            bytes: vec![0; WEIGHT_BYTES].into(),
+            digest: String::new(),
+            kind: "test".into(),
+            trained_heads: Vec::new(),
+        };
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let kernels = Kernels::new(&gpu, &package, heads);
+        assert!(kernels.area.is_some() && kernels.sr_resolve.is_some());
+        assert!(kernels.reflection.is_some() && kernels.recurrent_reflection.is_some());
+        Tensors::new(&gpu, (64, 48), heads).unwrap_or_else(|e| panic!("real-frame tensors: {e}"));
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+        let refused = Tensors::new(&gpu, (1920, 1080), heads)
+            .err()
+            .expect("1080p refused");
+        assert!(
+            matches!(
+                refused,
+                RaaError::FrameGraph {
+                    code: "graph.neural_limits",
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+    }
+}

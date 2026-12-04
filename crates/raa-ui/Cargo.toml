@@ -15,4 +15,5 @@ bytemuck = "1"
 
 [dev-dependencies]
 naga = { workspace = true }
+raa-core = { workspace = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -582,6 +582,26 @@ fn dispatch(
 mod tests {
     use super::*;
 
+    /// The bridge (`pack`, `store_visibility`, `resolve`) and its pilot build on the default
+    /// device. The graph refuses software adapters, so the resources are built directly.
+    #[test]
+    fn area_model_bridge_fits_the_webgpu_default_limits() {
+        use raa_core::testing::{block_on, skip, software_gpu};
+        let Some(gpu) = software_gpu() else {
+            skip(
+                "area_model_bridge_fits_the_webgpu_default_limits",
+                "software_gpu returned None",
+            );
+            return;
+        };
+        assert_eq!(gpu.limits(), wgpu::Limits::default());
+        let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        AreaResources::new(&gpu, (64, 48), &AreaPilotPackage::embedded())
+            .unwrap_or_else(|e| panic!("area model bridge: {e}"));
+        let error = block_on(errors.pop());
+        assert!(error.is_none(), "GPU validation error: {error:?}");
+    }
+
     #[test]
     fn area_model_route_uses_the_direct_stratified_branch() {
         let source = include_str!("../../graphs/area-learned.json");

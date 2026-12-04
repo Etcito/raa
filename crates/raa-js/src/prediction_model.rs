@@ -298,3 +298,38 @@ impl GeneratedModel {
         Some(output)
     }
 }
+
+/// A valid zero-weight package of the generated-frame model, for device tests.
+#[cfg(test)]
+pub(crate) fn zero_model(gpu: &GpuContext) -> GeneratedModel {
+    let bytes = vec![0u8; WEIGHT_BYTES];
+    let tensors: Vec<Value> = TENSORS
+        .iter()
+        .map(|(name, shape, offset)| {
+            json!({
+                "name": name,
+                "shape": shape,
+                "offset": offset,
+                "dtype": "f32le",
+                "byteLength": 4 * shape.iter().product::<usize>(),
+            })
+        })
+        .collect();
+    let manifest = json!({
+        "format": "raa.generated-frame-model/1",
+        "modelId": "generated-frame-v1",
+        "kind": "test",
+        "precision": "fp32",
+        "tensorLayout": "NHWC",
+        "tensorAlignment": 16,
+        "cadence": "admitted predictive presentation only",
+        "colorDomain": "nonnegative scene-linear HDR at fixed exposure 1",
+        "featureChannels": CHANNELS,
+        "trainedHeads": ["frame-generation"],
+        "weightsByteLength": WEIGHT_BYTES,
+        "weightsSha256": format!("{:x}", Sha256::digest(&bytes)),
+        "tensors": tensors,
+    });
+    GeneratedModel::new(gpu, &manifest.to_string(), &bytes)
+        .unwrap_or_else(|e| panic!("zero generated model: {e}"))
+}
