@@ -119,6 +119,43 @@ impl ForwardLayers {
         }
     }
 
+    /// The lightingOutput value of the mode, as the graph Settings name it.
+    pub fn output_name(self) -> &'static str {
+        match self {
+            ForwardLayers::Off => "combined",
+            ForwardLayers::Layers => "layers",
+            ForwardLayers::Signals => "layers-signals",
+            ForwardLayers::Interlaced => "layers-interlaced",
+        }
+    }
+
+    /// The device limits the mode needs (`1 + extra_targets` Rgba16Float colour targets of 8
+    /// bytes per sample): a `core.limit` refusal naming the first one `limits` lacks. "layers"
+    /// fits the WebGPU defaults (32 bytes); "layers-interlaced" needs 40 and "layers-signals"
+    /// 48, so on a default-limits device they are refused here (when the Setting is applied)
+    /// instead of failing every forward recording.
+    pub fn check_limits(self, limits: &wgpu::Limits) -> Result<(), RaaError> {
+        if self == ForwardLayers::Off {
+            return Ok(());
+        }
+        let targets = 1 + self.extra_targets() as u64;
+        raa_core::require_limits(
+            &format!("the \"{}\" forward output", self.output_name()),
+            &[
+                (
+                    "maxColorAttachments",
+                    targets,
+                    u64::from(limits.max_color_attachments),
+                ),
+                (
+                    "maxColorAttachmentBytesPerSample",
+                    8 * targets,
+                    u64::from(limits.max_color_attachment_bytes_per_sample),
+                ),
+            ],
+        )
+    }
+
     /// The raa-shader variant bits of the mode.
     pub fn variant_flags(self) -> u32 {
         match self {
@@ -1157,24 +1194,7 @@ impl FeaturePass for ForwardPass {
                     ),
                 });
             }
-            let targets = 1 + mode.extra_targets() as u32;
-            let limits = ctx.gpu.device().limits();
-            // Rgba16Float: 8 bytes per sample and target.
-            if limits.max_color_attachments < targets
-                || limits.max_color_attachment_bytes_per_sample < 8 * targets
-            {
-                return Err(RaaError::FrameGraph {
-                    code: "forward.layers_limits",
-                    message: format!(
-                        "{FORWARD_NAME}: {targets} Rgba16Float targets need \
-                         maxColorAttachments >= {targets} and maxColorAttachmentBytesPerSample \
-                         >= {} (device: {} and {})",
-                        8 * targets,
-                        limits.max_color_attachments,
-                        limits.max_color_attachment_bytes_per_sample
-                    ),
-                });
-            }
+            mode.check_limits(&ctx.gpu.device().limits())?;
             if let Some(combined) = self.combined_lighting.take() {
                 combined.texture().destroy();
             }
@@ -1240,6 +1260,31 @@ impl FeaturePass for ForwardPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "layers" (4 targets, 32 bytes) fits the WebGPU defaults; "layers-interlaced" (40) and
+    /// "layers-signals" (48) are refused with a `core.limit` naming the limit and both values.
+    #[test]
+    fn forward_layers_name_the_color_attachment_limit_they_exceed() {
+        let defaults = wgpu::Limits::default();
+        assert!(ForwardLayers::Off.check_limits(&defaults).is_ok());
+        assert!(ForwardLayers::Layers.check_limits(&defaults).is_ok());
+        let refusal = |mode: ForwardLayers| mode.check_limits(&defaults).unwrap_err().to_string();
+        assert_eq!(
+            refusal(ForwardLayers::Interlaced),
+            "core.limit: the \"layers-interlaced\" forward output needs \
+             maxColorAttachmentBytesPerSample ≥ 40, the device has 32"
+        );
+        assert_eq!(
+            refusal(ForwardLayers::Signals),
+            "core.limit: the \"layers-signals\" forward output needs \
+             maxColorAttachmentBytesPerSample ≥ 48, the device has 32"
+        );
+        let wide = wgpu::Limits {
+            max_color_attachment_bytes_per_sample: 64,
+            ..defaults
+        };
+        assert!(ForwardLayers::Signals.check_limits(&wide).is_ok());
+    }
 
     #[test]
     fn specs_cull_back_faces_unless_double_sided() {

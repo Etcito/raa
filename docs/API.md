@@ -35,6 +35,8 @@ All fields optional.
 - `maxInstances`: capacity of nodes and instances, default 16384.
 - `maxMaterials`: maximum number of materials (asset materials included), default 256.
 - `powerPreference`: `'high-performance'` (default) or `'low-power'`; anything else throws `api.invalid_argument`.
+- `allowSoftware`: `false` requires a hardware adapter, default `true`.
+- `limits`: `'adapter'` (default) requests every limit the adapter offers; `'default'` requests the WebGPU default limits, so any GPU runs as the smallest conformant device. A feature that needs more than the device has is refused with `core.limit: <feature> needs <limit> ≥ N, the device has M`. Anything else throws `api.invalid_argument`.
 
 ### `Vec3`
 
@@ -122,7 +124,7 @@ Returned by `spawnAsset`; all handles are new. `root: number` is the new root no
 `interface RaaError extends Error { code: string; name: 'RaaError' }`. Every failure throws (or rejects with) a `RaaError`; `message` is `"<code>: <human message>"`. Codes are stable, `<area>.<snake_case>`:
 
 - `api.*` (raised by the JS layer): `api.invalid_argument` (a value of the wrong type or out of range), `api.unknown_param` (an extra primitive parameter key), `api.unknown_handle` (a handle that was never issued, or was removed), `api.length_mismatch` (`setTransforms` array sizes), `api.disposed` (any call after `dispose`).
-- Pass-through codes, kept as the Rust crates define them: `geom.unknown_kind`, `geom.missing_param`, `geom.invalid_param`, `geom.invalid_mesh`; `material.invalid`, `material.unknown_id`, `material.unknown`; `scene.stale_node`, `scene.stale_instance`, `scene.parent_cycle`; `render.too_many_materials`; `core.no_adapter`, `core.request_device`, `core.surface`, `core.resource`, `core.gpu`, `core.unsupported`.
+- Pass-through codes, kept as the Rust crates define them: `geom.unknown_kind`, `geom.missing_param`, `geom.invalid_param`, `geom.invalid_mesh`; `material.invalid`, `material.unknown_id`, `material.unknown`; `scene.stale_node`, `scene.stale_instance`, `scene.parent_cycle`; `render.too_many_materials`; `core.no_adapter`, `core.request_device`, `core.surface`, `core.resource`, `core.gpu`, `core.unsupported`, `core.limit` (`<feature> needs <limit> ≥ N, the device has M`).
 - A `GPUDevice` the browser lost or destroyed is reported as `core.gpu: device lost (<reason>)`; `render`, `probeNonEmpty` and every other engine call refuse instead of using the dead device.
 - Asset loader codes, kept as is: `json.*`, `format.*`, `schema.*`, `value.*`, `id.*`, `kind.unknown`, `kind.params`, `cap.nodes`, `cap.depth`, `cap.budget`, `collision.*`, `boolean.unsupported`, `boolean.csg.*`, `loader.*`.
 

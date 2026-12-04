@@ -50,6 +50,13 @@ export interface EngineOptions {
   powerPreference?: 'high-performance' | 'low-power';
   /** Set false to require a hardware adapter. Default true. */
   allowSoftware?: boolean;
+  /**
+   * The device limits requested. 'adapter' (default): every limit the adapter offers.
+   * 'default': the WebGPU default limits, so any GPU runs as the smallest conformant device
+   * (a feature that needs more is refused with a `core.limit` error naming the limit).
+   * Another value throws `api.invalid_argument`.
+   */
+  limits?: 'adapter' | 'default';
 }
 
 /** A material description for {@link Engine.addMaterial} and {@link Engine.setMaterial}. */
@@ -232,7 +239,10 @@ export interface SpawnedAsset {
  * - `render.too_many_materials`
  * - `core.no_adapter`, `core.request_device`, `core.surface`, `core.resource`,
  *   `core.gpu`, `core.unsupported`; a lost or destroyed GPUDevice is
- *   `core.gpu: device lost (<reason>)` and every later engine call refuses
+ *   `core.gpu: device lost (<reason>)` and every later engine call refuses;
+ *   `core.limit: <feature> needs <limit> ≥ N, the device has M` when a feature needs more
+ *   than the device's limits (e.g. a render graph forward `lightingOutput` of
+ *   `"layers-interlaced"` on a default-limits device; as a graph issue, `param` names it)
  * - prims asset loader codes, kept as is: `json.*`, `format.*`, `schema.*`, `value.*`,
  *   `id.*`, `material.unknown`, `kind.unknown`, `kind.params`, `cap.nodes`, `cap.depth`,
  *   `cap.budget`, `collision.*`, `boolean.unsupported`, `boolean.csg.*`, `loader.*`

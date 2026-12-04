@@ -593,6 +593,14 @@ fn desc_apply(h: &mut FeatureHandles<'_>, desc: &Desc) -> Result<(), RaaError> {
                          forward msaa 1",
                     ));
                 }
+                // Refused here, naming the limit, rather than at every forward recording; the
+                // "lightingOutput: " prefix attributes the refusal to the param.
+                layers.check_limits(&h.gpu.device().limits()).map_err(|e| {
+                    RaaError::FrameGraph {
+                        code: e.code(),
+                        message: format!("lightingOutput: {}", e.message()),
+                    }
+                })?;
                 lit.set_forward_layers(layers);
                 lit.local_lights_mut()
                     .set_force_screen_space_shadows(*screen_space);

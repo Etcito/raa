@@ -14,7 +14,7 @@ pub mod testing;
 mod uniform_cache;
 
 pub use clear::ClearPass;
-pub use error::RaaError;
+pub use error::{LIMIT_CODE, RaaError, limit_refusal, require_limits, storage_binding_limit};
 pub use gpu::{AdapterSummary, DeviceRequest, GpuContext, GpuOptions};
 pub use graph::{
     BACKBUFFER, FrameGraph, PassBuilder, PassId, PrepareContext, RecordContext, RenderPass,

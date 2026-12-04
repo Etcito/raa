@@ -179,7 +179,9 @@ pub fn resolve_output_size(
     display: (u32, u32),
     parent: impl FnOnce(&str) -> Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
-    use raa_graph::format::ExtentBasis;
+    // No `use` of `raa_graph::...` here: under rustdoc the extern crate and the glob-imported
+    // module of the same name make a `use` path ambiguous (E0659); expression paths resolve.
+    type ExtentBasis = raa_graph::format::ExtentBasis;
     let Some(extent) = extent else {
         return Some(output_size(size, scene));
     };

@@ -57,6 +57,41 @@ impl fmt::Display for RaaError {
 
 impl std::error::Error for RaaError {}
 
+/// Code of a refusal because the device lacks a limit a feature needs (see [`limit_refusal`]).
+pub const LIMIT_CODE: &str = "core.limit";
+
+/// `core.limit: <feature> needs <limit> ≥ <needed>, the device has <has>`: the readable refusal
+/// of a feature that needs more of a WebGPU limit (`limit`, its WebGPU name) than the device was
+/// created with, instead of a validation error or a black frame. Carried by the `FrameGraph`
+/// variant, whose code is returned verbatim.
+pub fn limit_refusal(feature: &str, limit: &str, needed: u64, has: u64) -> RaaError {
+    RaaError::FrameGraph {
+        code: LIMIT_CODE,
+        message: format!("{feature} needs {limit} ≥ {needed}, the device has {has}"),
+    }
+}
+
+/// The [`limit_refusal`] of the first `(limit, needed, has)` with `has < needed`, in order.
+pub fn require_limits(feature: &str, needs: &[(&str, u64, u64)]) -> Result<(), RaaError> {
+    match needs.iter().find(|(_, needed, has)| has < needed) {
+        Some((limit, needed, has)) => Err(limit_refusal(feature, limit, *needed, *has)),
+        None => Ok(()),
+    }
+}
+
+/// The binding-size bound of one storage buffer and the name of the limit that sets it: the
+/// smaller of `maxStorageBufferBindingSize` and `maxBufferSize`.
+pub fn storage_binding_limit(limits: &wgpu::Limits) -> (&'static str, u64) {
+    if limits.max_storage_buffer_binding_size <= limits.max_buffer_size {
+        (
+            "maxStorageBufferBindingSize",
+            limits.max_storage_buffer_binding_size,
+        )
+    } else {
+        ("maxBufferSize", limits.max_buffer_size)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +119,31 @@ mod tests {
         };
         assert_eq!(err.code(), "framegraph.duplicate_pass");
         assert_eq!(err.message(), "pass `clear` added twice");
+    }
+
+    #[test]
+    fn a_limit_refusal_names_the_feature_the_limit_and_both_values() {
+        let err = limit_refusal(
+            "neural reconstruction",
+            "maxStorageBufferBindingSize",
+            265,
+            128,
+        );
+        assert_eq!(err.code(), "core.limit");
+        assert_eq!(
+            err.to_string(),
+            "core.limit: neural reconstruction needs maxStorageBufferBindingSize ≥ 265, the device has 128"
+        );
+        let needs = [
+            ("maxBindGroups", 4, 4),
+            ("maxStorageTexturesPerShaderStage", 5, 4),
+        ];
+        let refused = require_limits("denoiser", &needs).unwrap_err();
+        assert_eq!(
+            refused.message(),
+            "denoiser needs maxStorageTexturesPerShaderStage ≥ 5, the device has 4"
+        );
+        assert!(require_limits("denoiser", &needs[..1]).is_ok());
     }
 
     #[test]

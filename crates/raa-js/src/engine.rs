@@ -798,6 +798,22 @@ fn check_frame_trace_event(
     }
 }
 
+/// `options.limits`: `'adapter'` (or absent) requests the adapter's limits, `'default'` the
+/// WebGPU default limits. Returns `DeviceRequest::adapter_limits`.
+fn device_limits(options: &JsValue) -> Result<bool, RaaError> {
+    if options.is_null() || options.is_undefined() {
+        return Ok(true);
+    }
+    match js::optional_string(options, "limits")?.as_deref() {
+        None | Some("adapter") => Ok(true),
+        Some("default") => Ok(false),
+        Some(other) => Err(crate::convert::api_error(
+            crate::convert::INVALID_ARGUMENT,
+            format!("'limits' must be 'adapter' or 'default', got '{other}'"),
+        )),
+    }
+}
+
 #[wasm_bindgen(js_class = Engine)]
 impl Engine {
     /// Creates the engine on `canvas` at its current width and height. `options`:
@@ -806,7 +822,9 @@ impl Engine {
     /// ('agx', 'aces' or 'linear', default 'agx'), `exposureEv` (finite, default 0).
     /// Set `allowSoftware: false` to require a hardware adapter.
     /// The device is requested on a core adapter with the WEBGPU_OPTIONAL features the
-    /// adapter has and the adapter's limits.
+    /// adapter has and, by default (`limits: 'adapter'`), the adapter's limits;
+    /// `limits: 'default'` requests the WebGPU default limits instead, so a high-end GPU
+    /// runs as the smallest conformant device. Another value throws `api.invalid_argument`.
     pub async fn create(
         canvas: web_sys::HtmlCanvasElement,
         options: JsValue,
@@ -835,7 +853,7 @@ impl Engine {
         };
         let req = DeviceRequest {
             optional_features: WEBGPU_OPTIONAL,
-            adapter_limits: true,
+            adapter_limits: device_limits(&options).map_err(|e| js_err(&e))?,
         };
         let viewport = (opts.width.max(1), opts.height.max(1));
         let runtime = WebRuntime::new_with(canvas, Box::new(app), opts, &req)

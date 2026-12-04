@@ -25,9 +25,9 @@ use raa_lit::{LitOptions, LitRenderer};
 use raa_pipeline::Pipeline;
 
 const RESOLUTION: u32 = 16;
-/// Two reference views: the kernels bind the references as D2 arrays (a one-layer texture's
-/// default view would be D2).
-const VIEWS: u32 = 2;
+/// One reference view: the kernels bind the references through explicit D2Array views, so even a
+/// one-layer reference (whose default view would be D2) binds.
+const VIEWS: u32 = 1;
 
 fn reference(gpu: &GpuContext, label: &str, format: wgpu::TextureFormat) -> wgpu::Texture {
     gpu.device().create_texture(&wgpu::TextureDescriptor {

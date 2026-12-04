@@ -92,7 +92,11 @@ fn entry_of(plan: &GraphPlan, catalog: &Catalog, id: &str) -> Option<String> {
     match catalog.node(&node.type_id).and_then(|spec| spec.pass) {
         Some(pass) => {
             let first = plan.nodes.iter().find(|n| n.type_id == node.type_id)?;
-            Some(if first.id == node.id { pass.to_owned() } else { format!("{pass}#{}", node.id) })
+            Some(if first.id == node.id {
+                pass.to_owned()
+            } else {
+                format!("{pass}#{}", node.id)
+            })
         }
         None => Some(format!("{}#{}", node.type_id, node.id)),
     }
@@ -100,13 +104,23 @@ fn entry_of(plan: &GraphPlan, catalog: &Catalog, id: &str) -> Option<String> {
 
 fn linked_source(node: &PlanNode, port: &str) -> Option<(String, String)> {
     match &node.inputs.iter().find(|i| i.port == port)?.source {
-        InputSource::Link { node, port, history: false } => Some((node.clone(), port.clone())),
+        InputSource::Link {
+            node,
+            port,
+            history: false,
+        } => Some((node.clone(), port.clone())),
         _ => None,
     }
 }
 
-pub(super) fn routes_from_plan(plan: &GraphPlan, catalog: &Catalog) -> Result<Vec<Route>, RaaError> {
-    let refuse = |message: String| RaaError::FrameGraph { code: "graph.denoise_route", message };
+pub(super) fn routes_from_plan(
+    plan: &GraphPlan,
+    catalog: &Catalog,
+) -> Result<Vec<Route>, RaaError> {
+    let refuse = |message: String| RaaError::FrameGraph {
+        code: "graph.denoise_route",
+        message,
+    };
     let mut routes = Vec::new();
     for node in &plan.nodes {
         let kind = match node.type_id.as_str() {
@@ -120,28 +134,41 @@ pub(super) fn routes_from_plan(plan: &GraphPlan, catalog: &Catalog) -> Result<Ve
             .nodes
             .iter()
             .flat_map(|consumer| {
-                consumer.inputs.iter().filter_map(move |input| match &input.source {
-                    InputSource::Link { node: from, port, history: false }
-                        if from == &node.id && port == "signal" =>
-                    {
-                        Some((consumer, input.port.clone()))
-                    }
-                    _ => None,
-                })
+                consumer
+                    .inputs
+                    .iter()
+                    .filter_map(move |input| match &input.source {
+                        InputSource::Link {
+                            node: from,
+                            port,
+                            history: false,
+                        } if from == &node.id && port == "signal" => {
+                            Some((consumer, input.port.clone()))
+                        }
+                        _ => None,
+                    })
             })
             .collect();
         let [(consumer, consumer_port)] = consumers.as_slice() else {
-            return Err(refuse(format!("`{}` must feed exactly one consumer input", node.id)));
+            return Err(refuse(format!(
+                "`{}` must feed exactly one consumer input",
+                node.id
+            )));
         };
         let producer = plan.nodes.iter().find(|n| n.id == source);
         if producer.is_none_or(|p| p.order_index >= consumer.order_index) {
-            return Err(refuse(format!("`{}`: the producer must run before the consumer", node.id)));
+            return Err(refuse(format!(
+                "`{}`: the producer must run before the consumer",
+                node.id
+            )));
         }
         let entry = |id: &str| {
             entry_of(plan, catalog, id).ok_or_else(|| refuse(format!("unknown node `{id}`")))
         };
         let optional = |port: &str| -> Result<Option<(String, String)>, RaaError> {
-            linked_source(node, port).map(|(n, p)| Ok((entry(&n)?, p))).transpose()
+            linked_source(node, port)
+                .map(|(n, p)| Ok((entry(&n)?, p)))
+                .transpose()
         };
         routes.push(Route {
             kind,
@@ -197,9 +224,16 @@ impl DenoiseFrame {
     }
 
     fn record(&mut self, pass: &str, ctx: &mut RecordCtx<'_>) -> Result<(), RaaError> {
-        let jitter = self.lit.as_ref().map_or([0.0; 2], |lit| lit.camera_jitter_ndc());
+        let jitter = self
+            .lit
+            .as_ref()
+            .map_or([0.0; 2], |lit| lit.camera_jitter_ndc());
         let camera_valid = self.gi.as_ref().is_none_or(|gi| gi.shared().camera_valid());
-        for state in self.routes.iter_mut().filter(|s| s.route.consumer.0 == pass) {
+        for state in self
+            .routes
+            .iter_mut()
+            .filter(|s| s.route.consumer.0 == pass)
+        {
             let route = &state.route;
             let Some(input) = ctx.resources.get(&route.producer.0, &route.producer.1) else {
                 continue;
@@ -222,9 +256,14 @@ impl DenoiseFrame {
                 state.history = false;
                 state.area = None;
             }
-            let Some(resources) = &state.resources else { continue };
+            let Some(resources) = &state.resources else {
+                continue;
+            };
             let jitter_delta = if state.history {
-                [(state.jitter[0] - jitter[0]) * 0.5, (state.jitter[1] - jitter[1]) * -0.5]
+                [
+                    (state.jitter[0] - jitter[0]) * 0.5,
+                    (state.jitter[1] - jitter[1]) * -0.5,
+                ]
             } else {
                 [0.0; 2]
             };
@@ -236,7 +275,11 @@ impl DenoiseFrame {
                 if stochastic.mode == StochasticMode::Stratified && stochastic.active != 0 {
                     let current = AreaFrame::capture(stochastic, jitter, ctx);
                     for slot in 0..SLOTS {
-                        if !state.area.as_ref().is_some_and(|old| current.same_light(old, slot)) {
+                        if !state
+                            .area
+                            .as_ref()
+                            .is_some_and(|old| current.same_light(old, slot))
+                        {
                             reset_mask |= 1 << slot;
                         }
                     }
@@ -244,10 +287,13 @@ impl DenoiseFrame {
                 }
             }
             let fetch = |entry: &Option<(String, String)>| {
-                entry.as_ref().and_then(|(e, p)| ctx.resources.get(e, p)).filter(|image| {
-                    (image.desc.width, image.desc.height) == ctx.size
-                        && image.desc.dim == raa_pipeline::ImageDim::D2
-                })
+                entry
+                    .as_ref()
+                    .and_then(|(e, p)| ctx.resources.get(e, p))
+                    .filter(|image| {
+                        (image.desc.width, image.desc.height) == ctx.size
+                            && image.desc.dim == raa_pipeline::ImageDim::D2
+                    })
             };
             let meta = fetch(&route.hit_meta);
             let trace = fetch(&route.trace);
@@ -277,8 +323,11 @@ impl DenoiseFrame {
             );
             let desc = input.desc;
             ctx.resources.publish(&route.alias, "signal", &output, desc);
-            ctx.resources
-                .bind_input(pass, &route.consumer.1, PublishedImage { view: output, desc });
+            ctx.resources.bind_input(
+                pass,
+                &route.consumer.1,
+                PublishedImage { view: output, desc },
+            );
             state.pending = true;
             state.pending_jitter = jitter;
         }
@@ -290,7 +339,13 @@ pub(super) struct SharedDenoiseFrame(pub Rc<RefCell<DenoiseFrame>>);
 
 impl SharedDenoiseFrame {
     fn bind_source(&self, pass: &str, resources: &ResourceTable) {
-        for state in self.0.borrow().routes.iter().filter(|s| s.route.consumer.0 == pass) {
+        for state in self
+            .0
+            .borrow()
+            .routes
+            .iter()
+            .filter(|s| s.route.consumer.0 == pass)
+        {
             let route = &state.route;
             if let Some(image) = resources.get(&route.producer.0, &route.producer.1) {
                 resources.publish(&route.alias, "signal", &image.view, image.desc);
@@ -405,19 +460,32 @@ impl Resources {
     fn new(gpu: &GpuContext, kind: Kind, key: Key) -> Result<Self, RaaError> {
         let ((width, height), layers, format) = key;
         gpu.check_compute_limits(|limits| {
-            if limits.max_storage_textures_per_shader_stage < 3
-                || limits.max_texture_array_layers < layers
-            {
-                return Err(RaaError::Unsupported("denoiser bindings exceed device limits".into()));
-            }
-            Ok(())
+            raa_core::require_limits(
+                "the denoiser",
+                &[
+                    (
+                        "maxStorageTexturesPerShaderStage",
+                        3,
+                        u64::from(limits.max_storage_textures_per_shader_stage),
+                    ),
+                    (
+                        "maxTextureArrayLayers",
+                        u64::from(layers),
+                        u64::from(limits.max_texture_array_layers),
+                    ),
+                ],
+            )
         })?;
         let device = gpu.device();
         let texture = |label: &str, format, layers: u32, array: bool, extra| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
-                    size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: layers,
+                    },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -452,7 +520,11 @@ impl Resources {
         let dummy = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("denoise absent input"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -465,7 +537,11 @@ impl Resources {
             Kind::Sigma => SIGMA_WGSL.to_owned(),
             Kind::Relax => RELAX_WGSL.replace(
                 "OUT_FORMAT",
-                if format == wgpu::TextureFormat::Rgba16Float { "rgba16float" } else { "rgba32float" },
+                if format == wgpu::TextureFormat::Rgba16Float {
+                    "rgba16float"
+                } else {
+                    "rgba32float"
+                },
             ),
         };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -497,74 +573,104 @@ impl Resources {
             Kind::Sigma => {
                 let half = wgpu::TextureFormat::Rgba16Float;
                 vec![
-                    pipeline(device, &module, "sigma_temporal", &[
-                        (0, sampled(V::D2Array)),
-                        (1, depth),
-                        (2, sampled(V::D2)),
-                        (3, sampled(V::D2)),
-                        (4, sampled(V::D2Array)),
-                        (5, sampled(V::D2Array)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (8, storage(half, V::D2Array)),
-                        (9, storage(half, V::D2Array)),
-                        (10, storage(guide_format, V::D2)),
-                    ]),
-                    pipeline(device, &module, "sigma_spatial", &[
-                        (0, sampled(V::D2Array)),
-                        (5, sampled(V::D2Array)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (8, storage(half, V::D2Array)),
-                    ]),
+                    pipeline(
+                        device,
+                        &module,
+                        "sigma_temporal",
+                        &[
+                            (0, sampled(V::D2Array)),
+                            (1, depth),
+                            (2, sampled(V::D2)),
+                            (3, sampled(V::D2)),
+                            (4, sampled(V::D2Array)),
+                            (5, sampled(V::D2Array)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (8, storage(half, V::D2Array)),
+                            (9, storage(half, V::D2Array)),
+                            (10, storage(guide_format, V::D2)),
+                        ],
+                    ),
+                    pipeline(
+                        device,
+                        &module,
+                        "sigma_spatial",
+                        &[
+                            (0, sampled(V::D2Array)),
+                            (5, sampled(V::D2Array)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (8, storage(half, V::D2Array)),
+                        ],
+                    ),
                 ]
             }
             Kind::Relax => {
                 let full = wgpu::TextureFormat::Rgba32Float;
                 vec![
-                    pipeline(device, &module, "relax_temporal", &[
-                        (0, sampled(V::D2)),
-                        (1, depth),
-                        (2, sampled(V::D2)),
-                        (3, sampled(V::D2)),
-                        (4, sampled(V::D2)),
-                        (5, sampled(V::D2)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (8, storage(full, V::D2)),
-                        (9, storage(full, V::D2)),
-                        (10, storage(guide_format, V::D2)),
-                        (11, sampled(V::D2)),
-                        (12, sampled(V::D2)),
-                    ]),
-                    pipeline(device, &module, "relax_history", &[
-                        (2, sampled(V::D2)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (8, storage(full, V::D2)),
-                        (9, storage(full, V::D2)),
-                        (12, sampled(V::D2)),
-                        (13, sampled(V::D2)),
-                    ]),
-                    pipeline(device, &module, "relax_atrous", &[
-                        (2, sampled(V::D2)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (8, storage(full, V::D2)),
-                        (12, sampled(V::D2)),
-                        (13, sampled(V::D2)),
-                    ]),
-                    pipeline(device, &module, "relax_final", &[
-                        (0, sampled(V::D2)),
-                        (1, depth),
-                        (2, sampled(V::D2)),
-                        (6, sampled(V::D2)),
-                        (7, uniform),
-                        (11, sampled(V::D2)),
-                        (12, sampled(V::D2)),
-                        (13, sampled(V::D2)),
-                        (14, storage(format, V::D2)),
-                    ]),
+                    pipeline(
+                        device,
+                        &module,
+                        "relax_temporal",
+                        &[
+                            (0, sampled(V::D2)),
+                            (1, depth),
+                            (2, sampled(V::D2)),
+                            (3, sampled(V::D2)),
+                            (4, sampled(V::D2)),
+                            (5, sampled(V::D2)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (8, storage(full, V::D2)),
+                            (9, storage(full, V::D2)),
+                            (10, storage(guide_format, V::D2)),
+                            (11, sampled(V::D2)),
+                            (12, sampled(V::D2)),
+                        ],
+                    ),
+                    pipeline(
+                        device,
+                        &module,
+                        "relax_history",
+                        &[
+                            (2, sampled(V::D2)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (8, storage(full, V::D2)),
+                            (9, storage(full, V::D2)),
+                            (12, sampled(V::D2)),
+                            (13, sampled(V::D2)),
+                        ],
+                    ),
+                    pipeline(
+                        device,
+                        &module,
+                        "relax_atrous",
+                        &[
+                            (2, sampled(V::D2)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (8, storage(full, V::D2)),
+                            (12, sampled(V::D2)),
+                            (13, sampled(V::D2)),
+                        ],
+                    ),
+                    pipeline(
+                        device,
+                        &module,
+                        "relax_final",
+                        &[
+                            (0, sampled(V::D2)),
+                            (1, depth),
+                            (2, sampled(V::D2)),
+                            (6, sampled(V::D2)),
+                            (7, uniform),
+                            (11, sampled(V::D2)),
+                            (12, sampled(V::D2)),
+                            (13, sampled(V::D2)),
+                            (14, storage(format, V::D2)),
+                        ],
+                    ),
                 ]
             }
         };
@@ -588,7 +694,13 @@ impl Resources {
                 texture("denoise guide", guide_format, 1, false, none),
                 texture("denoise guide", guide_format, 1, false, none),
             ],
-            acc: texture("denoise accumulation", state_format, state_layers, array, copy),
+            acc: texture(
+                "denoise accumulation",
+                state_format,
+                state_layers,
+                array,
+                copy,
+            ),
             tmp: pair("denoise a-trous", none),
             output: (kind == Kind::Relax)
                 .then(|| texture("denoise output", format, 1, false, copy)),
@@ -628,26 +740,36 @@ impl Resources {
             Kind::Sigma => {
                 let p0 = write(0, 0, false);
                 let p1 = write(1, 0, true);
-                dispatch(ctx, &self.pipelines[SIGMA_TEMPORAL], &[
-                    (0, view(&input.view)),
-                    (1, view(depth)),
-                    (2, view(normal)),
-                    (3, view(motion)),
-                    (4, view(&self.history[prev])),
-                    (5, view(&self.moments[prev])),
-                    (6, view(&self.guide[prev])),
-                    (7, p0),
-                    (8, view(&self.acc)),
-                    (9, view(&self.moments[cur])),
-                    (10, view(&self.guide[cur])),
-                ], [groups[0], groups[1], layers]);
-                dispatch(ctx, &self.pipelines[SIGMA_SPATIAL], &[
-                    (0, view(&self.acc)),
-                    (5, view(&self.moments[cur])),
-                    (6, view(&self.guide[cur])),
-                    (7, p1),
-                    (8, view(&self.history[cur])),
-                ], [groups[0], groups[1], layers]);
+                dispatch(
+                    ctx,
+                    &self.pipelines[SIGMA_TEMPORAL],
+                    &[
+                        (0, view(&input.view)),
+                        (1, view(depth)),
+                        (2, view(normal)),
+                        (3, view(motion)),
+                        (4, view(&self.history[prev])),
+                        (5, view(&self.moments[prev])),
+                        (6, view(&self.guide[prev])),
+                        (7, p0),
+                        (8, view(&self.acc)),
+                        (9, view(&self.moments[cur])),
+                        (10, view(&self.guide[cur])),
+                    ],
+                    [groups[0], groups[1], layers],
+                );
+                dispatch(
+                    ctx,
+                    &self.pipelines[SIGMA_SPATIAL],
+                    &[
+                        (0, view(&self.acc)),
+                        (5, view(&self.moments[cur])),
+                        (6, view(&self.guide[cur])),
+                        (7, p1),
+                        (8, view(&self.history[cur])),
+                    ],
+                    [groups[0], groups[1], layers],
+                );
                 self.history[cur].clone()
             }
             Kind::Relax => {
@@ -655,59 +777,83 @@ impl Resources {
                 let meta_view = meta.map_or(&self.dummy, |m| &m.view);
                 let trace_view = trace.map_or(&self.dummy, |t| &t.view);
                 let p_temporal = write(0, 0, false);
-                dispatch(ctx, &self.pipelines[RELAX_TEMPORAL], &[
-                    (0, view(&input.view)),
-                    (1, view(depth)),
-                    (2, view(normal)),
-                    (3, view(motion)),
-                    (4, view(&self.history[prev])),
-                    (5, view(&self.moments[prev])),
-                    (6, view(&self.guide[prev])),
-                    (7, p_temporal),
-                    (8, view(&self.acc)),
-                    (9, view(&self.moments[cur])),
-                    (10, view(&self.guide[cur])),
-                    (11, view(meta_view)),
-                    (12, view(trace_view)),
-                ], [groups[0], groups[1], 1]);
+                dispatch(
+                    ctx,
+                    &self.pipelines[RELAX_TEMPORAL],
+                    &[
+                        (0, view(&input.view)),
+                        (1, view(depth)),
+                        (2, view(normal)),
+                        (3, view(motion)),
+                        (4, view(&self.history[prev])),
+                        (5, view(&self.moments[prev])),
+                        (6, view(&self.guide[prev])),
+                        (7, p_temporal),
+                        (8, view(&self.acc)),
+                        (9, view(&self.moments[cur])),
+                        (10, view(&self.guide[cur])),
+                        (11, view(meta_view)),
+                        (12, view(trace_view)),
+                    ],
+                    [groups[0], groups[1], 1],
+                );
                 // Iteration 0 writes the colour history (step 0 = unfiltered copy).
                 let p_history = write(1, u32::from(iterations > 0), false);
-                dispatch(ctx, &self.pipelines[RELAX_HISTORY], &[
-                    (2, view(normal)),
-                    (6, view(&self.guide[cur])),
-                    (7, p_history),
-                    (8, view(&self.history[cur])),
-                    (9, view(&self.tmp[0])),
-                    (12, view(trace_view)),
-                    (13, view(&self.acc)),
-                ], [groups[0], groups[1], 1]);
+                dispatch(
+                    ctx,
+                    &self.pipelines[RELAX_HISTORY],
+                    &[
+                        (2, view(normal)),
+                        (6, view(&self.guide[cur])),
+                        (7, p_history),
+                        (8, view(&self.history[cur])),
+                        (9, view(&self.tmp[0])),
+                        (12, view(trace_view)),
+                        (13, view(&self.acc)),
+                    ],
+                    [groups[0], groups[1], 1],
+                );
                 let mut source = 0usize;
                 for i in 1..iterations.saturating_sub(1) {
                     let p = write(1 + i as usize, 1 << i, false);
-                    dispatch(ctx, &self.pipelines[RELAX_ATROUS], &[
-                        (2, view(normal)),
-                        (6, view(&self.guide[cur])),
-                        (7, p),
-                        (8, view(&self.tmp[source ^ 1])),
-                        (12, view(trace_view)),
-                        (13, view(&self.tmp[source])),
-                    ], [groups[0], groups[1], 1]);
+                    dispatch(
+                        ctx,
+                        &self.pipelines[RELAX_ATROUS],
+                        &[
+                            (2, view(normal)),
+                            (6, view(&self.guide[cur])),
+                            (7, p),
+                            (8, view(&self.tmp[source ^ 1])),
+                            (12, view(trace_view)),
+                            (13, view(&self.tmp[source])),
+                        ],
+                        [groups[0], groups[1], 1],
+                    );
                     source ^= 1;
                 }
-                let step = if iterations >= 2 { 1 << (iterations - 1) } else { 0 };
+                let step = if iterations >= 2 {
+                    1 << (iterations - 1)
+                } else {
+                    0
+                };
                 let output = self.output.as_ref().expect("relax output");
                 let p_final = write(MAX_ITERATIONS as usize + 1, step, true);
-                dispatch(ctx, &self.pipelines[RELAX_FINAL], &[
-                    (0, view(&input.view)),
-                    (1, view(depth)),
-                    (2, view(normal)),
-                    (6, view(&self.guide[cur])),
-                    (7, p_final),
-                    (11, view(meta_view)),
-                    (12, view(trace_view)),
-                    (13, view(&self.tmp[source])),
-                    (14, view(output)),
-                ], [groups[0], groups[1], 1]);
+                dispatch(
+                    ctx,
+                    &self.pipelines[RELAX_FINAL],
+                    &[
+                        (0, view(&input.view)),
+                        (1, view(depth)),
+                        (2, view(normal)),
+                        (6, view(&self.guide[cur])),
+                        (7, p_final),
+                        (11, view(meta_view)),
+                        (12, view(trace_view)),
+                        (13, view(&self.tmp[source])),
+                        (14, view(output)),
+                    ],
+                    [groups[0], groups[1], 1],
+                );
                 output.clone()
             }
         }
@@ -753,21 +899,26 @@ fn dispatch(
     bindings: &[(u32, wgpu::BindingResource<'_>)],
     [x, y, z]: [u32; 3],
 ) {
-    let group = ctx.gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("denoise"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &bindings
-            .iter()
-            .map(|(binding, resource)| wgpu::BindGroupEntry {
-                binding: *binding,
-                resource: resource.clone(),
-            })
-            .collect::<Vec<_>>(),
-    });
-    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("denoise"),
-        timestamp_writes: None,
-    });
+    let group = ctx
+        .gpu
+        .device()
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("denoise"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &bindings
+                .iter()
+                .map(|(binding, resource)| wgpu::BindGroupEntry {
+                    binding: *binding,
+                    resource: resource.clone(),
+                })
+                .collect::<Vec<_>>(),
+        });
+    let mut pass = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("denoise"),
+            timestamp_writes: None,
+        });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &group, &[]);
     pass.dispatch_workgroups(x, y, z);
@@ -839,7 +990,9 @@ mod tests {
                 link[end] = text.into();
             }
         }
-        links.push(serde_json::json!({"from": "ssrTrace.hitMeta", "to": "reflectionDenoise.hitMeta"}));
+        links.push(
+            serde_json::json!({"from": "ssrTrace.hitMeta", "to": "reflectionDenoise.hitMeta"}),
+        );
         links.push(serde_json::json!({"from": "ssrTrace.trace", "to": "reflectionDenoise.trace"}));
         let plan = crate::plan_from_json(&doc.to_string()).expect("denoise graph plans");
         let routes = routes_from_plan(&plan, &Catalog::build()).expect("denoise routes");
@@ -849,9 +1002,21 @@ mod tests {
         assert_eq!(sigma.producer, ("area.trace#trace".into(), "raw".into()));
         assert_eq!(sigma.consumer, ("area.mask#mask".into(), "src".into()));
         let relax = routes.iter().find(|r| r.kind == Kind::Relax).unwrap();
-        assert_eq!(relax.producer, ("ssr.incident#incident".into(), "incident".into()));
-        assert_eq!(relax.consumer, ("ssr.replace#replace".into(), "incident".into()));
-        assert_eq!(relax.hit_meta, Some(("ssr.trace#ssrTrace".into(), "hitMeta".into())));
-        assert_eq!(relax.trace, Some(("ssr.trace#ssrTrace".into(), "trace".into())));
+        assert_eq!(
+            relax.producer,
+            ("ssr.incident#incident".into(), "incident".into())
+        );
+        assert_eq!(
+            relax.consumer,
+            ("ssr.replace#replace".into(), "incident".into())
+        );
+        assert_eq!(
+            relax.hit_meta,
+            Some(("ssr.trace#ssrTrace".into(), "hitMeta".into()))
+        );
+        assert_eq!(
+            relax.trace,
+            Some(("ssr.trace#ssrTrace".into(), "trace".into()))
+        );
     }
 }

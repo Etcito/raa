@@ -21,6 +21,20 @@ use crate::foliage_resources::{
     FOLIAGE_PARAMS_SIZE, FOLIAGE_VIEW_TABLE_SIZE, FoliageCompute, FoliageParams, FoliageReferences,
 };
 
+/// The reference layers are bound as `texture_2d_array` even when there is one layer (a default
+/// view of a one-layer texture is D2, refused by the D2Array binding).
+const REFERENCE_ARRAY_VIEW: wgpu::TextureViewDescriptor<'static> = wgpu::TextureViewDescriptor {
+    label: None,
+    format: None,
+    dimension: Some(wgpu::TextureViewDimension::D2Array),
+    usage: None,
+    aspect: wgpu::TextureAspect::All,
+    base_mip_level: 0,
+    mip_level_count: None,
+    base_array_layer: 0,
+    array_layer_count: None,
+};
+
 /// The gradient-stage WGSL section; [`gradients_wgsl`] prepends the shared coverage helper.
 pub const FOLIAGE_GRADIENTS_WGSL: &str = include_str!("wgsl/foliage_gradients.wgsl");
 /// Bytes of one gradient record: three position lanes, normal/opacity, and one zero lane.
@@ -334,13 +348,15 @@ pub fn encode_gradients(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(
-                    &references.normal_coverage.create_view(&Default::default()),
+                    &references
+                        .normal_coverage
+                        .create_view(&REFERENCE_ARRAY_VIEW),
                 ),
             },
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(
-                    &references.depth.create_view(&Default::default()),
+                    &references.depth.create_view(&REFERENCE_ARRAY_VIEW),
                 ),
             },
             wgpu::BindGroupEntry {

@@ -1242,7 +1242,13 @@ fn feature_issue(
         param: param.map(str::to_owned),
         link: None,
         message: format!("{}: {message}", error.code()),
-        fix: "set the refused value to one the feature accepts".to_owned(),
+        fix: if error.code() == raa_core::LIMIT_CODE {
+            "choose a value within this device's limits, or run on a device that grants the \
+             named limit"
+        } else {
+            "set the refused value to one the feature accepts"
+        }
+        .to_owned(),
     }
 }
 

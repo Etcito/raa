@@ -22,6 +22,20 @@ use crate::foliage_resources::{
     FOLIAGE_PARAMS_SIZE, FOLIAGE_VIEW_TABLE_SIZE, FoliageCompute, FoliageParams,
 };
 
+/// The reference layers are bound as `texture_2d_array` even when there is one layer (a default
+/// view of a one-layer texture is D2, refused by the D2Array binding).
+const REFERENCE_ARRAY_VIEW: wgpu::TextureViewDescriptor<'static> = wgpu::TextureViewDescriptor {
+    label: None,
+    format: None,
+    dimension: Some(wgpu::TextureViewDimension::D2Array),
+    usage: None,
+    aspect: wgpu::TextureAspect::All,
+    base_mip_level: 0,
+    mip_level_count: None,
+    base_array_layer: 0,
+    array_layer_count: None,
+};
+
 /// The full WGSL module of the raster stage.
 pub const FOLIAGE_RASTER_WGSL: &str = include_str!("wgsl/foliage_raster.wgsl");
 /// Bytes of one raster pixel record: lane 0 normal XYZ and coverage, lane 1 depth, loss, 0, 0.
@@ -374,13 +388,13 @@ pub fn encode_raster(
                     &work
                         .references
                         .normal_coverage
-                        .create_view(&Default::default()),
+                        .create_view(&REFERENCE_ARRAY_VIEW),
                 ),
             },
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(
-                    &work.references.depth.create_view(&Default::default()),
+                    &work.references.depth.create_view(&REFERENCE_ARRAY_VIEW),
                 ),
             },
             wgpu::BindGroupEntry {

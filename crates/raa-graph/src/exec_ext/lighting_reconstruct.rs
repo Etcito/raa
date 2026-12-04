@@ -706,7 +706,8 @@ mod tests {
     /// `raa.lighting.reconstruct` (10 sampled textures, a sampler, 2 uniforms and 3 storage
     /// textures in the compute stage) builds and dispatches on the default device. Its source,
     /// the forward in "layers-interlaced", is not on such a device: 5 Rgba16Float targets need
-    /// 40 bytes per sample (`forward.layers_limits`), so the pass is bound here by hand.
+    /// 40 bytes per sample (applying it is refused with `core.limit`, see
+    /// tests/default_limits.rs), so the pass is bound here by hand.
     #[test]
     fn reconstruct_pass_fits_the_webgpu_default_limits() {
         use raa_core::testing::{block_on, skip, software_gpu};

@@ -132,7 +132,11 @@ pub(super) struct AreaFrame {
 }
 
 impl AreaFrame {
-    pub(super) fn capture(stochastic: AreaStochasticFrame, jitter: [f32; 2], ctx: &RecordCtx<'_>) -> Self {
+    pub(super) fn capture(
+        stochastic: AreaStochasticFrame,
+        jitter: [f32; 2],
+        ctx: &RecordCtx<'_>,
+    ) -> Self {
         let lights = std::array::from_fn(|slot| {
             let (index, _) = table_slot(&stochastic.table, slot)?;
             let mut light = *ctx.lighting.local_light_record(index)?;
@@ -292,16 +296,31 @@ impl AreaResources {
         let rect = AreaPilotRect::full(size.0, size.1);
         gpu.check_compute_limits(|limits| {
             rect.check_limits(limits)?;
-            if limits.max_sampled_textures_per_shader_stage < 6
-                || limits.max_storage_textures_per_shader_stage < 1
-                || limits.max_bindings_per_bind_group < 11
-                || limits.max_texture_array_layers < LAYERS
-            {
-                return Err(RaaError::Unsupported(
-                    "area model bridge bindings exceed device limits".into(),
-                ));
-            }
-            Ok(())
+            raa_core::require_limits(
+                "the area model bridge",
+                &[
+                    (
+                        "maxSampledTexturesPerShaderStage",
+                        6,
+                        u64::from(limits.max_sampled_textures_per_shader_stage),
+                    ),
+                    (
+                        "maxStorageTexturesPerShaderStage",
+                        1,
+                        u64::from(limits.max_storage_textures_per_shader_stage),
+                    ),
+                    (
+                        "maxBindingsPerBindGroup",
+                        11,
+                        u64::from(limits.max_bindings_per_bind_group),
+                    ),
+                    (
+                        "maxTextureArrayLayers",
+                        u64::from(LAYERS),
+                        u64::from(limits.max_texture_array_layers),
+                    ),
+                ],
+            )
         })?;
         let pilot = AreaPilot::prepare_graph(gpu, rect, package)?;
         let device = gpu.device();

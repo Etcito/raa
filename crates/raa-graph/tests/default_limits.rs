@@ -176,7 +176,9 @@ fn area_pilot_fits_the_webgpu_default_limits() {
     );
     let refused = AreaPilotRect::full(2560, 1440).check_limits(&defaults);
     assert!(
-        refused.is_err_and(|e| e.to_string().contains("exceeds device limits")),
+        refused.is_err_and(|e| e.to_string()
+            == "core.limit: the area inference pilot needs maxStorageBufferBindingSize \
+                ≥ 235929600, the device has 134217728"),
         "2560x1440 must be refused with a readable reason"
     );
     let errors = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
@@ -194,4 +196,87 @@ fn area_pilot_fits_the_webgpu_default_limits() {
         .expect("device poll");
     let error = block_on(errors.pop());
     assert!(error.is_none(), "GPU validation error: {error:?}");
+}
+
+/// A forward lightingOutput over the colour-attachment budget is refused when the graph is
+/// applied, naming the limit, and changes nothing: "layers-interlaced" writes 5 Rgba16Float
+/// targets (40 bytes per sample, default 32), so a default-limits device never reaches a forward
+/// recording that fails every frame. "layers" (32 bytes) is accepted.
+#[test]
+fn forward_layers_over_the_attachment_budget_are_refused_when_applied() {
+    use raa_graph::catalog::Catalog;
+    use raa_graph::format::parse_graph;
+    use raa_graph::validate::{GraphLimits, ValidateCtx};
+    let name = "forward_layers_over_the_attachment_budget_are_refused_when_applied";
+    let Some(gpu) = default_gpu(name) else { return };
+    let pipeline = Rc::new(RefCell::new(Pipeline::new(&gpu, SURFACE, false)));
+    let options = LitOptions {
+        msaa: 1,
+        ..LitOptions::default()
+    };
+    let mut lit = LitRenderer::new(&gpu, &pipeline, options).expect("lit renderer");
+    let mut handles = HandleSet::default();
+    let catalog = Catalog::build();
+    let installed = |_: &str| true;
+    let engine_options = [("msaa", raa_graph::catalog::ParamValue::Int(1))];
+    let ctx = ValidateCtx {
+        catalog: &catalog,
+        limits: GraphLimits::CORE,
+        installed: &installed,
+        viewports: 1,
+        engine_options: &engine_options,
+    };
+    let graph = |output: &str| {
+        parse_graph(&format!(
+            r#"{{"format":"raa.render-graph","version":1,"name":"layers","nodes":[
+                {{"id":"prepass","type":"pass.prepass"}},
+                {{"id":"forward","type":"pass.forward","params":{{"lightingOutput":"{output}"}}}},
+                {{"id":"tonemap","type":"pass.tonemap"}},
+                {{"id":"out","type":"output.display"}}],
+              "links":[{{"from":"forward.color","to":"tonemap.color"}},
+                {{"from":"tonemap.color","to":"out.color"}}]}}"#
+        ))
+        .expect("graph parses")
+    };
+    let mut executor = GraphExecutor::new();
+    let mut h = FeatureHandles {
+        gpu: &gpu,
+        pipeline: &pipeline,
+        handles: &mut handles,
+        viewports: 1,
+        msaa: 1,
+        lit: Some(&mut lit),
+    };
+    let refused = executor.set_graph(graph("layers-interlaced"), &ctx, &mut h);
+    assert!(
+        !refused.ok,
+        "layers-interlaced accepted on a default-limits device"
+    );
+    let messages: Vec<_> = refused.issues.iter().map(|i| i.message.as_str()).collect();
+    assert!(
+        messages.contains(
+            &"core.limit: lightingOutput: the \"layers-interlaced\" forward output needs \
+              maxColorAttachmentBytesPerSample ≥ 40, the device has 32"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        refused
+            .issues
+            .iter()
+            .any(|i| i.param.as_deref() == Some("lightingOutput")),
+        "the refusal names the param: {:?}",
+        refused.issues
+    );
+    assert_eq!(
+        h.lit.as_deref().map(LitRenderer::forward_layers),
+        Some(raa_lit::ForwardLayers::Off)
+    );
+    let accepted = executor.set_graph(graph("layers"), &ctx, &mut h);
+    assert!(accepted.ok, "layers refused: {:?}", accepted.issues);
+    assert_eq!(
+        h.lit.as_deref().map(LitRenderer::forward_layers),
+        Some(raa_lit::ForwardLayers::Layers)
+    );
+    executor.clear_graph(&mut h).expect("clear graph");
 }

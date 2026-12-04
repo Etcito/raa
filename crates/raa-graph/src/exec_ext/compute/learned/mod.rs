@@ -129,39 +129,75 @@ impl AreaPilotRect {
                 return Err(refuse("active rect or scene extent exceeds bounds"));
             }
         }
-        if self
-            .workgroups()
-            .iter()
-            .any(|&n| n > limits.max_compute_workgroups_per_dimension)
-            || limits.max_compute_workgroup_size_x < WORKGROUP
-            || limits.max_compute_workgroup_size_y < WORKGROUP
-            || limits.max_compute_workgroup_size_z < 1
-            || limits.max_compute_invocations_per_workgroup < WORKGROUP * WORKGROUP
-            || limits.max_bind_groups < 1
-            || limits.max_storage_buffers_per_shader_stage < 4
-            || limits.max_uniform_buffers_per_shader_stage < 1
-            || limits.max_bindings_per_bind_group < 5
-            || limits.max_uniform_buffer_binding_size < UNIFORM_BYTES
-            || limits.max_buffer_size < UNIFORM_BYTES
-        {
-            return Err(refuse(
-                "compute dispatch or binding limits are insufficient",
-            ));
-        }
+        let groups = self.workgroups().into_iter().max().unwrap_or(0);
+        let wg = u64::from(WORKGROUP);
+        raa_core::require_limits(
+            FEATURE,
+            &[
+                (
+                    "maxComputeWorkgroupsPerDimension",
+                    u64::from(groups),
+                    u64::from(limits.max_compute_workgroups_per_dimension),
+                ),
+                (
+                    "maxComputeWorkgroupSizeX",
+                    wg,
+                    u64::from(limits.max_compute_workgroup_size_x),
+                ),
+                (
+                    "maxComputeWorkgroupSizeY",
+                    wg,
+                    u64::from(limits.max_compute_workgroup_size_y),
+                ),
+                (
+                    "maxComputeWorkgroupSizeZ",
+                    1,
+                    u64::from(limits.max_compute_workgroup_size_z),
+                ),
+                (
+                    "maxComputeInvocationsPerWorkgroup",
+                    wg * wg,
+                    u64::from(limits.max_compute_invocations_per_workgroup),
+                ),
+                ("maxBindGroups", 1, u64::from(limits.max_bind_groups)),
+                (
+                    "maxStorageBuffersPerShaderStage",
+                    4,
+                    u64::from(limits.max_storage_buffers_per_shader_stage),
+                ),
+                (
+                    "maxUniformBuffersPerShaderStage",
+                    1,
+                    u64::from(limits.max_uniform_buffers_per_shader_stage),
+                ),
+                (
+                    "maxBindingsPerBindGroup",
+                    5,
+                    u64::from(limits.max_bindings_per_bind_group),
+                ),
+                (
+                    "maxUniformBufferBindingSize",
+                    UNIFORM_BYTES,
+                    u64::from(limits.max_uniform_buffer_binding_size),
+                ),
+                ("maxBufferSize", UNIFORM_BYTES, limits.max_buffer_size),
+            ],
+        )?;
         let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
         let hidden = pixels
             .checked_mul(HIDDEN * 4)
             .ok_or_else(|| refuse("tensor byte count overflows"))?;
         let io = pixels * (CHANNELS as u64 * 4);
         let weights = WEIGHTS.len() as u64;
-        let storage_limit = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
-        if hidden > storage_limit
-            || weights > storage_limit
-            || pixels > u64::from(u32::MAX) / HIDDEN
-        {
-            return Err(refuse("NHWC storage buffer exceeds device limits"));
+        // The hidden tensor (64 bytes per pixel) bounds the extent: 1920x1080 fits the default
+        // 128 MiB binding, 2560x1440 does not.
+        let (storage_name, storage_limit) = raa_core::storage_binding_limit(limits);
+        raa_core::require_limits(
+            FEATURE,
+            &[(storage_name, hidden.max(weights), storage_limit)],
+        )?;
+        if pixels > u64::from(u32::MAX) / HIDDEN {
+            return Err(refuse("NHWC tensor index exceeds 32 bits"));
         }
         Ok(AreaPilotMemory {
             io,
@@ -185,6 +221,9 @@ impl AreaPilotMemory {
         2 * self.io + 2 * self.hidden + self.weights + UNIFORM_BYTES
     }
 }
+
+/// The feature a `core.limit` refusal of the pilot names.
+const FEATURE: &str = "the area inference pilot";
 
 fn refuse(message: &str) -> RaaError {
     RaaError::Resource(format!("area inference pilot: {message}"))

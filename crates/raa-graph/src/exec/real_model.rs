@@ -5,7 +5,8 @@ use std::{cell::RefCell, rc::Rc};
 use raa_core::{GpuContext, RaaError};
 use raa_lit::{LitHandle, StochasticMode};
 use raa_pipeline::{
-    GraphFrame, HDR_FORMAT, ImageDesc, ImageDim, PrepareCtx, PublishedImage, RecordCtx, ResourceTable,
+    GraphFrame, HDR_FORMAT, ImageDesc, ImageDim, PrepareCtx, PublishedImage, RecordCtx,
+    ResourceTable,
 };
 use raa_taa::HistoryState;
 use serde_json::Value;
@@ -124,8 +125,13 @@ impl RealModelPackage {
             end = offset + bytes;
         }
         let mut trained_heads = Vec::new();
-        for head in m["trainedHeads"].as_array().ok_or_else(|| invalid("trainedHeads must be an array"))? {
-            let head = head.as_str().filter(|head| matches!(*head, "area" | "reflection" | "display"))
+        for head in m["trainedHeads"]
+            .as_array()
+            .ok_or_else(|| invalid("trainedHeads must be an array"))?
+        {
+            let head = head
+                .as_str()
+                .filter(|head| matches!(*head, "area" | "reflection" | "display"))
                 .ok_or_else(|| invalid("unknown trained head in manifest"))?;
             if trained_heads.iter().any(|existing| existing == head) {
                 return Err(invalid("duplicate trained head in manifest"));
@@ -145,8 +151,13 @@ impl RealModelPackage {
     }
 
     pub fn supports_heads(&self, heads: RealModelHeads) -> bool {
-        [(heads.area, "area"), (heads.reflection, "reflection"), (heads.sr, "display")]
-            .into_iter().all(|(selected, name)| !selected || self.trained_heads.iter().any(|head| head == name))
+        [
+            (heads.area, "area"),
+            (heads.reflection, "reflection"),
+            (heads.sr, "display"),
+        ]
+        .into_iter()
+        .all(|(selected, name)| !selected || self.trained_heads.iter().any(|head| head == name))
     }
 
     pub fn digest(&self) -> &str {
@@ -220,8 +231,20 @@ fn linked<'a>(
 impl ReflectionRoute {
     fn find(plan: &GraphPlan) -> Option<Self> {
         let replace = plan.nodes.iter().find(|n| n.type_id == "ssr.replace")?;
-        let neural = linked(plan, replace, "incident", "incident", "neural.reflection-reconstruction");
-        let incident = linked(plan, neural.unwrap_or(replace), "incident", "incident", "ssr.incident")?;
+        let neural = linked(
+            plan,
+            replace,
+            "incident",
+            "incident",
+            "neural.reflection-reconstruction",
+        );
+        let incident = linked(
+            plan,
+            neural.unwrap_or(replace),
+            "incident",
+            "incident",
+            "ssr.incident",
+        )?;
         let trace = linked(plan, incident, "trace", "trace", "ssr.trace")?;
         Some(Self {
             replace: format!("ssr.replace#{}", replace.id),
@@ -243,26 +266,53 @@ impl NeuralRoutes {
         let area = AreaRoute::from_plan(plan).filter(|route| route.alias.is_some());
         let reflection = ReflectionRoute::find(plan).filter(|route| route.alias.is_some());
         if has("neural.area-reconstruction") && area.is_none() {
-            return Err(refusal("graph.neural_route", "wire area.trace.raw → neural area pairs → area.mask.src → forward"));
+            return Err(refusal(
+                "graph.neural_route",
+                "wire area.trace.raw → neural area pairs → area.mask.src → forward",
+            ));
         }
         if has("neural.reflection-reconstruction") && reflection.is_none() {
-            return Err(refusal("graph.neural_route", "wire SSR trace → incident → neural incident → SSR replace"));
+            return Err(refusal(
+                "graph.neural_route",
+                "wire SSR trace → incident → neural incident → SSR replace",
+            ));
         }
         if has("pass.taa") && has("neural.super-resolution") {
-            return Err(refusal("graph.neural_route", "use one temporal resolve owner per HDR branch"));
+            return Err(refusal(
+                "graph.neural_route",
+                "use one temporal resolve owner per HDR branch",
+            ));
         }
-        if let Some(generation) = plan.nodes.iter().find(|node| node.type_id == "neural.frame-generation") {
-            let color = |node: &PlanNode| node.inputs.iter().find(|input| input.port == "color").map(|input| input.source.clone());
+        if let Some(generation) = plan
+            .nodes
+            .iter()
+            .find(|node| node.type_id == "neural.frame-generation")
+        {
+            let color = |node: &PlanNode| {
+                node.inputs
+                    .iter()
+                    .find(|input| input.port == "color")
+                    .map(|input| input.source.clone())
+            };
             let endpoint = color(generation);
-            let display = plan.nodes.iter().find(|node| node.type_id == "pass.tonemap").and_then(color);
+            let display = plan
+                .nodes
+                .iter()
+                .find(|node| node.type_id == "pass.tonemap")
+                .and_then(color);
             if endpoint.is_none() || endpoint != display {
-                return Err(refusal("graph.neural_route", "frame generation must read the same real HDR endpoint as tonemap"));
+                return Err(refusal(
+                    "graph.neural_route",
+                    "frame generation must read the same real HDR endpoint as tonemap",
+                ));
             }
         }
         Ok(Self { area, reflection })
     }
 
-    pub(super) fn active(&self) -> bool { self.area.is_some() || self.reflection.is_some() }
+    pub(super) fn active(&self) -> bool {
+        self.area.is_some() || self.reflection.is_some()
+    }
 }
 
 pub(super) struct SharedNeuralRoutes(pub Rc<RefCell<NeuralRoutes>>);
@@ -298,7 +348,8 @@ impl GraphFrame for SharedNeuralRoutes {
             && let Some(image) = ctx.resources.get(&route.incident, "incident")
         {
             if let Some(alias) = &route.alias {
-                ctx.resources.publish(alias, "incident", &image.view, image.desc);
+                ctx.resources
+                    .publish(alias, "incident", &image.view, image.desc);
             }
             ctx.resources.bind_input(pass, "incident", image);
         }
@@ -344,7 +395,14 @@ impl RealModelFrame {
                 "reflection reconstruction requires SSR trace → incident → replace",
             ));
         }
-        if heads.sr && !plan.nodes.iter().any(|node| matches!(node.type_id.as_str(), "pass.taa" | "neural.super-resolution")) {
+        if heads.sr
+            && !plan.nodes.iter().any(|node| {
+                matches!(
+                    node.type_id.as_str(),
+                    "pass.taa" | "neural.super-resolution"
+                )
+            })
+        {
             return Err(fail("SR requires the typed TAA resolve boundary"));
         }
         if !heads.any() || h.viewports != 1 || !h.gpu.summary().is_hardware() {
@@ -502,7 +560,9 @@ impl RealModelFrame {
             ctx.size,
             raw.desc.layers,
         );
-        let view = if raw.desc.layers == AREA_LAYERS { output.clone() } else {
+        let view = if raw.desc.layers == AREA_LAYERS {
+            output.clone()
+        } else {
             output.texture().create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 array_layer_count: Some(raw.desc.layers),
@@ -512,7 +572,14 @@ impl RealModelFrame {
         if let Some(alias) = self.area.as_ref().and_then(|route| route.alias.as_ref()) {
             ctx.resources.publish(alias, "pairs", &view, raw.desc);
         }
-        ctx.resources.bind_input(pass, "src", PublishedImage { view, desc: raw.desc });
+        ctx.resources.bind_input(
+            pass,
+            "src",
+            PublishedImage {
+                view,
+                desc: raw.desc,
+            },
+        );
         self.pending.ran.area = true;
         self.pending.dispatches += 1;
     }
@@ -563,12 +630,15 @@ impl RealModelFrame {
         ];
         if emit_reflection {
             let output = t.reflection.as_ref().expect("selected reflection");
-            k.recurrent_reflection.as_ref().expect("selected pipeline").run(
-                ctx,
-                &[bindings.as_slice(), &[v(15, output)]].concat(),
-                ctx.size,
-                1,
-            );
+            k.recurrent_reflection
+                .as_ref()
+                .expect("selected pipeline")
+                .run(
+                    ctx,
+                    &[bindings.as_slice(), &[v(15, output)]].concat(),
+                    ctx.size,
+                    1,
+                );
         } else {
             k.recurrent.run(ctx, &bindings, ctx.size, 1);
         }
@@ -578,11 +648,15 @@ impl RealModelFrame {
     }
 
     fn run_reflection(&mut self, pass: &str, ctx: &mut RecordCtx<'_>) {
-        let incident = self.reflection.as_ref()
+        let incident = self
+            .reflection
+            .as_ref()
             .and_then(|route| ctx.resources.get(&route.incident, "incident"))
             .or_else(|| ctx.resources.input(pass, "incident"))
             .filter(|i| matches_size(&i.view, ctx.size));
-        let meta = self.reflection.as_ref()
+        let meta = self
+            .reflection
+            .as_ref()
             .and_then(|route| ctx.resources.get(&route.trace, "hitMeta"))
             .filter(|image| matches_size(&image.view, ctx.size));
         let emit = self.model.heads.reflection && incident.is_some() && meta.is_some();
@@ -620,8 +694,13 @@ impl RealModelFrame {
                 desc: incident.desc,
             },
         );
-        if let Some(alias) = self.reflection.as_ref().and_then(|route| route.alias.as_ref()) {
-            ctx.resources.publish(alias, "incident", output, incident.desc);
+        if let Some(alias) = self
+            .reflection
+            .as_ref()
+            .and_then(|route| route.alias.as_ref())
+        {
+            ctx.resources
+                .publish(alias, "incident", output, incident.desc);
         }
         self.pending.ran.reflection = true;
     }
@@ -794,33 +873,79 @@ struct Tensors {
 impl Tensors {
     fn new(gpu: &GpuContext, size: (u32, u32), heads: RealModelHeads) -> Result<Self, RaaError> {
         let pixels = u64::from(size.0) * u64::from(size.1);
+        if size.0 == 0 || size.1 == 0 {
+            return Err(refusal(
+                "graph.neural_limits",
+                "the real-frame extent is empty",
+            ));
+        }
         gpu.check_compute_limits(|limits| {
-            let max = limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size);
-            if size.0 == 0
-                || size.1 == 0
-                || size.0.max(size.1) > limits.max_texture_dimension_2d
-                || size.0.max(size.1).div_ceil(8) > limits.max_compute_workgroups_per_dimension
-                || limits
-                    .max_compute_workgroup_size_x
-                    .min(limits.max_compute_workgroup_size_y)
-                    < 8
-                || limits.max_compute_invocations_per_workgroup < 64
-                || limits.max_bindings_per_bind_group < 18
-                || limits.max_sampled_textures_per_shader_stage < 3
-                || limits.max_storage_buffers_per_shader_stage < 4
-                || limits.max_storage_textures_per_shader_stage < 1
-                || limits.max_uniform_buffers_per_shader_stage < 2
-                || limits.max_texture_array_layers < AREA_LAYERS
-                || pixels.checked_mul(GUIDE_BYTES).is_none_or(|n| n > max)
-            {
-                return Err(refusal(
-                    "graph.neural_limits",
-                    "real-frame extent or compute bindings exceed device limits",
-                ));
-            }
-            Ok(())
+            let side = u64::from(size.0.max(size.1));
+            let (storage_name, storage) = raa_core::storage_binding_limit(limits);
+            let l = |v: u32| u64::from(v);
+            raa_core::require_limits(
+                &format!("the real-frame model at {}x{}", size.0, size.1),
+                &[
+                    // The guide tensor, 128 bytes per pixel: 1 Mi pixels under the default
+                    // 128 MiB binding (1920x1080 needs 253 MiB).
+                    (storage_name, pixels.saturating_mul(GUIDE_BYTES), storage),
+                    (
+                        "maxTextureDimension2D",
+                        side,
+                        l(limits.max_texture_dimension_2d),
+                    ),
+                    (
+                        "maxComputeWorkgroupsPerDimension",
+                        side.div_ceil(8),
+                        l(limits.max_compute_workgroups_per_dimension),
+                    ),
+                    (
+                        "maxComputeWorkgroupSizeX",
+                        8,
+                        l(limits.max_compute_workgroup_size_x),
+                    ),
+                    (
+                        "maxComputeWorkgroupSizeY",
+                        8,
+                        l(limits.max_compute_workgroup_size_y),
+                    ),
+                    (
+                        "maxComputeInvocationsPerWorkgroup",
+                        64,
+                        l(limits.max_compute_invocations_per_workgroup),
+                    ),
+                    (
+                        "maxBindingsPerBindGroup",
+                        18,
+                        l(limits.max_bindings_per_bind_group),
+                    ),
+                    (
+                        "maxSampledTexturesPerShaderStage",
+                        3,
+                        l(limits.max_sampled_textures_per_shader_stage),
+                    ),
+                    (
+                        "maxStorageBuffersPerShaderStage",
+                        4,
+                        l(limits.max_storage_buffers_per_shader_stage),
+                    ),
+                    (
+                        "maxStorageTexturesPerShaderStage",
+                        1,
+                        l(limits.max_storage_textures_per_shader_stage),
+                    ),
+                    (
+                        "maxUniformBuffersPerShaderStage",
+                        2,
+                        l(limits.max_uniform_buffers_per_shader_stage),
+                    ),
+                    (
+                        "maxTextureArrayLayers",
+                        u64::from(AREA_LAYERS),
+                        l(limits.max_texture_array_layers),
+                    ),
+                ],
+            )
         })?;
         let storage = |label, stride| {
             buffer(
@@ -1027,8 +1152,13 @@ impl Kernels {
         );
         gpu.queue().write_buffer(&weights, 0, &package.bytes);
         let recurrent_bindings = [
-            (0, uniform), (1, uniform), (7, write), (11, image),
-            (12, image), (13, image), (14, write),
+            (0, uniform),
+            (1, uniform),
+            (7, write),
+            (11, image),
+            (12, image),
+            (13, image),
+            (14, write),
         ];
         Self {
             weights,
@@ -1077,7 +1207,10 @@ impl Kernels {
             recurrent: kernel("recurrent", &recurrent_bindings),
             recurrent_reflection: heads.reflection.then(|| {
                 let output = [(15, storage(Format::Rgba32Float, D::D2))];
-                kernel("recurrent_reflection", &[recurrent_bindings.as_slice(), &output].concat())
+                kernel(
+                    "recurrent_reflection",
+                    &[recurrent_bindings.as_slice(), &output].concat(),
+                )
             }),
             reflection: heads.reflection.then(|| {
                 kernel(
@@ -1134,7 +1267,7 @@ mod tests {
     /// Every real-frame kernel (all heads) and its tensors build on the default device. The graph
     /// refuses software adapters, so they are built directly. The guide tensor (128 bytes per
     /// pixel) bounds the scene extent to 1 Mi pixels under the default 128 MiB storage binding:
-    /// 1920x1080 is refused with `graph.neural_limits` before any allocation.
+    /// 1920x1080 is refused with a `core.limit` naming that limit before any allocation.
     #[test]
     fn real_model_kernels_fit_the_webgpu_default_limits() {
         use raa_core::testing::{block_on, skip, software_gpu};
@@ -1167,15 +1300,10 @@ mod tests {
         let refused = Tensors::new(&gpu, (1920, 1080), heads)
             .err()
             .expect("1080p refused");
-        assert!(
-            matches!(
-                refused,
-                RaaError::FrameGraph {
-                    code: "graph.neural_limits",
-                    ..
-                }
-            ),
-            "{refused}"
+        assert_eq!(
+            refused.to_string(),
+            "core.limit: the real-frame model at 1920x1080 needs maxStorageBufferBindingSize \
+             ≥ 265420800, the device has 134217728"
         );
     }
 }
