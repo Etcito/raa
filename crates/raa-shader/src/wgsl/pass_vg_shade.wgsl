@@ -29,7 +29,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> RaaVgShadeTargets {
     let in = raa_vg_surface.input;
     var s = raa_pass_material(in, raa_vg_surface.slot);
     if (raa_vg_shade.debug_view != 0u) {
-        s.base_color = textureLoad(raa_vg_albedo, vec2<i32>(frag.xy), 0).rgb;
+        s.base_color =
+            textureLoad(raa_vg_uv_motion_albedo, vec2<i32>(frag.xy), RAA_VG_ALBEDO_LAYER, 0).rgb;
     }
     var out: RaaVgShadeTargets;
     out.color = raa_opaque_lighting(in, s);

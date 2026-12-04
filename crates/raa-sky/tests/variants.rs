@@ -642,11 +642,13 @@ fn celestial_evaluator_composes_with_canonical_resources() {
             assert!(info.get_entry_point(0)[handle].is_empty());
             continue;
         }
-        // S38/S44: sky.env and sky.background bind LightingResources::base_layout(), which
-        // omits the FRAGMENT-only GI bindings 14, 17 and 18 and the area-light stochastic
-        // bindings 19 and 20, so the conservative count skips them as it skips (0, 8);
-        // the limits stay [15, 5, 7, 5].
-        if binding.group == 1 && matches!(binding.binding, 14 | 17 | 18 | 19 | 20) {
+        // S38/S44: sky.env and sky.background bind LightingResources::base_layout()
+        // (0..=13, 15, 16), which omits the FRAGMENT-only GI bindings 14, 17 and 18, the
+        // area-light stochastic bindings 19 and 20, the spherical data 21 and the local-light
+        // cube shadows 22 (302736d0, declared by the prelude), so the conservative count skips
+        // them as it skips (0, 8). Textures: group 0 atlas and texture pages (68acbe7d) 2,
+        // base group 1 9, private group 2 5 = 16, the WebGPU default per stage.
+        if binding.group == 1 && matches!(binding.binding, 14 | 17..=22) {
             continue;
         }
         match module.types[global.ty].inner {
@@ -659,7 +661,7 @@ fn celestial_evaluator_composes_with_canonical_resources() {
     }
     assert_eq!(private, (0..8).collect::<Vec<_>>());
     assert_eq!(used, [(2, 0), (2, 1), (2, 5), (2, 6), (2, 7)]);
-    for (count, limit) in budget.into_iter().zip([15, 5, 7, 5]) {
+    for (count, limit) in budget.into_iter().zip([16, 5, 7, 5]) {
         assert!(
             count <= limit,
             "composed resource count {count} exceeds {limit}"

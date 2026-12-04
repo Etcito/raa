@@ -215,14 +215,15 @@ fn complete_groups_stay_within_the_fragment_limits() {
         "the foliage group declares three sampled textures"
     );
     assert_eq!(storage, 0, "the foliage group declares no storage buffer");
-    // Declared accounting inputs: group 0 (handle.rs frame_layout_entries) adds one
-    // sampled texture and the opaque lighting group 1 uses ten; P6 already used 7 of the
-    // 8 fragment storage buffers.
-    let frame_textures = 1;
-    let opaque_lighting_textures = 10;
+    // Declared accounting inputs: group 0 (handle.rs frame_layout_entries) adds two
+    // sampled textures (the material atlas and, since 68acbe7d, the texture pages) and the
+    // opaque lighting group 1 uses eleven (binding 22 since 302736d0); P6 already used 7 of
+    // the 8 fragment storage buffers.
+    let frame_textures = 2;
+    let opaque_lighting_textures = 11;
     let existing_storage = 7;
     let textures = frame_textures + opaque_lighting_textures + sampled;
-    assert_eq!(textures, 14, "groups 0+1+2 sample 14 fragment textures");
+    assert_eq!(textures, 16, "groups 0+1+2 sample 16 fragment textures");
     assert!(textures <= 16);
     assert!(existing_storage + storage <= 8);
 }

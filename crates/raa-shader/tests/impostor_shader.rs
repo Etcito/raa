@@ -113,9 +113,10 @@ fn runtime_stages_validate() {
             .filter(|(_, v)| v.name.as_deref().is_some_and(|n| n.starts_with("raa_imp_")))
             .filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding)))
             .collect();
+        // Normal, surface and emissive are layers of binding 1; bindings 2 and 3 are unused.
         assert_eq!(
             atlas,
-            (0..6).map(|b| (stage.atlas_group(), b)).collect::<Vec<_>>(),
+            [0, 1, 4, 5].map(|b| (stage.atlas_group(), b)).to_vec(),
             "one shared bind group"
         );
     }

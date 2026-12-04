@@ -29,12 +29,31 @@ pub const IMPOSTOR_PAGE_BYTES: u64 = (PAGE_BLOCKS as u64) * (PAGE_BLOCKS as u64)
 /// Default cap of all atlas pages.
 const DEFAULT_ATLAS_BUDGET: u64 = 256 << 20;
 const INSTANCE_BYTES: usize = 64;
-const FORMATS: [wgpu::TextureFormat; CHANNELS] = [
+/// The atlas textures: 0 the sRGB albedo (one layer per page), 1 the linear normal, surface
+/// and emissive channels ([`LINEAR_CHANNELS`] layers per page, `raa_imp_linear`): one
+/// sampled-texture binding for the three, so the impostor forward layout stays within the
+/// WebGPU default of 16 fragment sampled textures beside groups 0 and 1.
+const FORMATS: [wgpu::TextureFormat; ATLAS_TEXTURES] = [
     wgpu::TextureFormat::Rgba8UnormSrgb,
     wgpu::TextureFormat::Rgba8Unorm,
-    wgpu::TextureFormat::Rgba8Unorm,
-    wgpu::TextureFormat::Rgba8Unorm,
 ];
+const ATLAS_TEXTURES: usize = 2;
+/// Channels 1..CHANNELS (normal, surface, emissive) of page p are layers 3p, 3p + 1, 3p + 2.
+const LINEAR_CHANNELS: u32 = CHANNELS as u32 - 1;
+
+/// Array layers per atlas page of atlas texture `texture`.
+fn layers_per_page(texture: usize) -> u32 {
+    if texture == 0 { 1 } else { LINEAR_CHANNELS }
+}
+
+/// The atlas texture and array layer of data channel `channel` of page `page`.
+fn channel_slot(channel: usize, page: u32) -> (usize, u32) {
+    if channel == 0 {
+        (0, page)
+    } else {
+        (1, page * LINEAR_CHANNELS + channel as u32 - 1)
+    }
+}
 
 /// One visible placement of a resident asset.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -105,7 +124,7 @@ struct Resident {
 
 struct Atlas {
     layers: u32,
-    textures: [wgpu::Texture; CHANNELS],
+    textures: [wgpu::Texture; ATLAS_TEXTURES],
 }
 
 struct Batch {
@@ -172,9 +191,10 @@ impl Default for ImpostorSystem {
     }
 }
 
-/// The group-2 (shadow: group 3) layout: four atlas arrays, their sampler and the table.
-pub(crate) fn atlas_layout_entries() -> [wgpu::BindGroupLayoutEntry; CHANNELS + 2] {
-    std::array::from_fn(|binding| {
+/// The group-2 (shadow: group 3) layout: 0 the albedo array, 1 the normal/surface/emissive
+/// array, 4 their sampler and 5 the table (bindings 2 and 3 are unused).
+pub(crate) fn atlas_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    let all: [wgpu::BindGroupLayoutEntry; CHANNELS + 2] = std::array::from_fn(|binding| {
         let v = IMPOSTOR_ATLAS_VISIBILITY[binding];
         let mut visibility = wgpu::ShaderStages::NONE;
         if v.vertex {
@@ -202,7 +222,10 @@ pub(crate) fn atlas_layout_entries() -> [wgpu::BindGroupLayoutEntry; CHANNELS + 
             ty,
             count: None,
         }
-    })
+    });
+    all.into_iter()
+        .filter(|entry| !matches!(entry.binding, 2 | 3))
+        .collect()
 }
 
 /// The world box of the placed bounding sphere.
@@ -214,19 +237,19 @@ fn world_box(world: &Mat4, center: [f32; 3], radius: f32) -> Aabb {
     local.transform(world)
 }
 
-fn atlas_textures(gpu: &GpuContext, layers: u32) -> [wgpu::Texture; CHANNELS] {
-    FORMATS.map(|format| {
+fn atlas_textures(gpu: &GpuContext, pages: u32) -> [wgpu::Texture; ATLAS_TEXTURES] {
+    std::array::from_fn(|texture| {
         gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("raa.lit.impostor.atlas"),
             size: wgpu::Extent3d {
                 width: PAGE_TEXELS,
                 height: PAGE_TEXELS,
-                depth_or_array_layers: layers,
+                depth_or_array_layers: pages * layers_per_page(texture),
             },
             mip_level_count: ATLAS_MIPS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: FORMATS[texture],
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
@@ -254,7 +277,7 @@ impl ImpostorSystem {
     fn max_pages(&self, gpu: &GpuContext) -> u32 {
         u32::try_from(self.budget / IMPOSTOR_PAGE_BYTES)
             .unwrap_or(u32::MAX)
-            .min(gpu.device().limits().max_texture_array_layers)
+            .min(gpu.device().limits().max_texture_array_layers / LINEAR_CHANNELS)
     }
 
     /// Makes `data` resident: all or nothing. `limit` bounds this asset's atlas bytes.
@@ -335,7 +358,7 @@ impl ImpostorSystem {
         self.atlas_allocations += 1;
         if let Some(old) = self.atlas.take() {
             let mut encoder = gpu.device().create_command_encoder(&Default::default());
-            for (from, to) in old.textures.iter().zip(&textures) {
+            for (texture, (from, to)) in old.textures.iter().zip(&textures).enumerate() {
                 for mip in 0..ATLAS_MIPS {
                     let at = |texture| wgpu::TexelCopyTextureInfo {
                         texture,
@@ -349,7 +372,7 @@ impl ImpostorSystem {
                         wgpu::Extent3d {
                             width: PAGE_TEXELS >> mip,
                             height: PAGE_TEXELS >> mip,
-                            depth_or_array_layers: old.layers,
+                            depth_or_array_layers: old.layers * layers_per_page(texture),
                         },
                     );
                 }
@@ -378,7 +401,9 @@ impl ImpostorSystem {
         for mip in 0..ATLAS_MIPS {
             let (w, h, channels) = view_mip(&data.views[index], mip);
             let block = (ATLAS_BLOCK >> mip) as usize;
-            for (texture, image) in atlas.textures.iter().zip(&channels) {
+            for (channel, image) in channels.iter().enumerate() {
+                let (texture, layer) = channel_slot(channel, placement.page);
+                let texture = &atlas.textures[texture];
                 let (ow, _, oriented) = orient_image(image, w, h, placement.orientation);
                 for (row, &(start, len)) in placement.shape.rows.iter().enumerate() {
                     if len == 0 {
@@ -394,7 +419,7 @@ impl ImpostorSystem {
                             origin: wgpu::Origin3d {
                                 x: ((placement.x as usize + start) * block) as u32,
                                 y: ((placement.y as usize + row) * block) as u32,
-                                z: placement.page,
+                                z: layer,
                             },
                             aspect: wgpu::TextureAspect::All,
                         },
@@ -466,7 +491,7 @@ impl ImpostorSystem {
                 })
         });
         let Some(atlas) = &self.atlas else { return };
-        let views = std::array::from_fn::<_, CHANNELS, _>(|i| {
+        let views = std::array::from_fn::<_, ATLAS_TEXTURES, _>(|i| {
             atlas.textures[i].create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()

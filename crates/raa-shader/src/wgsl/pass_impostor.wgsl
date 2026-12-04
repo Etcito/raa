@@ -5,14 +5,19 @@
 
 // raa impostor part: common
 @group(RAA_IMP_GROUP) @binding(0) var raa_imp_albedo: texture_2d_array<f32>;
-@group(RAA_IMP_GROUP) @binding(1) var raa_imp_normal: texture_2d_array<f32>;
-@group(RAA_IMP_GROUP) @binding(2) var raa_imp_surface: texture_2d_array<f32>;
-@group(RAA_IMP_GROUP) @binding(3) var raa_imp_emissive: texture_2d_array<f32>;
+// The three linear Rgba8Unorm channels (normal, surface, emissive) of atlas page p are layers
+// 3p, 3p + 1 and 3p + 2 of one texture: same size, mips, data and sampler as three textures,
+// one sampled-texture binding (bindings 2 and 3 are unused), so the forward stays within 16
+// fragment sampled textures beside groups 0 and 1.
+@group(RAA_IMP_GROUP) @binding(1) var raa_imp_linear: texture_2d_array<f32>;
 @group(RAA_IMP_GROUP) @binding(4) var raa_imp_sampler: sampler;
 // All assets: header (centre, radius), (grid, views at, triangles at, emissive scale),
 // grid vertex -> view map, 6 records per view, 3 per grid triangle.
 @group(RAA_IMP_GROUP) @binding(5) var<storage, read> raa_imp_table: array<vec4<f32>>;
 
+const RAA_IMP_NORMAL: i32 = 0;
+const RAA_IMP_SURFACE: i32 = 1;
+const RAA_IMP_EMISSIVE: i32 = 2;
 const RAA_IMP_PAGE_TEXELS: f32 = 1024.0;
 const RAA_IMP_MAX_LOD: f32 = 2.0;
 const RAA_IMP_HIT_TOLERANCE: f32 = 0.125;
@@ -251,7 +256,7 @@ fn raa_imp_view_hit(record: u32, o: vec3<f32>, w: vec3<f32>, radius: f32, lod: f
         guide = guide - p3.xy * max(dot(p3.xy, guide) - p3.z, 0.0);
         guide = clamp(guide, vec2<f32>(0.5), vec2<f32>(resolution - 0.5));
         let uv = (m * guide + place.xy) / RAA_IMP_PAGE_TEXELS;
-        let s = textureSampleLevel(raa_imp_surface, raa_imp_sampler, uv, layer, 0.0);
+        let s = textureSampleLevel(raa_imp_linear, raa_imp_sampler, uv, layer * 3 + RAA_IMP_SURFACE, 0.0);
         let z = (s.r * 65280.0 + s.g * 255.0) / 65535.0;
         stored = radius * (1.0 - 2.0 * z);
     }
@@ -263,9 +268,9 @@ fn raa_imp_view_hit(record: u32, o: vec3<f32>, w: vec3<f32>, radius: f32, lod: f
     if (albedo.a <= 0.0) {
         return hit;
     }
-    let normal = textureSampleLevel(raa_imp_normal, raa_imp_sampler, uv, layer, lod);
-    let surface = textureSampleLevel(raa_imp_surface, raa_imp_sampler, uv, layer, lod);
-    let emissive = textureSampleLevel(raa_imp_emissive, raa_imp_sampler, uv, layer, lod);
+    let normal = textureSampleLevel(raa_imp_linear, raa_imp_sampler, uv, layer * 3 + RAA_IMP_NORMAL, lod);
+    let surface = textureSampleLevel(raa_imp_linear, raa_imp_sampler, uv, layer * 3 + RAA_IMP_SURFACE, lod);
+    let emissive = textureSampleLevel(raa_imp_linear, raa_imp_sampler, uv, layer * 3 + RAA_IMP_EMISSIVE, lod);
     hit.alpha = albedo.a;
     hit.t = t;
     hit.position = q;

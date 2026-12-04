@@ -716,7 +716,9 @@ impl LitShared {
         }
         // raa-pipeline drops binding 21 from the transparent group 1 below 9 fragment storage
         // buffers (LightingResources::transparent_set): the Transparent module must not read it.
-        composer.set_transparent_probes(gpu.device().limits().max_storage_buffers_per_shader_stage >= 9);
+        composer.set_transparent_probes(
+            gpu.device().limits().max_storage_buffers_per_shader_stage >= 9,
+        );
         let instances = u64::from(max_instances.max(1));
         let materials = u64::from(max_materials.max(1));
         let store = InstanceStore::new(max_instances.max(1));
@@ -2796,7 +2798,6 @@ impl LitHandle {
     }
 }
 
-
 thread_local! {
     /// Set while a draw resolves its pipeline through a `*_deferred` method.
     static DEFERRABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2820,7 +2821,10 @@ fn deferrable(
     DEFERRABLE.with(|d| d.set(previous));
     match result {
         Ok(pipeline) => Ok(Some(pipeline)),
-        Err(RaaError::FrameGraph { code: DEFERRED_VARIANT, .. }) => Ok(None),
+        Err(RaaError::FrameGraph {
+            code: DEFERRED_VARIANT,
+            ..
+        }) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -3316,17 +3320,19 @@ mod tests {
     }
 
     /// The S32 `vg.shade` group-2 layout, reproduced from
-    /// crates/raa-lit/tests/virtual_set.rs: four FRAGMENT textures and the 16-byte dynamic
-    /// uniform.
+    /// crates/raa-lit/tests/virtual_set.rs: three FRAGMENT textures (the third a two-layer
+    /// array) and the 16-byte dynamic uniform.
     #[cfg(not(target_arch = "wasm32"))]
     fn vg_shade_extra_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
         let texture =
-            |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
+            |binding: u32,
+             sample_type: wgpu::TextureSampleType,
+             view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension,
                     multisampled: false,
                 },
                 count: None,
@@ -3336,10 +3342,13 @@ mod tests {
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("test.vg_shade.group2"),
                 entries: &[
-                    texture(0, wgpu::TextureSampleType::Uint),
-                    texture(1, unfilterable),
-                    texture(2, unfilterable),
-                    texture(3, unfilterable),
+                    texture(
+                        0,
+                        wgpu::TextureSampleType::Uint,
+                        wgpu::TextureViewDimension::D2,
+                    ),
+                    texture(1, unfilterable, wgpu::TextureViewDimension::D2),
+                    texture(2, unfilterable, wgpu::TextureViewDimension::D2Array),
                     wgpu::BindGroupLayoutEntry {
                         binding: 4,
                         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -3354,9 +3363,10 @@ mod tests {
             })
     }
 
-    /// S44: the fullscreen `VgShade` pipeline is laid out with the opaque group-1 set (10
-    /// sampled textures, 2 samplers, 7 uniforms) plus its four group-2 textures, so it stays
-    /// within the WebGPU limit and builds with no validation error.
+    /// S44: the fullscreen `VgShade` pipeline is laid out with group 0 (the material atlas and
+    /// texture pages), the opaque group-1 set (11 sampled textures, 2 samplers, 7 uniforms)
+    /// and its three group-2 textures: 16 fragment sampled textures, so it builds with no
+    /// validation error on a device with the WebGPU default limits.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn fullscreen_vg_shade_pipeline_uses_the_opaque_lighting_layout() {
@@ -3386,5 +3396,104 @@ mod tests {
         let error = raa_core::testing::block_on(scope.pop());
         assert!(error.is_none(), "VG shade pipeline validation: {error:?}");
         pipeline.expect("VG shade pipeline");
+    }
+
+    /// Whether a pipeline layout of `groups` passes wgpu validation on `gpu`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn layout_fits(gpu: &GpuContext, groups: &[&wgpu::BindGroupLayout]) -> bool {
+        let groups: Vec<_> = groups.iter().map(|group| Some(*group)).collect();
+        let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let _layout = gpu
+            .device()
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("test.layout_fits"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+        raa_core::testing::block_on(scope.pop()).is_none()
+    }
+
+    /// A group of `count` FRAGMENT sampled 2D textures.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn textures_layout(gpu: &GpuContext, count: u32) -> wgpu::BindGroupLayout {
+        let entries: Vec<_> = (0..count)
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            })
+            .collect();
+        gpu.device()
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("test.textures"),
+                entries: &entries,
+            })
+    }
+
+    /// The fragment sampled-texture count of the real group layouts of the lit passes, measured
+    /// by wgpu's own validation on a device with the WebGPU default limits (16 per stage): each
+    /// set fits, with `textures` exactly (one more texture in a probe group is refused). Since
+    /// 68acbe7d group 0 carries two (the material atlas and the texture pages); the impostor
+    /// atlas group carries two (albedo, and normal/surface/emissive as layers of one array).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lit_layouts_fit_the_webgpu_default_sampled_texture_limit() {
+        let test = "lit_layouts_fit_the_webgpu_default_sampled_texture_limit";
+        let Some(gpu) = raa_core::testing::software_gpu() else {
+            raa_core::testing::skip(test, "software_gpu returned None");
+            return;
+        };
+        let limit = wgpu::Limits::default().max_sampled_textures_per_shader_stage;
+        assert_eq!(limit, 16);
+        assert_eq!(gpu.limits().max_sampled_textures_per_shader_stage, limit);
+        let lighting = raa_pipeline::LightingResources::new(&gpu);
+        let device = gpu.device();
+        let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test.frame"),
+            entries: &frame_layout_entries(),
+        });
+        let foliage = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test.foliage"),
+            entries: &crate::foliage_resources::foliage_layout_entries(),
+        });
+        let vg = vg_shade_extra_layout(&gpu);
+        let impostor = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test.impostor"),
+            entries: &crate::impostor::system::atlas_layout_entries(),
+        });
+        let cases: [(&str, Vec<&wgpu::BindGroupLayout>, u32); 6] = [
+            ("group 0", vec![&frame], 2),
+            ("forward", vec![&frame, lighting.layout()], 15),
+            (
+                "transparent",
+                vec![&frame, lighting.transparent_layout()],
+                15,
+            ),
+            ("vg.shade", vec![&frame, lighting.opaque_layout(), &vg], 16),
+            (
+                "impostor prepass/forward",
+                vec![&frame, lighting.opaque_layout(), &impostor],
+                15,
+            ),
+            (
+                "foliage",
+                vec![&frame, lighting.opaque_layout(), &foliage],
+                crate::foliage_bindings::FoliageLayoutCounts::complete().textures,
+            ),
+        ];
+        for (label, groups, textures) in cases {
+            assert!(layout_fits(&gpu, &groups), "{label}: refused");
+            let spare = limit - textures;
+            let fill = textures_layout(&gpu, spare);
+            let over = textures_layout(&gpu, spare + 1);
+            let with = |extra| groups.iter().copied().chain([extra]).collect::<Vec<_>>();
+            assert!(layout_fits(&gpu, &with(&fill)), "{label}: not {textures}");
+            assert!(!layout_fits(&gpu, &with(&over)), "{label}: over {textures}");
+        }
     }
 }

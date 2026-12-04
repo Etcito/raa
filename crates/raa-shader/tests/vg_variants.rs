@@ -295,7 +295,8 @@ fn both_vg_kinds_compose_validate_and_stay_within_budget() {
                 }
                 _ => unreachable!(),
             }
-            assert_eq!(group_bindings(&module, 2), [0, 1, 2, 3, 4], "{k:?}");
+            // uv/motion and albedo are the two layers of binding 2; binding 3 is unused.
+            assert_eq!(group_bindings(&module, 2), [0, 1, 2, 4], "{k:?}");
 
             let info = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),

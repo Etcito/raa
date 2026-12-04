@@ -77,8 +77,11 @@ const IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const UV_MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 // Linear rgba at f32: the vertex colour reaches the material unclamped (raa-sdfm keeps the
-// rest point in it), as the forward path's f32 colour varying does.
-const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+// rest point in it), as the forward path's f32 colour varying does. It is the uv/motion
+// format: both are layers of one texture (`VgSurface`).
+const ALBEDO_FORMAT: wgpu::TextureFormat = UV_MOTION_FORMAT;
+const UV_MOTION_LAYER: u32 = 0;
+const ALBEDO_LAYER: u32 = 1;
 
 /// One storage texture of `format` with a texture view, at least one texel per axis.
 fn surface_view(
@@ -87,43 +90,80 @@ fn surface_view(
     size: (u32, u32),
     format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
-    gpu.device()
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size.0.max(1),
-                height: size.1.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
+    surface_texture(gpu, label, size, format, 1)
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// A `layers`-layer storage texture of `format`, at least one texel per axis.
+fn surface_texture(
+    gpu: &GpuContext,
+    label: &str,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+    layers: u32,
+) -> wgpu::Texture {
+    gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// The single-layer 2D view of `layer` of `texture` (a storage binding of `vg.resolve`).
+fn layer_view(texture: &wgpu::Texture, label: &str, layer: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
 }
 
 /// The four S32 resolve outputs of one surface size: the instance/material/tangent/depth words,
 /// the world normal with its facing sign, the uv and S12 motion, and the base or debug colour.
 /// They are write storage textures to `vg.resolve` and read textures to `vg.gbuffer` and
-/// `vg.shade`; a resize creates a new surface and drops this one.
+/// `vg.shade`; a resize creates a new surface and drops this one. uv/motion and albedo are
+/// layers 0 and 1 of one Rgba32Float texture: `vg.resolve` writes each through its own 2D
+/// layer view, the fragment passes read both through one 2D-array view (group 2 binding 2),
+/// which keeps `vg.shade` within the WebGPU default of 16 fragment sampled textures.
 pub struct VgSurface {
     ids: wgpu::TextureView,
     normal: wgpu::TextureView,
     uv_motion: wgpu::TextureView,
     albedo: wgpu::TextureView,
+    uv_motion_albedo: wgpu::TextureView,
     size: (u32, u32),
 }
 
 impl VgSurface {
     pub fn new(gpu: &GpuContext, size: (u32, u32)) -> VgSurface {
+        let layers = surface_texture(
+            gpu,
+            "raa-vg surface uv motion + albedo",
+            size,
+            UV_MOTION_FORMAT,
+            2,
+        );
         VgSurface {
             ids: surface_view(gpu, "raa-vg surface ids", size, IDS_FORMAT),
             normal: surface_view(gpu, "raa-vg surface normal", size, NORMAL_FORMAT),
-            uv_motion: surface_view(gpu, "raa-vg surface uv motion", size, UV_MOTION_FORMAT),
-            albedo: surface_view(gpu, "raa-vg surface albedo", size, ALBEDO_FORMAT),
+            uv_motion: layer_view(&layers, "raa-vg surface uv motion", UV_MOTION_LAYER),
+            albedo: layer_view(&layers, "raa-vg surface albedo", ALBEDO_LAYER),
+            uv_motion_albedo: layers.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("raa-vg surface uv motion + albedo"),
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            }),
             size,
         }
     }
@@ -142,6 +182,12 @@ impl VgSurface {
 
     pub fn albedo(&self) -> &wgpu::TextureView {
         &self.albedo
+    }
+
+    /// Both layers (0 uv/motion, 1 albedo) as one 2D-array view, group 2 binding 2 of
+    /// [`surface_layout`].
+    pub fn uv_motion_albedo(&self) -> &wgpu::TextureView {
+        &self.uv_motion_albedo
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -406,8 +452,8 @@ impl Resolve {
 }
 
 /// Group-2 layout of `VG_SURFACE_WGSL`, read by the fragment stage of `vg.gbuffer` and
-/// `vg.shade`: 0 the ids texture, 1-3 the float surface textures (never filtered) and 4 the
-/// dynamically offset 16-byte `VgShadeGpu` uniform.
+/// `vg.shade`: 0 the ids texture, 1 the normal, 2 the two-layer uv/motion + albedo array (both
+/// never filtered), 3 unused and 4 the dynamically offset 16-byte `VgShadeGpu` uniform.
 ///
 /// Handoff: `surface_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout` and
 /// [`surface_bind_group`] (crates/raa-vg/src/resolve.rs) are exposed to cards 'raa-vg:
@@ -421,24 +467,32 @@ pub fn surface_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
         ty,
         count: None,
     };
-    let texture = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
+    let texture = |binding: u32,
+                   sample_type: wgpu::TextureSampleType,
+                   view_dimension: wgpu::TextureViewDimension| {
+        wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        }
     };
+    let unfilterable = wgpu::TextureSampleType::Float { filterable: false };
     gpu.device()
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raa-vg surface"),
             entries: &[
-                texture(0, wgpu::TextureSampleType::Uint),
-                texture(1, wgpu::TextureSampleType::Float { filterable: false }),
-                texture(2, wgpu::TextureSampleType::Float { filterable: false }),
-                texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(
+                    0,
+                    wgpu::TextureSampleType::Uint,
+                    wgpu::TextureViewDimension::D2,
+                ),
+                texture(1, unfilterable, wgpu::TextureViewDimension::D2),
+                texture(2, unfilterable, wgpu::TextureViewDimension::D2Array),
                 entry(
                     4,
                     wgpu::BindingType::Buffer {
@@ -451,7 +505,7 @@ pub fn surface_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
         })
 }
 
-/// Binds the four surface textures and the first 16-byte `VgShadeGpu` record at group 2 for a
+/// Binds the three surface views and the first 16-byte `VgShadeGpu` record at group 2 for a
 /// layout from [`surface_layout`]. The caller adds its slot stride as the dynamic offset.
 pub fn surface_bind_group(
     gpu: &GpuContext,
@@ -473,11 +527,7 @@ pub fn surface_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(surface.uv_motion()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(surface.albedo()),
+                resource: wgpu::BindingResource::TextureView(surface.uv_motion_albedo()),
             },
             wgpu::BindGroupEntry {
                 binding: 4,

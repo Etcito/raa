@@ -37,7 +37,8 @@ const IMPOSTOR_TEXTURE_VISIBILITY: StageVisibility = StageVisibility {
     fragment: true,
 };
 
-/// The impostor atlas group by binding: four texture arrays, the sampler and the table.
+/// The impostor atlas group by binding: 0 the albedo array, 1 the normal/surface/emissive array
+/// (three layers per page), 2 and 3 unused, 4 the sampler and 5 the table.
 pub const IMPOSTOR_ATLAS_VISIBILITY: [StageVisibility; 6] = [
     IMPOSTOR_TEXTURE_VISIBILITY,
     IMPOSTOR_TEXTURE_VISIBILITY,
@@ -732,8 +733,7 @@ fn depth_probe() {{
             };
             let wgsl = composer.compose(&reg, &k).expect("compose");
             assert!(wgsl.contains(&format!("const RAA_VARIANT_FLAGS: u32 = {flags}u;")));
-            Composer::validate(&wgsl)
-                .unwrap_or_else(|e| panic!("{pass:?} flags {flags}: {e}"));
+            Composer::validate(&wgsl).unwrap_or_else(|e| panic!("{pass:?} flags {flags}: {e}"));
         }
     }
 

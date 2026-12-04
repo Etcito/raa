@@ -23,8 +23,10 @@ pub const MAX_FOLIAGE_FRAGMENT_TEXTURES: u32 = 16;
 /// The WebGPU fragment storage-buffer limit of the composed foliage layout.
 pub const MAX_FOLIAGE_FRAGMENT_STORAGE_BUFFERS: u32 = 8;
 /// Fragment sampled textures of the S44 opaque group 1 (`opaque_layout_entries` without the
-/// opaque colour and depth 9/10): `crates/raa-pipeline/src/lighting.rs:607`.
-pub const OPAQUE_GROUP1_FRAGMENT_TEXTURES: u32 = 10;
+/// opaque colour and depth 9/10): 0, 3, 5, 7, 8, 13, 14, 15, 17, 20 and 22 (the local-light
+/// cube shadows, 302736d0), pinned by raa-pipeline's
+/// `opaque_layout_fragment_counts_are_11_textures_2_samplers_and_7_uniforms`.
+pub const OPAQUE_GROUP1_FRAGMENT_TEXTURES: u32 = 11;
 /// Fragment storage buffers of the S44 opaque group 1 (none: it holds samplers, textures and
 /// uniforms only): `crates/raa-pipeline/src/lighting.rs:607`.
 pub const OPAQUE_GROUP1_FRAGMENT_STORAGE_BUFFERS: u32 = 0;

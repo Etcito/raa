@@ -342,7 +342,7 @@ impl FeaturePass for FogPass {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &frame, &[]);
-        pass.set_bind_group(1, ctx.lighting.bind_group(), &[]);
+        pass.set_bind_group(1, ctx.lighting.base_bind_group(), &[]);
         pass.set_bind_group(2, &private.group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -362,7 +362,9 @@ impl FeaturePass for FogPass {
         }
         if state.sources[..20].chunks_exact(4).any(|s| s[3] > 0.0) {
             self.fluid
-                .get_or_insert_with(|| raa_core::per_frame_pipelines(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit)))
+                .get_or_insert_with(|| {
+                    raa_core::per_frame_pipelines(|| crate::fluid::Fluid::new(ctx.gpu, &self.lit))
+                })
                 .record(
                     ctx,
                     &self.lit,
@@ -377,7 +379,9 @@ impl FeaturePass for FogPass {
         // work: a step skipped while they compile only delays the burst (fresh fields are zero).
         if state.jet[3] > 0.0 || state.jet[10] > 0.0 {
             self.jet
-                .get_or_insert_with(|| raa_core::per_frame_pipelines(|| crate::jet::Jet::new(ctx.gpu, &self.lit)))
+                .get_or_insert_with(|| {
+                    raa_core::per_frame_pipelines(|| crate::jet::Jet::new(ctx.gpu, &self.lit))
+                })
                 .record(ctx, &self.lit, &state.jet, self.dt);
         } else if let Some(jet) = &mut self.jet {
             jet.idle();
@@ -401,8 +405,12 @@ pub struct FogFeature;
 
 impl FogFeature {
     /// Adds the `Fog` slot provider `height` (priority 10) to `lit`, builds the fog pass
-    /// pipeline (layout [lit frame, lighting, private depth + hdr + sampler]) and adds the
-    /// FeaturePass `fog` (order 68) with the `clear` description.
+    /// pipeline (layout [lit frame, base lighting, private depth + hdr + sampler]) and adds the
+    /// FeaturePass `fog` (order 68) with the `clear` description. The pass reads only the
+    /// environment cube, the linear sampler and the env/weather uniforms of group 1, all in
+    /// `LightingResources::base_layout` (0..=13, 15, 16): with the full group 1 (13 textures)
+    /// beside group 0 (the material atlas and texture pages) and its own depth and HDR
+    /// textures it would need 17 fragment sampled textures, over the WebGPU default of 16.
     ///
     /// Refusals (nothing installed): `pipeline.busy` when the pipeline is borrowed,
     /// `pipeline.duplicate_pass` when `fog` is already installed, the `add_slot` refusal.
@@ -425,7 +433,7 @@ impl FogFeature {
         let private_layout = create_private_layout(device);
         let render = create_pipeline(
             device,
-            [&frame_layout, p.lighting().layout(), &private_layout],
+            [&frame_layout, p.lighting().base_layout(), &private_layout],
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("raa-fog.linear_clamp"),

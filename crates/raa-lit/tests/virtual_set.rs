@@ -330,28 +330,35 @@ fn virtual_members_leave_the_draw_lists_and_the_cascades() {
     assert!(subject.lit.frame_feature(27));
 }
 
-/// The S32 `vg.shade` group-2 layout: the ids texture (Uint), three unfilterable float
-/// textures and the 16-byte dynamic-offset `VgShadeGpu` uniform, all read by the fragment.
+/// The S32 `vg.shade` group-2 layout (raa-vg `surface_layout`): the ids texture (Uint), the
+/// unfilterable float normal, the two-layer unfilterable uv/motion + albedo array (binding 3
+/// unused) and the 16-byte dynamic-offset `VgShadeGpu` uniform, all read by the fragment.
 fn vg_shade_extra_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
-    let texture = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
+    let texture =
+        |binding: u32,
+         sample_type: wgpu::TextureSampleType,
+         view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
     let unfilterable = wgpu::TextureSampleType::Float { filterable: false };
     gpu.device()
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("test.vg_shade.group2"),
             entries: &[
-                texture(0, wgpu::TextureSampleType::Uint),
-                texture(1, unfilterable),
-                texture(2, unfilterable),
-                texture(3, unfilterable),
+                texture(
+                    0,
+                    wgpu::TextureSampleType::Uint,
+                    wgpu::TextureViewDimension::D2,
+                ),
+                texture(1, unfilterable, wgpu::TextureViewDimension::D2),
+                texture(2, unfilterable, wgpu::TextureViewDimension::D2Array),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,

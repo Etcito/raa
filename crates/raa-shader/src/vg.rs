@@ -1,13 +1,13 @@
 //! S32 virtualized-geometry surface declarations (raa-shader-vg): the group-2 outputs of
 //! `vg.resolve` and the `MaterialInput` of a virtualized pixel. [`VG_SURFACE_WGSL`] declares
-//! the five group-2 bindings (`raa_vg_ids`, `raa_vg_normal`, `raa_vg_uv_motion`,
-//! `raa_vg_albedo`, `raa_vg_shade: VgShadeGpu`) and `raa_vg_material_input`, which reads the
+//! the four group-2 bindings (`raa_vg_ids`, `raa_vg_normal`, `raa_vg_uv_motion_albedo`,
+//! `raa_vg_shade: VgShadeGpu`) and `raa_vg_material_input`, which reads the
 //! surface with `textureLoad` only (never sampling or derivatives) and rebuilds the S10
 //! `MaterialInput` so an unchanged material function can shade it. Both VG pass kinds
 //! compose this module after [`DEPTH_WGSL`](crate::DEPTH_WGSL).
 
 /// S32 group-2 surface declarations: `VgShadeGpu` (16 B), `RaaVgSurface`,
-/// `raa_vg_default_tangent`, the five group-2 bindings and
+/// `raa_vg_default_tangent`, the four group-2 bindings and
 /// `fn raa_vg_material_input(frag: vec4<f32>) -> RaaVgSurface`. A pixel with no virtualized
 /// surface or another material function reports `covered = false` with a zero input and
 /// reads no record. Depends on [`PRELUDE_WGSL`](crate::PRELUDE_WGSL) for `FrameGpu`,
@@ -30,8 +30,12 @@ struct RaaVgSurface {
 
 @group(2) @binding(0) var raa_vg_ids: texture_2d<u32>;
 @group(2) @binding(1) var raa_vg_normal: texture_2d<f32>;
-@group(2) @binding(2) var raa_vg_uv_motion: texture_2d<f32>;
-@group(2) @binding(3) var raa_vg_albedo: texture_2d<f32>;
+// The uv/motion (layer 0) and colour (layer 1) outputs share one two-layer Rgba32Float texture
+// (same format and size; textureLoad returns the stored texel as from two 2D textures) so
+// vg.shade stays within 16 fragment sampled textures beside groups 0 and 1. Binding 3 is unused.
+@group(2) @binding(2) var raa_vg_uv_motion_albedo: texture_2d_array<f32>;
+const RAA_VG_UV_MOTION_LAYER: i32 = 0;
+const RAA_VG_ALBEDO_LAYER: i32 = 1;
 @group(2) @binding(4) var<uniform> raa_vg_shade: VgShadeGpu;
 
 // Duff et al. 2017 ("Building an Orthonormal Basis, Revisited"), w = 1; a zero or
@@ -99,7 +103,8 @@ fn raa_vg_material_input(frag: vec4<f32>) -> RaaVgSurface {
     }
     let raa_vg_slot = raa_vg_ids_word.x - 1u;
     let raa_vg_depth = bitcast<f32>(raa_vg_ids_word.w);
-    let raa_vg_uv_motion_word = textureLoad(raa_vg_uv_motion, raa_vg_pixel, 0);
+    let raa_vg_uv_motion_word =
+        textureLoad(raa_vg_uv_motion_albedo, raa_vg_pixel, RAA_VG_UV_MOTION_LAYER, 0);
     let raa_vg_normal_word = textureLoad(raa_vg_normal, raa_vg_pixel, 0);
     let raa_vg_ndc = vec2<f32>(
         frag.x * raa_frame.viewport.z * 2.0 - 1.0,
@@ -148,7 +153,7 @@ fn raa_vg_material_input(frag: vec4<f32>) -> RaaVgSurface {
     // replaced it: exactly the forward path's colour varying.
     var raa_vg_color = vec4<f32>(1.0);
     if (raa_vg_shade.debug_view == 0u) {
-        raa_vg_color = textureLoad(raa_vg_albedo, raa_vg_pixel, 0);
+        raa_vg_color = textureLoad(raa_vg_uv_motion_albedo, raa_vg_pixel, RAA_VG_ALBEDO_LAYER, 0);
     }
     raa_vg_input.color = raa_vg_color;
     raa_vg_input.view_dir = normalize(raa_frame.camera_pos.xyz - raa_vg_position);
@@ -198,7 +203,7 @@ fn probe(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     #[test]
-    fn group_two_holds_the_four_textures_and_the_shade_record() {
+    fn group_two_holds_the_three_textures_and_the_shade_record() {
         let source = module();
         let m = naga::front::wgsl::parse_str(&source).expect("parse");
         let global = |name: &str| {
@@ -208,17 +213,17 @@ fn probe(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 .map(|(_, v)| v)
                 .unwrap_or_else(|| panic!("{name} declared"))
         };
-        let sampled = |kind: naga::ScalarKind| naga::TypeInner::Image {
+        let sampled = |kind: naga::ScalarKind, arrayed: bool| naga::TypeInner::Image {
             dim: naga::ImageDimension::D2,
-            arrayed: false,
+            arrayed,
             class: naga::ImageClass::Sampled { kind, multi: false },
         };
+        // uv/motion and colour are the two layers of binding 2; binding 3 stays unused.
         let mut seen = Vec::new();
-        for (index, (name, kind)) in [
-            ("raa_vg_ids", naga::ScalarKind::Uint),
-            ("raa_vg_normal", naga::ScalarKind::Float),
-            ("raa_vg_uv_motion", naga::ScalarKind::Float),
-            ("raa_vg_albedo", naga::ScalarKind::Float),
+        for (index, (name, kind, arrayed)) in [
+            ("raa_vg_ids", naga::ScalarKind::Uint, false),
+            ("raa_vg_normal", naga::ScalarKind::Float, false),
+            ("raa_vg_uv_motion_albedo", naga::ScalarKind::Float, true),
         ]
         .into_iter()
         .enumerate()
@@ -233,7 +238,7 @@ fn probe(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 }),
                 "{name}"
             );
-            assert_eq!(m.types[var.ty].inner, sampled(kind), "{name}");
+            assert_eq!(m.types[var.ty].inner, sampled(kind, arrayed), "{name}");
             seen.push(index as u32);
         }
         let shade = global("raa_vg_shade");
