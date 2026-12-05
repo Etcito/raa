@@ -45,30 +45,40 @@ fn tag(s: &LitShared, i: u32) -> u32 {
 }
 impl LitHandle {
     /// Global default; an instance override wins.
+    ///
+    /// The skin overlay requests are rebuilt only when the call changes something: a host that
+    /// clears every removed instance (raa-js `remove_node` clears each stale group) rebuilt them
+    /// once per instance and per removal, seconds per Stop of a level Play that kept growing.
     pub fn set_wireframe(&self, mode: WireframeMode, instance: Option<u32>) {
         let mut s = self.shared.borrow_mut();
-        if let Some(tag) = instance {
-            s.editor.wire.insert(tag, mode);
+        let changed = if let Some(tag) = instance {
+            s.editor.wire.insert(tag, mode) != Some(mode)
         } else {
-            s.editor.global = mode;
+            std::mem::replace(&mut s.editor.global, mode) != mode
+        };
+        if changed {
+            s.sync_skin_overlays();
         }
-        s.sync_skin_overlays();
     }
     /// Removes the instance wireframe override, restoring the global default.
     pub fn clear_wireframe(&self, instance: u32) {
         let mut s = self.shared.borrow_mut();
-        s.editor.wire.remove(&instance);
-        s.sync_skin_overlays();
+        if s.editor.wire.remove(&instance).is_some() {
+            s.sync_skin_overlays();
+        }
     }
     /// Outline colour is display sRGB. None disables this instance's outline.
     pub fn set_outline(&self, instance: u32, color: Option<[f32; 3]>) {
         let mut s = self.shared.borrow_mut();
-        if let Some(color) = color {
-            s.editor.outlines.insert(instance, color);
+        // The skin overlay requests hold the outlined tags only (not their colours).
+        let changed = if let Some(color) = color {
+            s.editor.outlines.insert(instance, color).is_none()
         } else {
-            s.editor.outlines.remove(&instance);
+            s.editor.outlines.remove(&instance).is_some()
+        };
+        if changed {
+            s.sync_skin_overlays();
         }
-        s.sync_skin_overlays();
     }
     /// Draws surface instances, respecting editor edges-only overrides.
     /// Contributors drawing mesh surfaces should use this instead of draw_indexed.
