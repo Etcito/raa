@@ -1,4 +1,9 @@
 //! Optional editor overlays. No textures, buffers, uploads or commands while inactive.
+//!
+//! The `editor` entry draws after tone mapping onto the display colour target, at its extent:
+//! with or without a render graph (where `output.display` composites it, raa-graph
+//! `DISPLAY_OVERLAY_ENTRIES`), at any scene render scale. The scene depth is read at the scene
+//! scale and the geometry is projected without the temporal jitter.
 use crate::handle::LitShared;
 use crate::{DrawClass, LitHandle, LitMeshId};
 use raa_core::{MaterialId, MeshId, RaaError};
@@ -154,10 +159,17 @@ struct VirtualMember {
     mode: WireframeMode,
     outlined: bool,
 }
+/// The overlay resources. The mask and every overlay draw use the display extent (the colour
+/// target, after the upscale and tone mapping) so that outlines and edges stay sharp when the
+/// scene renders at a reduced scale; the scene depth is read at `scene` / `display`.
 struct Resources {
     size: (u32, u32),
+    display: (u32, u32),
+    depth: wgpu::Texture,
     format: wgpu::TextureFormat,
     settings: wgpu::Buffer,
+    /// `View { display: vec2, scene: vec2 }` of editor.wgsl (group 1, binding 2).
+    view: wgpu::Buffer,
     capacity: u64,
     mask: wgpu::TextureView,
     group: wgpu::BindGroup,
@@ -214,9 +226,21 @@ fn settings_layout(stride: u64) -> Option<wgpu::VertexBufferLayout<'static>> {
         attributes: &SETTINGS,
     })
 }
+/// The display extent of the colour target the overlays draw onto.
+fn display_size(ctx: &RecordCtx<'_>) -> (u32, u32) {
+    let size = ctx.backbuffer.texture().size();
+    (size.width.max(1), size.height.max(1))
+}
 impl Resources {
     fn new(ctx: &RecordCtx<'_>, lit: &LitHandle, capacity: u64) -> Self {
         let d = ctx.gpu.device();
+        let display = display_size(ctx);
+        let view = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("raa.editor.view"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let settings = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("raa.editor.settings"),
             size: capacity,
@@ -227,8 +251,8 @@ impl Resources {
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("raa.editor.mask"),
                 size: wgpu::Extent3d {
-                    width: ctx.size.0.max(1),
-                    height: ctx.size.1.max(1),
+                    width: display.0,
+                    height: display.1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -263,6 +287,16 @@ impl Resources {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -277,6 +311,10 @@ impl Resources {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&mask),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: view.as_entire_binding(),
+                },
             ],
         });
         let mask_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -290,6 +328,10 @@ impl Resources {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(ctx.targets.normal()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: view.as_entire_binding(),
                 },
             ],
         });
@@ -432,8 +474,11 @@ impl Resources {
         );
         Self {
             size: ctx.size,
+            display,
+            depth: ctx.targets.depth_texture().clone(),
             format: ctx.backbuffer_format,
             settings,
+            view,
             capacity,
             mask,
             group,
@@ -447,6 +492,18 @@ impl Resources {
             outline,
         }
     }
+}
+/// editor.wgsl `View`: the display extent, then the scene-grid scale per axis.
+fn view_bytes(display: (u32, u32), scene: (u32, u32)) -> [u8; 16] {
+    let (w, h) = (display.0.max(1) as f32, display.1.max(1) as f32);
+    let mut out = [0u8; 16];
+    for (chunk, f) in out
+        .chunks_exact_mut(4)
+        .zip([w, h, scene.0 as f32 / w, scene.1 as f32 / h])
+    {
+        chunk.copy_from_slice(&f.to_le_bytes());
+    }
+    out
 }
 /// The wireframe mode as the overlay settings record carries it.
 fn wire_value(mode: WireframeMode) -> f32 {
@@ -588,8 +645,14 @@ impl FeaturePass for EditorPass {
             ctx.gpu.queue().write_buffer(buffer, 0, &self.records);
         }
         let capacity = (self.bytes.len() as u64).max(32).next_power_of_two();
+        // The bind groups hold the scene depth: split views swap the targets between views.
+        let display = display_size(ctx);
         if self.resources.as_ref().is_none_or(|r| {
-            r.size != ctx.size || r.format != ctx.backbuffer_format || r.capacity < capacity
+            r.size != ctx.size
+                || r.display != display
+                || r.depth != *ctx.targets.depth_texture()
+                || r.format != ctx.backbuffer_format
+                || r.capacity < capacity
         }) {
             self.resources = Some(Resources::new(ctx, &self.lit, capacity));
         }
@@ -599,6 +662,9 @@ impl FeaturePass for EditorPass {
         if !self.bytes.is_empty() {
             ctx.gpu.queue().write_buffer(&r.settings, 0, &self.bytes);
         }
+        ctx.gpu
+            .queue()
+            .write_buffer(&r.view, 0, &view_bytes(display, ctx.size));
         let frame = self.lit.frame_bind_group();
         let s = self.lit.shared.borrow();
         if outlined {
@@ -834,6 +900,14 @@ mod tests {
     #[test]
     fn shader_validates() {
         raa_shader::Composer::validate(include_str!("wgsl/editor.wgsl")).unwrap();
+    }
+    #[test]
+    fn view_record_holds_the_display_extent_and_the_scene_scale() {
+        let bytes = view_bytes((1920, 1080), (960, 540));
+        let f = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!([f(0), f(1), f(2), f(3)], [1920.0, 1080.0, 0.5, 0.5]);
+        let native = view_bytes((800, 600), (800, 600));
+        assert_eq!(f32::from_le_bytes(native[8..12].try_into().unwrap()), 1.0);
     }
     #[test]
     fn instance_override_and_multiple_outlines() {

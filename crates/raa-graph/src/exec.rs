@@ -91,8 +91,17 @@ pub struct PipelineInstructions {
     pub order: Vec<String>,
 }
 
+/// The pipeline entries that `output.display` composites in every graph, whether or not a node
+/// names them: the editor overlays (`editor`, raa-lit: selection outlines and wireframes) and the
+/// overlay lines (`overlay`, also the entry of `pass.overlay`). Both draw onto the displayed image
+/// after tone mapping, at the display extent, so a graph without a `pass.overlay` node, or one that
+/// renders the scene below the display extent, still shows them sharp. Both record nothing while no
+/// outline, wireframe or overlay line is set (the standalone game page sets none).
+pub const DISPLAY_OVERLAY_ENTRIES: [&str; 2] = ["editor", "overlay"];
+
 /// The pipeline instructions of `plan` (S53 level 1). An installed entry is enabled when a plan
-/// node drives it: a node drives the entry named by its catalog `pass`. `order` lists the planned
+/// node drives it (a node drives the entry named by its catalog `pass`) or when it is one of the
+/// [`DISPLAY_OVERLAY_ENTRIES`] that the display composites. `order` lists the planned
 /// passes in plan order, then every installed pass the plan leaves out, each inserted before the
 /// first planned pass of greater default order (`PassInfo::order`), or last when there is none.
 pub fn pipeline_instructions(
@@ -139,7 +148,9 @@ pub(crate) fn pipeline_with_virtual_geometry(
             let entry = info.name.as_str();
             enable.push((
                 info.name.clone(),
-                planned.contains(&entry) || (inherited && enabled && VG_ENTRIES.contains(&entry)),
+                planned.contains(&entry)
+                    || DISPLAY_OVERLAY_ENTRIES.contains(&entry)
+                    || (inherited && enabled && VG_ENTRIES.contains(&entry)),
             ));
         }
     }

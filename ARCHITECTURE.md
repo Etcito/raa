@@ -323,6 +323,7 @@ fn material_vertex(in: VertexMaterialInput) -> VertexMaterialOutput // optional 
 
 ## S12. Pipeline passes and targets (raa-pipeline)
 - The RenderPass `raa.pipeline` runs enabled feature passes by `order`, overridable from JS; `Pipeline::entry_enabled(name)` reads an entry. Required passes cannot be disabled; `prepass` < `forward` < `tonemap`, tonemap last among HDR passes; `output_overlay()` passes follow it. Sky passes: S28.
+- Display overlays after `tonemap` (output_overlay): 201 `motion.display` (raa-lit), 210 `editor` (raa-lit: selection outlines and wireframes), 220 `overlay` (raa-js overlay lines), 560 `trace.composite` (raa-sdf-trace). `editor` and `overlay` draw onto the display colour target at its extent (after the upscale and tone mapping) and read the scene depth at the scene scale, so they stay sharp at a reduced render scale; `editor` projects without the temporal jitter (FrameGpu `unjittered_view_proj`). Both record nothing while no outline, wireframe or overlay line is set. Under a render graph, `output.display` composites them in every graph (raa-graph `exec::DISPLAY_OVERLAY_ENTRIES`, enabled by `pipeline_instructions` whether or not a `pass.overlay` node is present; no node input or parameter).
 
 | order | name | role | crate |
 |---|---|---|---|

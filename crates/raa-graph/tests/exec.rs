@@ -132,6 +132,36 @@ fn an_absent_installed_pass_is_inserted_before_the_first_planned_pass_of_greater
 }
 
 #[test]
+fn the_display_composites_the_editor_overlays_and_the_overlay_lines_in_every_graph() {
+    let catalog = Catalog::build();
+    let mut entries = installed();
+    entries.insert(8, entry("editor", PassRole::Pass, 210));
+    entries.insert(9, entry("overlay", PassRole::Pass, 220));
+    for types in [
+        // No pass.overlay node: the display draws both after tone mapping.
+        &["pass.prepass", "pass.forward", "pass.tonemap", "output.display"][..],
+        &[
+            "pass.prepass",
+            "pass.forward",
+            "pass.tonemap",
+            "pass.overlay",
+            "output.display",
+        ][..],
+    ] {
+        let instructions = pipeline_instructions(&plan(types), &catalog, &entries);
+        let on = enabled(&instructions);
+        assert!(on.contains(&("editor", true)), "{types:?}");
+        assert!(on.contains(&("overlay", true)), "{types:?}");
+        assert!(on.contains(&("ssr", false)), "{types:?}");
+        let at = |name: &str| instructions.order.iter().position(|n| n == name).unwrap();
+        // After every HDR pass and tone mapping; the lines stay on top of the outlines.
+        assert!(at("tonemap") < at("editor"), "{types:?}");
+        assert!(at("editor") < at("overlay"), "{types:?}");
+        assert_eq!(at("overlay"), instructions.order.len() - 1, "{types:?}");
+    }
+}
+
+#[test]
 fn a_contributor_is_enabled_only_when_the_plan_has_its_node_and_is_not_ordered() {
     let catalog = Catalog::build();
     let plan = plan(&[

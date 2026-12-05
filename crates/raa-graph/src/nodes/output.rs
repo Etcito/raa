@@ -27,7 +27,7 @@ impl NodeFamily for OutputFamily {
             version: 1,
             category: Category::Output,
             label: "Display",
-            description: "The image shown in the view; exactly one per graph.",
+            description: "The image shown in the view; exactly one per graph. It composites the editor overlays (selection outline, wireframe, overlay lines) at the display extent, with or without a pass.overlay node.",
             pass: None,
             contributor: false,
             default_order: 0,

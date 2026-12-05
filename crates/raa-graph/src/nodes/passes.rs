@@ -2800,7 +2800,7 @@ fn post_types() -> Vec<NodeTypeSpec> {
             "pass.overlay",
             Output,
             "Overlay",
-            "Line overlay drawn onto the tone-mapped output; a side-effect node.",
+            "Line overlay drawn onto the tone-mapped output, after the editor outlines and wireframes; a side-effect node. Without it the display draws the same overlays.",
             "overlay",
             220,
             vec![PortSpec {

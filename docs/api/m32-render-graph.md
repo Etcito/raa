@@ -292,6 +292,13 @@ rank, then the node's document index (issues without a node first), then the lin
 first), then `code` bytewise. `message` states what is wrong with the actual values; `fix` states
 one concrete action.
 
+Editor overlays: `output.display` composites the selection outlines and wireframes (pipeline
+entry `editor`) and the overlay lines (entry `overlay`, `setOverlayLines`) in every graph, after
+tone mapping and at the display extent, so they also appear in a graph without a `pass.overlay`
+node and stay sharp when the scene renders below the display extent. A `pass.overlay` node only
+fixes the lines' place in the authored document. Nothing is drawn while no outline, wireframe or
+line is set.
+
 The planner starts at `output.display` and every declared side-effect node. It follows current-frame links and default inputs. An active `pass.forward` also includes its contributors. Nodes outside that set stay in the authored document as drafts. Compilation, resource budgets and model loading use only the executed set. The document still requires valid node identities, types, declared wiring and the required graph nodes. After loading RAA, call `module.activeRenderGraphNodes(doc)` to read the executed node IDs before creating an engine.
 
 | code | stage | fields | condition |
