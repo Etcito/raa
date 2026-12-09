@@ -766,7 +766,8 @@ sky gradient or flat background, no compute, no storage buffers. Lights: `raa_li
 attachments) binned on the CPU into 16x9x16 view clusters, the N strongest per cluster (default 12) in a uniform array of 256
 lights. The sun casts one orthographic shadow map (2048, 1024 on phones; a bounding sphere of the first 45 m of the view,
 texel-snapped, 3x3 hardware PCF); local lights cast none. Ambient = the authored flat ambient + a desaturated share of the
-sky gradient + a warm ground bounce of the sun (a hemisphere, no AO). No GI, AO, SSR, SSGI, TAA, bloom/grading,
+sky gradient + a warm ground bounce of the sun (a hemisphere, no AO); what the sun's map shadows keeps 30 % of it (a cheap
+stand-in for the sky occlusion GI/AO give the full path). No GI, AO, SSR, SSGI, TAA, bloom/grading,
 volumetrics, VG, water/liquids, decals, neural passes. The time of day drives the sun as in raa-sky (`automatic_light`). Skinning in the vertex shader (palette texture), instances in a float texture (row = handle), per-instance
 slot attribute (GL has no base instance). Materials: S11 surface records and graph material functions composed with the
 baseline prelude (validated with naga; a function that fails is drawn with raa.standard and counted). Textures in one

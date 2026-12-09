@@ -189,9 +189,12 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> FOut {
     } else {
         let sn = normalize(s.normal);
         hdr = s.emissive;
-        hdr = hdr + direct(s, sn, v, -raa_frame.sun_dir.xyz, raa_frame.sun_color.rgb) * sun_shadow(in.world, normalize(in.normal));
-        // Hemisphere ambient: the sky above, reserved2[1] (ground bounce) below.
-        let sky_ambient = mix(raa_frame.reserved2[1].rgb, raa_frame.ambient.rgb, clamp(sn.y * 0.5 + 0.5, 0.0, 1.0));
+        let sun_vis = sun_shadow(in.world, normalize(in.normal));
+        hdr = hdr + direct(s, sn, v, -raa_frame.sun_dir.xyz, raa_frame.sun_color.rgb) * sun_vis;
+        // Hemisphere ambient: the sky above, reserved2[1] (ground bounce) below. With no GI or AO, what the sun does
+        // not reach (under arcades, behind walls) mostly sees little sky either: its ambient drops to 30 %.
+        let sky_ambient = mix(raa_frame.reserved2[1].rgb, raa_frame.ambient.rgb, clamp(sn.y * 0.5 + 0.5, 0.0, 1.0))
+            * mix(0.3, 1.0, sun_vis);
         let ambient = sky_ambient * s.base_color * (1.0 - 0.5 * s.metallic) * s.ao;
         let f0 = mix(vec3<f32>(0.04), s.base_color, s.metallic);
         let spec_ambient = sky_ambient * f0 * (1.0 - s.roughness) * s.ao * raa_frame.clip.w;

@@ -89,6 +89,8 @@ export interface BaselineOptions {
   shadowSize?: number;
   /** How far the sun's shadow reaches from the camera. Default 45 m (30 on phones and tablets). */
   shadowDistance?: number;
+  /** Material textures are halved to at most this side. Default 0 = no cap (512 on phones and tablets, whose atlas is 2048). */
+  textureMaxSide?: number;
 }
 
 /** What createEngine chose ({@link Engine.backendChoice}, {@link RaaModule.lastBackendChoice}). */

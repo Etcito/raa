@@ -276,11 +276,7 @@ impl Particles {
     pub(crate) fn frame(&mut self, dt: f32, time: f32, cap: usize, lit: [f32; 3]) {
         let dt = dt.clamp(0.0, 0.1);
         let count = self.emitters.iter().flatten().count() + usize::from(self.jet.is_some());
-        let per = if count == 0 {
-            cap
-        } else {
-            (cap / count).max(16)
-        };
+        let per = cap.checked_div(count).map_or(cap, |p| p.max(16));
         self.alpha.clear();
         self.additive.clear();
         for e in self.emitters.iter_mut().flatten().chain(self.jet.as_mut()) {

@@ -130,8 +130,8 @@ fn baseline_draws_a_lit_scene_under_webgl2_limits() {
         material: Some(raa_material::MaterialId(graph)),
     }];
     let quad_mesh = b.add_mesh(&gpu, &mesh, None).expect("mesh");
-    let joints: Vec<u16> = vec![0, 1, 0, 0].repeat(4);
-    let weights: Vec<f32> = vec![0.5, 0.5, 0.0, 0.0].repeat(4);
+    let joints: Vec<u16> = [0, 1, 0, 0].repeat(4);
+    let weights: Vec<f32> = [0.5, 0.5, 0.0, 0.0].repeat(4);
     let skinned = b
         .add_mesh(&gpu, &quad(), Some((&joints, &weights)))
         .expect("skinned mesh");
@@ -232,4 +232,73 @@ fn baseline_draws_a_lit_scene_under_webgl2_limits() {
         "the lit textured wall is visible at the centre: {px:?}"
     );
     assert!(px[0] > px[2], "warm texture and light: {px:?}");
+}
+
+#[test]
+fn baseline_sun_casts_a_shadow() {
+    let name = "baseline_sun_casts_a_shadow";
+    let Some(gpu) = webgl2_gpu() else {
+        skip(name, "no adapter accepted the WebGL2 limits");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let opts = BaselineOptions {
+        msaa: 1,
+        auto_scale: false,
+        ..BaselineOptions::default()
+    };
+    let mut b = Baseline::new(&gpu, format, true, opts).expect("baseline");
+    let plain = b.add_material(&gpu, &SurfaceMaterial::default());
+    let quad_mesh = b.add_mesh(&gpu, &quad(), None).expect("mesh");
+    // A floor facing +y and a small slab 1 m above it, west of the origin; the sun travels
+    // east and down, so the slab's shadow falls on the origin (seen from above and south).
+    let up = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    let floor = b.add_node(None, [0.0; 3], up, [10.0; 3]).unwrap();
+    let slab = b.add_node(None, [-1.0, 1.0, 0.0], up, [0.6; 3]).unwrap();
+    b.add_instance(floor, quad_mesh, Some(plain)).unwrap();
+    let occluder = b.add_instance(slab, quad_mesh, Some(plain)).unwrap();
+    b.set_ambient([1.0; 3], 0.02);
+    b.set_sun([1.0, -1.0, 0.0], [1.0; 3], 3.0);
+    b.set_tone(Tone::default());
+    b.set_camera(Camera {
+        eye: [0.0, 6.0, 3.0],
+        target: [0.0, 0.0, 0.0],
+        ..Camera::default()
+    });
+    let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let centre = |b: &mut Baseline| {
+        b.prepare(&gpu, 16.7, (SIZE, SIZE)).expect("prepare");
+        let mut encoder = gpu.device().create_command_encoder(&Default::default());
+        b.record(gpu.device(), &mut encoder, &view);
+        gpu.queue().submit([encoder.finish()]);
+        read_center(&gpu, &target)
+    };
+    let shadowed = centre(&mut b);
+    assert!(b.stats().shadow_draws > 0, "{:?}", b.stats());
+    b.set_visible(occluder, false).unwrap();
+    let lit = centre(&mut b);
+    assert_eq!(b.stats().gpu_errors, 0, "{:?}", b.first_error());
+    assert!(
+        u32::from(lit[0]) > u32::from(shadowed[0]) * 2 + 10,
+        "the slab shadows the origin: lit {lit:?}, shadowed {shadowed:?}"
+    );
 }

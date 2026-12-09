@@ -66,6 +66,9 @@ pub struct BaselineOptions {
     pub shadow_size: u32,
     /// How far from the camera the sun's shadow reaches (m).
     pub shadow_distance: f32,
+    /// Material textures are halved until their longest side is at most this (0 = no cap): a small atlas (phones)
+    /// then holds every texture of a level at an even resolution instead of the first ones full size and the rest refused.
+    pub texture_max_side: u32,
 }
 
 impl Default for BaselineOptions {
@@ -80,6 +83,7 @@ impl Default for BaselineOptions {
             min_scale: 0.5,
             shadow_size: 2048,
             shadow_distance: 45.0,
+            texture_max_side: 0,
         }
     }
 }
@@ -1123,9 +1127,19 @@ impl Baseline {
         mips: bool,
         srgb: bool,
     ) -> Result<u32, RaaError> {
-        let (id, created) =
-            self.atlas
-                .add(gpu.device(), gpu.queue(), width, height, rgba8, mips, srgb)?;
+        let cap = self.opts.texture_max_side;
+        let mut data = std::borrow::Cow::Borrowed(rgba8);
+        let (mut w, mut h) = (width, height);
+        if data.len() == (width as usize) * (height as usize) * 4 {
+            while cap >= 16 && w.max(h) > cap && w > 1 && h > 1 {
+                let (next, nw, nh) = raa_lit::downsample_rgba8(&data, w, h, srgb);
+                data = std::borrow::Cow::Owned(next);
+                (w, h) = (nw, nh);
+            }
+        }
+        let (id, created) = self
+            .atlas
+            .add(gpu.device(), gpu.queue(), w, h, &data, mips, srgb)?;
         if created {
             self.group0 = None;
         }
@@ -2594,7 +2608,7 @@ impl Baseline {
         // desaturated (the full engine's bounce light greys it), and the sunlit ground bounces a little warm light upward.
         let flat = [0, 1, 2].map(|k| self.ambient.0[k] * self.ambient.1);
         let sky_l = luma(sky.3);
-        let sky_amb = [0, 1, 2].map(|k| (sky_l + (sky.3[k] - sky_l) * 0.35) * env_diffuse * 0.4);
+        let sky_amb = [0, 1, 2].map(|k| (sky_l + (sky.3[k] - sky_l) * 0.35) * env_diffuse * 0.32);
         let sun_e = si * (-sd[1] / sl).max(0.0);
         let bounce = [0, 1, 2].map(|k| sc[k] * sun_e * 0.035 * [1.0, 0.93, 0.82][k]);
         let ambient = [0, 1, 2].map(|k| flat[k] + sky_amb[k] + bounce[k] * 0.4);

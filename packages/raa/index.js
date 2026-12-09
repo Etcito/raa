@@ -275,7 +275,7 @@ function traced(engine) {
 
 /** The baseline options of a phone or tablet: a smaller atlas, no MSAA (the governor keeps the scale), fewer lights per
  *  cluster and particles (mobile memory and thermal budgets). Explicit options win. */
-const MOBILE_BASELINE = { atlasSize: 2048, msaa: 1, lightsPerCluster: 8, maxParticles: 1024, frameBudgetMs: 30, shadowSize: 1024, shadowDistance: 30 };
+const MOBILE_BASELINE = { atlasSize: 2048, msaa: 1, lightsPerCluster: 8, maxParticles: 1024, frameBudgetMs: 30, shadowSize: 1024, shadowDistance: 30, textureMaxSide: 512 };
 
 function isMobile() {
   return MOBILE_UA.test(userAgent()) || appleTouch();

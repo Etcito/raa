@@ -257,7 +257,8 @@ impl BaselineEngine {
     /// 'webgpu'), `msaa` (1 or 4, default 4), `powerPreference`, `allowSoftware`, `atlasSize`
     /// (4096), `lightsPerCluster` (12), `maxParticles` (4096), `autoScale` (true: the render
     /// scale and the light cap follow the frame interval), `frameBudgetMs` (30), `minScale` (0.5),
-    /// `shadowSize` (the sun's map, 2048; 0 = no sun shadow), `shadowDistance` (45 m).
+    /// `shadowSize` (the sun's map, 2048; 0 = no sun shadow), `shadowDistance` (45 m), `textureMaxSide`
+    /// (0 = no cap: material textures are halved to at most this side).
     pub async fn create(
         canvas: web_sys::HtmlCanvasElement,
         options: JsValue,
@@ -300,6 +301,7 @@ impl BaselineEngine {
                     min_scale: opt_f32(o, "minScale", d.min_scale)?.clamp(0.25, 1.0),
                     shadow_size: opt_u32(o, "shadowSize", d.shadow_size)?,
                     shadow_distance: opt_f32(o, "shadowDistance", d.shadow_distance)?.max(1.0),
+                    texture_max_side: opt_u32(o, "textureMaxSide", d.texture_max_side)?,
                 },
                 GpuOptions {
                     power_preference: power,

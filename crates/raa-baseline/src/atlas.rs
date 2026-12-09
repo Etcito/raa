@@ -1,7 +1,7 @@
 //! The material texture atlas of the baseline path: one Rgba8Unorm texture with
 //! [`raa_lit::ATLAS_MIP_LEVELS`] levels, shelf-packed with raa-lit's packer (16-texel aligned, so
 //! the levels stay inside their rects), and the rect table as an Rgba32Float texture (one texel per
-//! texture id). A texture that does not fit is halved (at most three times) before it is refused.
+//! texture id). A texture that does not fit is halved (down to 16 texels) before it is refused.
 
 use raa_core::RaaError;
 use raa_lit::{ATLAS_MIP_LEVELS, ShelfPacker, downsample_rgba8, level_size, texture_levels};
@@ -141,7 +141,7 @@ impl Atlas {
         let (id, rect) = loop {
             match self.packer.alloc(w, h) {
                 Ok(found) => break found,
-                Err(e) if halvings < 3 && w > 16 && h > 16 => {
+                Err(e) if w > 16 && h > 16 => {
                     let _ = e;
                     let (next, nw, nh) = downsample_rgba8(&level0, w, h, srgb);
                     level0 = std::borrow::Cow::Owned(next);
