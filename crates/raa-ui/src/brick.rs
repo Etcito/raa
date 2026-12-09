@@ -1,11 +1,74 @@
 //! The GPU side of the UI brick. See the crate docs.
+//!
+//! **Texture-backed mode (WebGL2).** [`UiBrick::new`] picks its [`DataMode`] from the device limits:
+//! with fewer than [`ITEM_STORAGE_BUFFERS`] storage buffers per shader stage (WebGL2 has none) every
+//! read-only storage array of the item and text shaders becomes a 2D data texture
+//! [`DATA_WIDTH`](crate::data_tex::DATA_WIDTH) texels wide, read with `textureLoad` and never sampled:
+//! the word pools (segs, cells, windings, grid headers, paints, effects) are `R32Uint` (float and
+//! signed words bitcast), the instance and glyph records `Rgba32Uint` (10 and 9 texels a record).
+//! Rows grow by doubling up to `max_texture_dimension_2d` and are uploaded whole with
+//! `write_texture` (the last row zero padded); words beyond the largest texture are not resident and
+//! counted in [`UiStats::data_overflows`] (at least 4 Mi words a pool, 419 430 item instances and
+//! 466 033 glyphs with WebGL2's guaranteed 2048 rows). The texture variants of the shaders are
+//! generated from uaa's verbatim WGSL by [`crate::data_tex::texture_source`], so the drawing code is
+//! shared. In this mode the intermediate target is `Rgba8UnormSrgb` (renderable and blendable on every
+//! WebGL2 context; the hardware blends in linear) instead of `Rgba16Float`, which would need a
+//! float-renderable extension. The storage mode is unchanged.
+use crate::data_tex::{self, GrowTex};
 use crate::pools::Pools;
 use crate::stage::FrameStage;
 use crate::wgsl;
 use raa_ui_stream::{AtlasRect, StreamError, layout as l};
 
-const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const STORAGE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const TEXTURE_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MIN_BYTES: u64 = 256;
+/// The storage buffers the item pipeline binds in its fragment stage.
+pub const ITEM_STORAGE_BUFFERS: u32 = 7;
+
+/// Where the brick keeps its pools and frame records on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataMode {
+    /// Read-only storage buffers (WebGPU).
+    Storage,
+    /// 2D data textures read with `textureLoad` (devices without enough storage buffers: WebGL2).
+    Texture,
+}
+
+impl DataMode {
+    /// The mode a device with `limits` gets.
+    pub fn for_limits(limits: &wgpu::Limits) -> Self {
+        if limits.max_storage_buffers_per_shader_stage < ITEM_STORAGE_BUFFERS {
+            DataMode::Texture
+        } else {
+            DataMode::Storage
+        }
+    }
+
+    /// The format of the intermediate (linear premultiplied) target.
+    pub fn target_format(self) -> wgpu::TextureFormat {
+        match self {
+            DataMode::Storage => STORAGE_TARGET_FORMAT,
+            DataMode::Texture => TEXTURE_TARGET_FORMAT,
+        }
+    }
+}
+
+/// The item shader of a mode: uaa's source verbatim, or its data-texture variant.
+pub fn item_source(mode: DataMode) -> Result<String, String> {
+    match mode {
+        DataMode::Storage => Ok(wgsl::ITEM.to_string()),
+        DataMode::Texture => data_tex::texture_source(wgsl::ITEM),
+    }
+}
+
+/// The text shader of a mode: uaa's source verbatim, or its data-texture variant.
+pub fn text_source(mode: DataMode) -> Result<String, String> {
+    match mode {
+        DataMode::Storage => Ok(wgsl::TEXT.to_string()),
+        DataMode::Texture => data_tex::texture_source(wgsl::TEXT),
+    }
+}
 const PREMULTIPLIED: wgpu::BlendComponent = wgpu::BlendComponent {
     src_factor: wgpu::BlendFactor::One,
     dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -38,6 +101,8 @@ pub struct UiStats {
     pub missing_assets: u32,
     pub buffer_growths: u64,
     pub target_recreations: u64,
+    /// Texture mode: syncs where a pool or the frame records outgrew the largest data texture.
+    pub data_overflows: u64,
 }
 
 /// A storage buffer that grows by doubling and mirrors a CPU `Vec<u32>` append-only.
@@ -110,6 +175,52 @@ impl GrowBuf {
     }
 }
 
+/// One GPU array: a storage buffer or a data texture.
+enum Pool {
+    Buf(GrowBuf),
+    Tex(GrowTex),
+}
+
+impl Pool {
+    /// `texel_words` (texture mode): 1 for a word pool, 4 for a record array.
+    fn new(device: &wgpu::Device, mode: DataMode, label: &'static str, texel_words: u32) -> Self {
+        match mode {
+            DataMode::Storage => Pool::Buf(GrowBuf::new(device, label)),
+            DataMode::Texture => Pool::Tex(GrowTex::new(device, label, texel_words)),
+        }
+    }
+
+    /// See `GrowBuf::sync`; `overflow` is set when a data texture could not hold everything.
+    fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u32],
+        tail: &[u32],
+        full: bool,
+        overflow: &mut bool,
+    ) -> bool {
+        match self {
+            Pool::Buf(b) => b.sync(device, queue, data, tail, full),
+            Pool::Tex(t) => {
+                let grew = t.sync(device, queue, data, tail, full);
+                *overflow |= t.overflowed;
+                grew
+            }
+        }
+    }
+
+    fn entry(&self, binding: u32) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding,
+            resource: match self {
+                Pool::Buf(b) => b.buf.as_entire_binding(),
+                Pool::Tex(t) => wgpu::BindingResource::TextureView(&t.view),
+            },
+        }
+    }
+}
+
 struct Page {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -120,6 +231,7 @@ pub struct UiBrick {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
+    mode: DataMode,
     item_layout: wgpu::BindGroupLayout,
     text_layout: wgpu::BindGroupLayout,
     present_layout: wgpu::BindGroupLayout,
@@ -130,14 +242,14 @@ pub struct UiBrick {
     globals: wgpu::Buffer,
     pools: Pools,
     pool_epoch: u32,
-    segs: GrowBuf,
-    cells: GrowBuf,
-    windings: GrowBuf,
-    grid_headers: GrowBuf,
-    paints: GrowBuf,
-    effects: GrowBuf,
-    instances: GrowBuf,
-    glyphs: GrowBuf,
+    segs: Pool,
+    cells: Pool,
+    windings: Pool,
+    grid_headers: Pool,
+    paints: Pool,
+    effects: Pool,
+    instances: Pool,
+    glyphs: Pool,
     item_group: Option<wgpu::BindGroup>,
     pages: Vec<Option<Page>>,
     /// The dedicated image textures (id -> texture with its mip chain), drawn by batches whose page is `IMAGE_PAGE_BASE + id`.
@@ -158,6 +270,20 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
             ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+/// A data texture (texture mode's stand-in for a storage array).
+fn data_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
         },
         count: None,
     }
@@ -237,25 +363,30 @@ impl UiBrick {
     ) -> Self {
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let f = wgpu::ShaderStages::FRAGMENT;
+        let mode = DataMode::for_limits(&device.limits());
+        let data = match mode {
+            DataMode::Storage => storage_entry,
+            DataMode::Texture => data_entry,
+        };
         let item_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raa-ui-items"),
             entries: &[
                 uniform_entry(0),
-                storage_entry(1, f),
-                storage_entry(2, f),
-                storage_entry(3, f),
-                storage_entry(4, f),
-                storage_entry(5, f),
-                storage_entry(6, f),
-                storage_entry(7, vf),
+                data(1, f),
+                data(2, f),
+                data(3, f),
+                data(4, f),
+                data(5, f),
+                data(6, f),
+                data(7, vf),
             ],
         });
         let text_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raa-ui-text"),
             entries: &[
                 uniform_entry(0),
-                storage_entry(1, f),
-                storage_entry(2, vf),
+                data(1, f),
+                data(2, vf),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: f,
@@ -280,7 +411,7 @@ impl UiBrick {
                 binding: 0,
                 visibility: f,
                 ty: wgpu::BindingType::Texture {
-                    // rgba16float is filterable, but the present shader uses textureLoad.
+                    // The target is filterable, but the present shader uses textureLoad.
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
@@ -292,22 +423,23 @@ impl UiBrick {
             color: PREMULTIPLIED,
             alpha: PREMULTIPLIED,
         });
+        // A rewrite failure (pinned by the shader tests) leaves an empty module: a validation error, not a panic.
         let item_pipeline = pipeline(
             device,
             "raa-ui-items",
             &item_layout,
-            wgsl::ITEM,
+            &item_source(mode).unwrap_or_default(),
             ("vs_item", "fs_item"),
-            TARGET_FORMAT,
+            mode.target_format(),
             over,
         );
         let text_pipeline = pipeline(
             device,
             "raa-ui-text",
             &text_layout,
-            wgsl::TEXT,
+            &text_source(mode).unwrap_or_default(),
             ("vs_text", "fs_text"),
-            TARGET_FORMAT,
+            mode.target_format(),
             over,
         );
         let present_pipeline = pipeline(
@@ -336,6 +468,7 @@ impl UiBrick {
             device: device.clone(),
             queue: queue.clone(),
             format: surface_format,
+            mode,
             item_layout,
             text_layout,
             present_layout,
@@ -346,14 +479,14 @@ impl UiBrick {
             globals,
             pools: Pools::default(),
             pool_epoch: 0,
-            segs: GrowBuf::new(device, "raa-ui-segs"),
-            cells: GrowBuf::new(device, "raa-ui-cells"),
-            windings: GrowBuf::new(device, "raa-ui-windings"),
-            grid_headers: GrowBuf::new(device, "raa-ui-grids"),
-            paints: GrowBuf::new(device, "raa-ui-paints"),
-            effects: GrowBuf::new(device, "raa-ui-effects"),
-            instances: GrowBuf::new(device, "raa-ui-instances"),
-            glyphs: GrowBuf::new(device, "raa-ui-glyphs"),
+            segs: Pool::new(device, mode, "raa-ui-segs", 1),
+            cells: Pool::new(device, mode, "raa-ui-cells", 1),
+            windings: Pool::new(device, mode, "raa-ui-windings", 1),
+            grid_headers: Pool::new(device, mode, "raa-ui-grids", 1),
+            paints: Pool::new(device, mode, "raa-ui-paints", 1),
+            effects: Pool::new(device, mode, "raa-ui-effects", 1),
+            instances: Pool::new(device, mode, "raa-ui-instances", 4),
+            glyphs: Pool::new(device, mode, "raa-ui-glyphs", 4),
             item_group: None,
             pages: Vec::new(),
             images: std::collections::HashMap::new(),
@@ -373,6 +506,11 @@ impl UiBrick {
         self.format
     }
 
+    /// Storage buffers or data textures, chosen from the device limits at creation.
+    pub fn data_mode(&self) -> DataMode {
+        self.mode
+    }
+
     /// Adds or replaces an asset block (the resource stream). Returns its handle.
     pub fn set_asset(&mut self, block: &[u32]) -> Result<u32, StreamError> {
         self.pools.insert(block)?;
@@ -389,7 +527,11 @@ impl UiBrick {
         let (width, height) = (width.clamp(1, max), height.clamp(1, max));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("raa-ui-image"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: mips.max(1),
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -398,7 +540,14 @@ impl UiBrick {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.images.insert(id, Page { texture, view, group: None });
+        self.images.insert(
+            id,
+            Page {
+                texture,
+                view,
+                group: None,
+            },
+        );
     }
 
     /// Uploads mip `level` of an image texture (tightly packed RGBA8).
@@ -419,8 +568,16 @@ impl UiBrick {
                 aspect: wgpu::TextureAspect::All,
             },
             bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         Ok(())
     }
@@ -521,7 +678,7 @@ impl UiBrick {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: TARGET_FORMAT,
+            format: self.mode.target_format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -545,15 +702,25 @@ impl UiBrick {
         self.pool_epoch = self.pools.epoch;
         let (d, q) = (&self.device, &self.queue);
         let mut stale = false;
+        let mut o = false;
         let p = &self.pools;
-        stale |= self.segs.sync(d, q, &p.segs, &[], full);
-        stale |= self.cells.sync(d, q, &p.cells, &[], full);
-        stale |= self.windings.sync(d, q, &p.windings, &[], full);
-        stale |= self.grid_headers.sync(d, q, &p.grid_headers, &[], full);
-        stale |= self.paints.sync(d, q, &p.paints, &self.stage.paint, full);
-        stale |= self.effects.sync(d, q, &p.effects, &[], full);
-        stale |= self.instances.sync(d, q, &self.stage.inst, &[], true);
-        stale |= self.glyphs.sync(d, q, &self.stage.glyph, &[], true);
+        stale |= self.segs.sync(d, q, &p.segs, &[], full, &mut o);
+        stale |= self.cells.sync(d, q, &p.cells, &[], full, &mut o);
+        stale |= self.windings.sync(d, q, &p.windings, &[], full, &mut o);
+        stale |= self
+            .grid_headers
+            .sync(d, q, &p.grid_headers, &[], full, &mut o);
+        stale |= self
+            .paints
+            .sync(d, q, &p.paints, &self.stage.paint, full, &mut o);
+        stale |= self.effects.sync(d, q, &p.effects, &[], full, &mut o);
+        stale |= self
+            .instances
+            .sync(d, q, &self.stage.inst, &[], true, &mut o);
+        stale |= self.glyphs.sync(d, q, &self.stage.glyph, &[], true, &mut o);
+        if o {
+            self.stats.data_overflows += 1;
+        }
         if stale {
             self.stats.buffer_growths += 1;
             self.item_group = None;
@@ -578,13 +745,13 @@ impl UiBrick {
                 layout: &self.item_layout,
                 entries: &[
                     entry(0, &self.globals),
-                    entry(1, &self.segs.buf),
-                    entry(2, &self.cells.buf),
-                    entry(3, &self.windings.buf),
-                    entry(4, &self.grid_headers.buf),
-                    entry(5, &self.paints.buf),
-                    entry(6, &self.effects.buf),
-                    entry(7, &self.instances.buf),
+                    self.segs.entry(1),
+                    self.cells.entry(2),
+                    self.windings.entry(3),
+                    self.grid_headers.entry(4),
+                    self.paints.entry(5),
+                    self.effects.entry(6),
+                    self.instances.entry(7),
                 ],
             }));
         }
@@ -598,8 +765,8 @@ impl UiBrick {
                     layout: &self.text_layout,
                     entries: &[
                         entry(0, &self.globals),
-                        entry(1, &self.paints.buf),
-                        entry(2, &self.glyphs.buf),
+                        self.paints.entry(1),
+                        self.glyphs.entry(2),
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::TextureView(&page.view),
@@ -625,8 +792,8 @@ impl UiBrick {
                     layout: &self.text_layout,
                     entries: &[
                         entry(0, &self.globals),
-                        entry(1, &self.paints.buf),
-                        entry(2, &self.glyphs.buf),
+                        self.paints.entry(1),
+                        self.glyphs.entry(2),
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::TextureView(&page.view),
@@ -704,7 +871,9 @@ impl UiBrick {
                     let found = if b[l::B_PAGE] >= l::IMAGE_PAGE_BASE {
                         self.images.get(&(b[l::B_PAGE] - l::IMAGE_PAGE_BASE))
                     } else {
-                        self.pages.get(b[l::B_PAGE] as usize).and_then(Option::as_ref)
+                        self.pages
+                            .get(b[l::B_PAGE] as usize)
+                            .and_then(Option::as_ref)
                     };
                     let Some(Page {
                         group: Some(group), ..
