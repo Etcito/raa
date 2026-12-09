@@ -44,7 +44,7 @@ fn mesh_error(e: &MeshError) -> RaaError {
 }
 
 /// The value at `key`, or None when it is missing, undefined or null.
-fn field(obj: &JsValue, key: &str) -> Result<Option<JsValue>, RaaError> {
+pub(crate) fn field(obj: &JsValue, key: &str) -> Result<Option<JsValue>, RaaError> {
     if !obj.is_object() {
         return Err(invalid(format!(
             "expected an object holding '{key}', got a non-object"
@@ -59,7 +59,7 @@ fn field(obj: &JsValue, key: &str) -> Result<Option<JsValue>, RaaError> {
     })
 }
 
-fn optional_f32s(desc: &JsValue, key: &str) -> Result<Option<Vec<f32>>, RaaError> {
+pub(crate) fn optional_f32s(desc: &JsValue, key: &str) -> Result<Option<Vec<f32>>, RaaError> {
     field(desc, key)?
         .map(|v| {
             v.dyn_ref::<Float32Array>()
@@ -69,11 +69,11 @@ fn optional_f32s(desc: &JsValue, key: &str) -> Result<Option<Vec<f32>>, RaaError
         .transpose()
 }
 
-fn required_f32s(desc: &JsValue, key: &str) -> Result<Vec<f32>, RaaError> {
+pub(crate) fn required_f32s(desc: &JsValue, key: &str) -> Result<Vec<f32>, RaaError> {
     optional_f32s(desc, key)?.ok_or_else(|| invalid(format!("'{key}' is required")))
 }
 
-fn indices(desc: &JsValue) -> Result<Vec<u32>, RaaError> {
+pub(crate) fn indices(desc: &JsValue) -> Result<Vec<u32>, RaaError> {
     let v = field(desc, "indices")?.ok_or_else(|| invalid("'indices' is required".into()))?;
     v.dyn_ref::<Uint32Array>()
         .map(Uint32Array::to_vec)
@@ -81,13 +81,13 @@ fn indices(desc: &JsValue) -> Result<Vec<u32>, RaaError> {
 }
 
 /// Vertex colours: a Float32Array is linear rgba, a Uint8Array sRGB rgba8.
-enum OwnedColors {
+pub(crate) enum OwnedColors {
     Linear(Vec<f32>),
     Srgb8(Vec<u8>),
 }
 
 impl OwnedColors {
-    fn as_colors(&self) -> Colors<'_> {
+    pub(crate) fn as_colors(&self) -> Colors<'_> {
         match self {
             Self::Linear(c) => Colors::Linear(c),
             Self::Srgb8(c) => Colors::Srgb8(c),
@@ -95,7 +95,7 @@ impl OwnedColors {
     }
 }
 
-fn colors(desc: &JsValue) -> Result<Option<OwnedColors>, RaaError> {
+pub(crate) fn colors(desc: &JsValue) -> Result<Option<OwnedColors>, RaaError> {
     let Some(v) = field(desc, "colors")? else {
         return Ok(None);
     };
@@ -112,7 +112,7 @@ fn colors(desc: &JsValue) -> Result<Option<OwnedColors>, RaaError> {
 
 /// A sub-mesh index field: a number that is a non-negative integer in u32 range
 /// (`mesh.submesh_range` otherwise).
-fn submesh_u32(sub: &JsValue, i: u32, key: &str) -> Result<u32, RaaError> {
+pub(crate) fn submesh_u32(sub: &JsValue, i: u32, key: &str) -> Result<u32, RaaError> {
     let x = field(sub, key)?
         .ok_or_else(|| invalid(format!("'subMeshes[{i}].{key}' is required")))?
         .as_f64()

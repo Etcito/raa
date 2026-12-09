@@ -604,7 +604,7 @@ pub(crate) mod web {
         Raw::Other
     }
 
-    fn attachment_offset(value: &JsValue) -> Result<[f32; 3], RaaError> {
+    pub(crate) fn attachment_offset(value: &JsValue) -> Result<[f32; 3], RaaError> {
         let values = if let Some(array) = value.dyn_ref::<Float32Array>() {
             array
                 .to_vec()

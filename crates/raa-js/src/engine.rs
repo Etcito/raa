@@ -854,6 +854,7 @@ impl Engine {
         let req = DeviceRequest {
             optional_features: WEBGPU_OPTIONAL,
             adapter_limits: device_limits(&options).map_err(|e| js_err(&e))?,
+            ..DeviceRequest::default()
         };
         let viewport = (opts.width.max(1), opts.height.max(1));
         let runtime = WebRuntime::new_with(canvas, Box::new(app), opts, &req)

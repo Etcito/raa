@@ -39,6 +39,10 @@ mod trace;
 mod training_capture;
 
 #[cfg(target_arch = "wasm32")]
+mod baseline;
+#[cfg(target_arch = "wasm32")]
+pub use baseline::BaselineEngine;
+#[cfg(target_arch = "wasm32")]
 mod engine;
 #[cfg(target_arch = "wasm32")]
 pub use engine::Engine;
@@ -77,6 +81,35 @@ pub(crate) mod api {
     pub(crate) use m07_mesh_cloth::MeshCloth;
     pub(crate) use m07_mesh_debris::MeshDebris;
     pub(crate) use m21_views::ViewsState;
+
+    /// The api helpers the baseline engine (crate::baseline) shares with `Engine`.
+    pub(crate) mod shared {
+        pub(crate) mod meshes {
+            pub(crate) use super::super::m07_meshes::{
+                OwnedColors, colors, field, indices, optional_f32s, required_f32s, submesh_u32,
+            };
+        }
+        pub(crate) mod materials {
+            pub(crate) use super::super::m10_materials::{
+                diffuse_transmission, optional_bool, surface_data, surface_desc,
+            };
+        }
+        pub(crate) mod lights {
+            pub(crate) use super::super::m28_lights::web::{attachment_offset, read_patch};
+            pub(crate) use super::super::m28_lights::{
+                add, detach, handle_arg, light_cutoff_for, remove, update,
+            };
+        }
+        pub(crate) use super::m13_liquids_particles::emitter_desc;
+
+        /// The S24 time-of-day patch over `current` (api/m08_sky_ibl.rs).
+        pub(crate) fn parse_time_of_day(
+            current: &raa_sky::TimeOfDaySettings,
+            desc: &wasm_bindgen::JsValue,
+        ) -> Result<raa_sky::TimeOfDaySettings, raa_core::RaaError> {
+            super::m08_sky_ibl::parse_time_of_day_js(current, desc)
+        }
+    }
 }
 
 /// Module init: routes every wasm panic message to `console.error`, followed by the wasm call

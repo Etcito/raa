@@ -65,3 +65,14 @@ pub(crate) fn default_slot_providers() -> Vec<SlotProvider> {
         })
         .collect()
 }
+
+/// A composer holding only the default slot providers: enough to validate a user material
+/// function the way `LitRenderer` registers it (the baseline path's registry uses it).
+pub fn default_composer() -> raa_shader::Composer {
+    let mut composer = raa_shader::Composer::new();
+    for p in default_slot_providers() {
+        // One provider per slot at priority 0: no conflict is possible.
+        let _ = composer.add_slot(p);
+    }
+    composer
+}

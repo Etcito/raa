@@ -125,7 +125,7 @@ fn param_to_js(p: &ParamSpec) -> JsValue {
 }
 
 /// The boolean at `key`, or `default` when absent.
-fn optional_bool(obj: &JsValue, key: &str, default: bool) -> Result<bool, RaaError> {
+pub(crate) fn optional_bool(obj: &JsValue, key: &str, default: bool) -> Result<bool, RaaError> {
     match get(obj, key)? {
         None => Ok(default),
         Some(v) => v
@@ -211,7 +211,7 @@ fn surface_params(desc: &JsValue) -> Result<Vec<(String, Vec<f32>)>, RaaError> {
 }
 
 /// Parses a JS `SurfaceMaterialDesc` (`api.invalid_argument` naming the malformed key).
-fn surface_desc(desc: &JsValue) -> Result<SurfaceDesc, RaaError> {
+pub(crate) fn surface_desc(desc: &JsValue) -> Result<SurfaceDesc, RaaError> {
     require_object(desc, "SurfaceMaterialDesc")?;
     let d = SurfaceDesc::default();
     let blend = match optional_string(desc, "blend")?.as_deref() {
@@ -265,7 +265,7 @@ fn map_surface(d: &SurfaceDesc, st: &EngineState) -> Result<raa_lit::SurfaceMate
 
 /// `data`: the base word of the material's data block (m25 addMaterialData), a whole number
 /// in 0..=u32::MAX; absent = 0 (no data).
-fn surface_data(desc: &JsValue) -> Result<u32, RaaError> {
+pub(crate) fn surface_data(desc: &JsValue) -> Result<u32, RaaError> {
     match optional_f64(desc, "data")? {
         None => Ok(0),
         Some(v) if v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v) => Ok(v as u32),
@@ -299,7 +299,7 @@ fn trace_base_color(
 /// [0, 1]): the opaque thin-translucency term of `raa_lit::SurfaceMaterial`
 /// (`diffuse_transmission`, `diffuse_transmission_color`); absent keys keep the defaults (0,
 /// white). Range errors surface as `material.invalid` from the material validation.
-fn diffuse_transmission(desc: &JsValue, m: &mut raa_lit::SurfaceMaterial) -> Result<(), RaaError> {
+pub(crate) fn diffuse_transmission(desc: &JsValue, m: &mut raa_lit::SurfaceMaterial) -> Result<(), RaaError> {
     if let Some(weight) = optional_f32(desc, "diffuseTransmission")? {
         m.diffuse_transmission = weight;
     }

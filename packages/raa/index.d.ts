@@ -57,6 +57,50 @@ export interface EngineOptions {
    * Another value throws `api.invalid_argument`.
    */
   limits?: 'adapter' | 'default';
+  /**
+   * The backend (ARCHITECTURE.md S52). 'webgpu' (default): WebGPU only, the full engine. 'auto': WebGL2 and the baseline
+   * render path when navigator.gpu is missing, no adapter or device is granted, the adapter is a software fallback, the GPU is
+   * Apple / mobile (Mali, Adreno, PowerVR, ...) or the device is iOS / Android; WebGPU elsewhere. 'webgl': WebGL2 always.
+   */
+  gfx?: 'auto' | 'webgpu' | 'webgl';
+  /** 'baseline' on WebGPU: the lightest tier (forward, no compute). WebGL2 is always 'baseline'. Default 'full'. */
+  renderPath?: 'full' | 'baseline';
+  /** Options of the baseline engine (phones and tablets start from smaller ones). */
+  baseline?: BaselineOptions;
+}
+
+/** Options of the baseline render path (crate raa-baseline). */
+export interface BaselineOptions {
+  /** 1 or 4. Default 4 (1 on phones and tablets). */
+  msaa?: number;
+  /** Texture atlas side in texels. Default 4096 (2048 on phones and tablets); textures that do not fit are halved. */
+  atlasSize?: number;
+  /** The light cap of a cluster. Default 12 (8 on phones and tablets); the governor lowers it to 4. */
+  lightsPerCluster?: number;
+  /** Default 4096 (1024 on phones and tablets). */
+  maxParticles?: number;
+  /** The governor follows the frame interval with the render scale, then the light cap. Default true. */
+  autoScale?: boolean;
+  /** The governor's frame budget. Default 30 ms. */
+  frameBudgetMs?: number;
+  /** The governor's lowest render scale. Default 0.5. */
+  minScale?: number;
+  /** The sun's shadow map side. Default 2048 (1024 on phones and tablets); 0 = no sun shadow. */
+  shadowSize?: number;
+  /** How far the sun's shadow reaches from the camera. Default 45 m (30 on phones and tablets). */
+  shadowDistance?: number;
+}
+
+/** What createEngine chose ({@link Engine.backendChoice}, {@link RaaModule.lastBackendChoice}). */
+export interface BackendChoice {
+  backend: 'webgpu' | 'webgl2';
+  renderPath: 'full' | 'baseline';
+  /** Why (e.g. 'gfx=webgl', 'navigator.gpu is unavailable', 'GPU apple metal-3: WebGPU too slow for the full engine'). */
+  reason: string;
+  /** The adapter or WebGL renderer name ('' when hidden). */
+  gpu: string;
+  /** A phone or tablet user agent. */
+  mobile: boolean;
 }
 
 /** A material description for {@link Engine.addMaterial} and {@link Engine.setMaterial}. */
@@ -262,6 +306,12 @@ export interface RaaError extends Error {
  * `scene.stale_instance`. After {@link Engine.dispose} every method throws `api.disposed`.
  */
 export interface Engine {
+  /** 'webgpu' or 'webgl2' (set by createEngine). */
+  readonly backend?: 'webgpu' | 'webgl2';
+  /** 'full' or 'baseline' (S52: forward, no compute; methods the baseline lacks answer neutral defaults). */
+  readonly renderPath?: 'full' | 'baseline';
+  /** Why createEngine chose this backend. */
+  readonly backendChoice?: BackendChoice;
   /** Offline single-view area trace. Planes are tightly packed little-endian raw RGBA16F
    * plus metric R32F, normal RGBA16F and motion RGBA16F when guides are requested. */
   captureAreaSample(nowMs: number, seed: number, guides: boolean): Promise<{
@@ -552,6 +602,8 @@ export interface RaaModule {
    *   `core.request_device`, `core.surface`.
    */
   readonly createEngine: (canvas: HTMLCanvasElement, options?: EngineOptions) => Promise<Engine>;
+  /** The backend createEngine would choose for these options (no canvas is touched). */
+  readonly chooseBackend: (options?: Pick<EngineOptions, 'gfx' | 'renderPath' | 'powerPreference'>) => Promise<BackendChoice>;
   /**
    * Creates new render/compute pipelines with createRenderPipelineAsync /
    * createComputePipelineAsync (true) instead of the synchronous calls (false, the default),
@@ -568,6 +620,8 @@ export interface RaaModule {
  *   the .wasm; default `pkg/raa_js_bg.wasm` next to index.js. Calls share the first call's
  *   instantiation, so these options apply only to the call that instantiates the module.
  */
+/** The choice of the last createEngine, or null. */
+export function lastBackendChoice(): BackendChoice | null;
 export function loadRaa(options?: {
   wasm?: BufferSource | WebAssembly.Module;
   wasmUrl?: string | URL;

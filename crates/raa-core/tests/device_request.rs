@@ -12,6 +12,7 @@ fn device_request_intersects_adapter_features() {
     let req = DeviceRequest {
         optional_features: requested,
         adapter_limits: true,
+        ..DeviceRequest::default()
     };
     let opts = GpuOptions {
         allow_software: true,

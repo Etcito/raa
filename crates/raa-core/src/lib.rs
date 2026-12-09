@@ -15,16 +15,16 @@ mod uniform_cache;
 
 pub use clear::ClearPass;
 pub use error::{LIMIT_CODE, RaaError, limit_refusal, require_limits, storage_binding_limit};
-pub use gpu::{AdapterSummary, DeviceRequest, GpuContext, GpuOptions};
+pub use gpu::{AdapterSummary, DeviceRequest, GpuBackend, GpuContext, GpuOptions, webgl2_limits};
 pub use graph::{
     BACKBUFFER, FrameGraph, PassBuilder, PassId, PrepareContext, RecordContext, RenderPass,
     ResourceId, TargetDesc, TargetSize,
 };
 pub use handle::{Handle, Pool};
 pub use lazy::{
-    Lazy, begin_frame_variants, deferred_draws, immediate_pipelines, lazy_compute_pipeline, note_deferred_draw,
-    per_frame_pipelines, reset_deferred_draws, set_variant_budget, skip_module_validation, take_variant_build,
-    variant_budget,
+    Lazy, begin_frame_variants, deferred_draws, immediate_pipelines, lazy_compute_pipeline,
+    note_deferred_draw, per_frame_pipelines, reset_deferred_draws, set_variant_budget,
+    skip_module_validation, take_variant_build, variant_budget,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use offscreen::OffscreenTarget;

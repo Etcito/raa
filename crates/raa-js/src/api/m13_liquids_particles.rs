@@ -168,7 +168,7 @@ fn kind(name: &str) -> Result<ParticleKind, RaaError> {
 
 /// Converts the JS `EmitterDesc`: `kind` and `position` are required, every other field
 /// overrides the kind's defaults. `colors` are sRGB, converted to linear.
-fn emitter_desc(v: &JsValue) -> Result<EmitterDesc, RaaError> {
+pub(crate) fn emitter_desc(v: &JsValue) -> Result<EmitterDesc, RaaError> {
     let name = get(v, "kind")?
         .ok_or_else(|| invalid("'kind' is required".to_string()))?
         .as_string()

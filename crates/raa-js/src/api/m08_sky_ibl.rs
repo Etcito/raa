@@ -996,6 +996,9 @@ pub(crate) fn serialize_diagnostics(d: &SkyDiagnostics) -> Result<SkyWeatherDiag
 pub(crate) use web::{frame, install};
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) use web::time_of_day_patch as parse_time_of_day_js;
+
+#[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
     use crate::convert::{INVALID_ARGUMENT, api_error, js};
@@ -1063,6 +1066,14 @@ mod web {
     /// A [`Properties`] view of a JS object. `Reflect::has` separates an absent key from one
     /// whose value is `undefined`, and an explicit `null` stays distinct from both.
     struct ReflectSource(JsValue);
+
+    /// [`parse_time_of_day`] of a JS object (the baseline engine's `setTimeOfDay`).
+    pub(crate) fn time_of_day_patch(
+        current: &TimeOfDaySettings,
+        desc: &JsValue,
+    ) -> Result<TimeOfDaySettings, RaaError> {
+        parse_time_of_day(current, &ReflectSource(desc.clone()))
+    }
 
     impl Properties for ReflectSource {
         fn keys(&self) -> Result<Vec<String>, RaaError> {

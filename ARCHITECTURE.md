@@ -744,6 +744,53 @@ Rows (1280 x 720, below scale 1 drawn into a 1280 x 720 canvas; measured rows ca
 ## S51. Post passes beside the render graph
 Seam edits of the post work: `m07_pipeline.rs` (`ViewPost.exposure`, `view_auto_exposure`), raa-lit `add_texture_with`, `index.d.ts` typings, sdfm `render-settings.ts`, `game-display.ts`. When the render graph lands, `exposure.auto` and `sharpen` become nodes `pass.exposure.auto` and `pass.sharpen` (HDR `color` in and out); until then they keep the state their setters gave them.
 
+## S52. WebGL2 fallback: one build, the baseline render path (`raa-baseline`, `BaselineEngine`)
+Decision (owner, 2026-12-09): the published game ran 2 FPS (Safari) / 8 FPS (Chrome) on an Apple M2, and phones have no usable
+WebGPU. ONE raa build carries both wgpu backends (`webgpu` + `webgl` features of the vendored wgpu); the backend is chosen at
+run time before the canvas gets a context (a canvas keeps its first context kind). The full engine stays WebGPU-only (compute,
+storage buffers, DDGI, GTAO, TAA, VG, neural passes cannot run on GL); WebGL2 runs a separate small renderer, the **baseline
+path**, which is also offered on WebGPU as the lightest tier. The editor stays WebGPU-only.
+
+Selection (`packages/raa/index.js` `chooseBackend`, `createEngine` options `gfx` / `renderPath`): `gfx` 'webgpu' (default:
+callers that do not opt in keep WebGPU + full), 'webgl', or 'auto' = WebGL2 + baseline when navigator.gpu is missing, no adapter
+or device is granted, the adapter is a software fallback, the GPU vendor/architecture is Apple, ARM/Mali, Qualcomm/Adreno,
+Imagination/PowerVR, Samsung, Broadcom, the UA is iOS/iPadOS (touch Mac) or mobile, or macOS hides the adapter info; WebGPU +
+full elsewhere. `renderPath: 'baseline'` on WebGPU = the light tier. Phones and tablets get smaller baseline options (atlas
+2048, MSAA 1, 8 lights per cluster, 1024 particles). The engine object carries `backend`, `renderPath`, `backendChoice`;
+methods the baseline lacks answer neutral defaults through the JS facade (`BASELINE_DEFAULTS`), so a host calls one API.
+sdfm game pages pass `gfx: 'auto'` (overridden by `?gfx=webgl|webgpu|light|auto` and the game setting `renderer`).
+
+The baseline path (crate `raa-baseline`, wasm class `BaselineEngine` in `crates/raa-js/src/baseline.rs`): one forward pass
+(MSAA 4 when supported), inline tone mapping (AgX / ACES / linear, looks, exposure) and height fog in the fragment shader, a
+sky gradient or flat background, no compute, no storage buffers. Lights: `raa_lit::LocalLights` (same descriptors, cutoff,
+attachments) binned on the CPU into 16x9x16 view clusters, the N strongest per cluster (default 12) in a uniform array of 256
+lights. The sun casts one orthographic shadow map (2048, 1024 on phones; a bounding sphere of the first 45 m of the view,
+texel-snapped, 3x3 hardware PCF); local lights cast none. Ambient = the authored flat ambient + a desaturated share of the
+sky gradient + a warm ground bounce of the sun (a hemisphere, no AO). No GI, AO, SSR, SSGI, TAA, bloom/grading,
+volumetrics, VG, water/liquids, decals, neural passes. The time of day drives the sun as in raa-sky (`automatic_light`). Skinning in the vertex shader (palette texture), instances in a float texture (row = handle), per-instance
+slot attribute (GL has no base instance). Materials: S11 surface records and graph material functions composed with the
+baseline prelude (validated with naga; a function that fails is drawn with raa.standard and counted). Textures in one
+RGBA8 atlas with 5 mips (halved up to 3 times when full). Particles simulated on the CPU (same emitter descriptors), alpha
+and additive billboards; flame jets become CPU flames. A governor follows the frame interval: render scale down to 0.5 (an
+offscreen target blitted linearly), then the light cap down to 4; back up when frames are cheap.
+
+WebGL2 limits the baseline is written for (wgpu `Limits::downlevel_webgl2_defaults`, checked by `tests/webgl2_frame.rs`
+on wgpu's GL backend):
+
+| Limit | WebGL2 (wgpu) | WebGPU default | Baseline use |
+|---|---|---|---|
+| compute shaders | none | yes | none |
+| storage buffers / textures per stage | 0 / 0 | 8 / 4 | none |
+| sampled textures per stage | 16 | 16 | 8 (incl. the sun's depth map) |
+| uniform buffers per stage | 11 | 12 | 2 |
+| uniform block size | 16 KiB | 64 KiB | 16 KiB lights (vec4 array: an array of structs costs ANGLE/FXC ~100 s), 592 B frame, 272 B material |
+| texture 2D size | 2048 (wgpu floor; real GPUs 4096+) | 8192 | atlas 4096 (2048 mobile), data textures 2048 wide |
+| vertex buffers / attributes | 8 / 16 | 8 / 16 | 4 / 8 |
+| base instance / first instance | no | yes | per-instance slot attribute |
+| copy buffer to texture alignment | 256 B rows | 256 B rows | padded rows |
+| read-write depth / multisample resolve of depth | no | yes | depth not resolved |
+| timestamp queries | no | optional | CPU frame interval only |
+
 ## Module ownership
 
 | Module | Files | Consumes |
@@ -2739,3 +2786,7 @@ The S50 imported-texture material.
 
 ## Module: sdfm-post-evidence
 The S50 editor evidence.
+
+## Module: raa-baseline
+S52 baseline render path: `crates/raa-baseline/**`, `crates/raa-js/src/baseline.rs`, `packages/raa/index.js` backend choice
+and facade, raa-core `GpuBackend` / `webgl2_limits`.

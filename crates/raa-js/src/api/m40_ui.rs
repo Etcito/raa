@@ -10,6 +10,7 @@ use raa_core::{GpuContext, RaaError};
 use raa_ui::{SharedUi, UiBrick};
 use raa_web::FrameInput;
 use wasm_bindgen::prelude::*;
+use crate::baseline::BaselineEngine;
 
 use crate::engine::InstallCtx;
 use crate::state::EngineState;
@@ -29,8 +30,12 @@ fn not_init() -> JsValue {
     js_err(&api_error(INVALID_ARGUMENT, "uiInit() has not been called"))
 }
 
-#[wasm_bindgen(js_class = Engine)]
-impl Engine {
+/// The methods below are shared by `Engine` and `BaselineEngine` (crate::baseline): both hold
+/// `ui`, `ui_core` and `live_runtime()`.
+macro_rules! ui_brick_api {
+    ($ty:ident) => {
+#[wasm_bindgen]
+impl $ty {
     /// Creates the UI brick (pipelines, pools) and installs it as the overlay of every
     /// presented frame. Call at load, not during play. Idempotent.
     #[wasm_bindgen(js_name = uiInit)]
@@ -132,3 +137,7 @@ impl Engine {
         Ok(o.into())
     }
 }
+    };
+}
+ui_brick_api!(Engine);
+ui_brick_api!(BaselineEngine);

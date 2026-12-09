@@ -88,14 +88,47 @@ impl Default for GpuOptions {
     }
 }
 
+/// Which browser graphics API a canvas context uses.
+///
+/// `WebGpu` (default) is the full engine's API. `WebGl2` creates a WebGL2 context through wgpu's
+/// GL backend with [`webgl2_limits`]: no compute, no storage buffers or textures (the baseline
+/// render path only). Natively, `WebGl2` keeps the adapter but requests the same WebGL2 limits,
+/// so tests exercise the baseline path under the limits it ships with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuBackend {
+    #[default]
+    WebGpu,
+    WebGl2,
+}
+
+impl GpuBackend {
+    /// `webgpu` or `webgl2` (JS `engine.backend`).
+    pub fn name(self) -> &'static str {
+        match self {
+            GpuBackend::WebGpu => "webgpu",
+            GpuBackend::WebGl2 => "webgl2",
+        }
+    }
+}
+
+/// The limits a WebGL2 device is created with: wgpu's downlevel WebGL2 defaults, with the
+/// adapter's texture resolution and alignments (ARCHITECTURE.md S52 limits table).
+pub fn webgl2_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits::downlevel_webgl2_defaults()
+        .using_resolution(adapter.clone())
+        .using_alignment(adapter.clone())
+}
+
 /// What to ask of the device beyond the core WebGPU defaults.
 ///
 /// `optional_features` are enabled only where the adapter has them (never required);
 /// `adapter_limits` requests the adapter's own limits instead of the default limits.
+/// `backend` picks the browser API ([`GpuBackend`]); `WebGl2` ignores both other fields.
 #[derive(Clone, Debug, Default)]
 pub struct DeviceRequest {
     pub optional_features: wgpu::Features,
     pub adapter_limits: bool,
+    pub backend: GpuBackend,
 }
 
 /// What the browser reported when it lost the device: the reason and the message.
@@ -222,14 +255,22 @@ impl GpuContext {
         req: &DeviceRequest,
     ) -> Result<GpuContext, RaaError> {
         let summary = AdapterSummary::from_info(&adapter.get_info());
-        let required_limits = if req.adapter_limits {
+        let webgl2 = req.backend == GpuBackend::WebGl2;
+        let required_limits = if webgl2 {
+            webgl2_limits(&adapter.limits())
+        } else if req.adapter_limits {
             adapter.limits()
         } else {
             wgpu::Limits::default()
         };
+        let required_features = if webgl2 {
+            wgpu::Features::empty()
+        } else {
+            req.optional_features & adapter.features()
+        };
         let desc = wgpu::DeviceDescriptor {
             label: Some("raa-device"),
-            required_features: req.optional_features & adapter.features(),
+            required_features,
             required_limits,
             ..Default::default()
         };
@@ -269,14 +310,21 @@ impl GpuContext {
         opts: &GpuOptions,
         req: &DeviceRequest,
     ) -> Result<(GpuContext, crate::CanvasSurface), RaaError> {
-        if !navigator_gpu_present() {
+        let webgl2 = req.backend == GpuBackend::WebGl2;
+        if !webgl2 && !navigator_gpu_present() {
             return Err(RaaError::NoAdapter(
                 "navigator.gpu is unavailable (WebGPU disabled or unsupported)".to_string(),
             ));
         }
         let (width, height) = (canvas.width(), canvas.height());
+        // WebGL2: wgpu's GL backend makes the canvas's `webgl2` context when the surface is
+        // created, and the adapter belongs to that context (a canvas holds one context kind).
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
+            backends: if webgl2 {
+                wgpu::Backends::GL
+            } else {
+                wgpu::Backends::BROWSER_WEBGPU
+            },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = instance

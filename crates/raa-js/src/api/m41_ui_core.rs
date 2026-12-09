@@ -19,6 +19,7 @@ use raa_ui_core::validate_doc::load_ui_doc_text;
 use raa_web::FrameInput;
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
+use crate::baseline::BaselineEngine;
 
 pub(crate) fn install(_: &mut InstallCtx<'_>) -> Result<(), RaaError> {
     Ok(())
@@ -155,8 +156,12 @@ pub fn ui_woff2_stream(bytes: &[u8]) -> Result<Uint8Array, JsValue> {
     Ok(Uint8Array::from(s.as_slice()))
 }
 
-#[wasm_bindgen(js_class = Engine)]
-impl Engine {
+/// The methods below are shared by `Engine` and `BaselineEngine` (crate::baseline): both hold
+/// `ui`, `ui_core` and `live_runtime()`.
+macro_rules! ui_core_api {
+    ($ty:ident) => {
+#[wasm_bindgen]
+impl $ty {
     /// Creates the UI runtime from a validated document text, the asset texts (`.ui.json`) it lists and the fonts.
     /// `config`: `{doc: string, assets: string[], fonts: {family, weight, bytes: Uint8Array, decompressed?: Uint8Array}[],
     /// viewport: {width, height, pixelRatio, safeArea?}, nowMs?, atlasRangePx?}`. `atlasRangePx` (default 16) is the single
@@ -502,3 +507,7 @@ impl Engine {
             .collect())
     }
 }
+    };
+}
+ui_core_api!(Engine);
+ui_core_api!(BaselineEngine);

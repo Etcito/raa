@@ -590,8 +590,9 @@ impl WeatherPlayback {
 
 /// The automatic directional light: the sun while it lights the scene, the moon after the
 /// source's handoff, with the source's fades and stepped direction. Directions are
-/// converted from towards-body to RAA's light travel direction.
-fn automatic_light(
+/// converted from towards-body to RAA's light travel direction. Public for the baseline path
+/// (ARCHITECTURE.md S52), which has no sky feature but follows the same sun.
+pub fn automatic_light(
     sky: &CelestialSky,
     daylight: &DirectionalLight,
 ) -> (DominantLight, DirectionalLight) {

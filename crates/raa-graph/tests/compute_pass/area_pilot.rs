@@ -13,6 +13,7 @@ fn gpu() -> GpuContext {
         &DeviceRequest {
             optional_features: wgpu::Features::TIMESTAMP_QUERY,
             adapter_limits: true,
+            ..DeviceRequest::default()
         },
     ))
     .expect("area pilot requires a WebGPU adapter")

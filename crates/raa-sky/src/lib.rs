@@ -52,6 +52,7 @@ pub use desc::{
 };
 pub use feature::{SkyFeature, SkyHandle};
 pub use observations::*;
+pub use state::automatic_light;
 pub use time_of_day::*;
 pub use tunables::{CloudTunables, SKY_TUNABLES, tunables};
 pub use weather::*;

@@ -1,0 +1,25 @@
+[package]
+name = "raa-baseline"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+rust-version.workspace = true
+description = "The baseline render path: one forward pass with no compute and no storage buffers (WebGL2 limits), CPU light clusters, CPU particles, inline fog and tone mapping."
+publish = false
+
+[dependencies]
+raa-core = { workspace = true }
+raa-shader = { path = "../raa-shader" }
+raa-lit = { path = "../raa-lit" }
+raa-matfn = { path = "../raa-matfn" }
+raa-mesh = { path = "../raa-mesh" }
+raa-geom = { workspace = true }
+raa-math = { workspace = true }
+raa-web = { workspace = true }
+raa-particles = { path = "../raa-particles" }
+wgpu = { workspace = true }
+naga = { workspace = true }
+
+[dev-dependencies]
+raa-material = { workspace = true }
+naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
