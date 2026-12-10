@@ -195,7 +195,10 @@ export interface Engine {
   /** Selects resident local chips to activate in the next nonzero step. */
   activateMeshDebris(mesh: number, cells: Uint32Array, impact: Float32Array): void;
 
-  /** Advances GPU debris by 0–0.1 seconds before `render`; the lit vertex stream is overwritten on-device. */
+  /**
+   * Advances debris by 0–0.1 seconds before `render`. WebGPU: GPU solver, the lit vertex stream is overwritten
+   * on-device. WebGL2 (`BaselineEngine`): the same solver on the CPU, chips drawn as rigid skin joints (ARCHITECTURE S52.3).
+   */
   stepMeshDebris(mesh: number, dtSeconds: number): void;
 
   /** Starts WebGPU cloth with two independent triangles (six vertices) per grid quad and a reserved fringe stream.

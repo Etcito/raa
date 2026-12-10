@@ -856,6 +856,35 @@ in 1.9 s on an RTX 3090). Consumer: `BaselineEngine.setBakedLighting(instance, i
 locations 8/9, pipeline key `baked`), `setBakedProbes(grid)` (trilinear ambient cube sampled on the CPU at each non-baked
 instance's bounds centre), graph node `gl.baked` (mode off | indirect | all, intensity, probes).
 
+### S52.3 Gameplay never depends on the render backend (decision 2026-12-10)
+
+What a player can do and what the world does in response is identical on WebGPU and WebGL2. Only the looks differ. The
+baseline facade's silent no-ops (BASELINE_DEFAULTS, an undefined result) are allowed only for calls whose effect is purely
+visual (GI, post, fluids, water, particle wakes, virtual geometry). A call whose result shapes play has a baseline
+implementation. The one that did not was mesh debris: Voronoi door cells and concrete pillar chips never moved under
+WebGL2 while the game had already removed their colliders, so the door and the pillars looked intact but could be walked
+through.
+
+- **Mesh debris on the baseline** (`raa-baseline/src/debris.rs`, `CpuDebris`) is a CPU port of `mesh_debris.wgsl`, the same
+  Jacobi rigid-chip solver. It uses the same validation and errors, 120 Hz substeps, the same impact record and collapse
+  rule, and the same localized neighbours and selection. The pair search uses a uniform grid; chips above the 90th
+  percentile radius are tested by brute force. Candidates are read in ascending order, the shader's summation order, so
+  `tests/debris_parity.rs` (the WGSL run headless) agrees within 5e-7 m after 10 frames and 5e-4 m after 3 s. Chips
+  sleep after 120 still substeps and wake on contact.
+- **Drawing**: `startMeshDebris` turns the mesh into a rigidly skinned one: joint = chip, weight 1, from the retained
+  addMesh vertices (`RETAINED_MESHES` 8 / 48 MB). Bounds come from the travel box. Every instance gets a rest-pose
+  palette at once. `stepMeshDebris` writes only the moved chips' matrices into the palettes of the mesh's instances, so
+  no vertex upload is needed. The cost is about 2.4 ms per 1/30 s for 720 chips, native.
+- **No first-draw stall**: ANGLE links a program and makes a new mesh's buffers resident at the first draw, measured
+  at 150-220 ms for a 148 k-vertex debris mesh revealed mid-play. The baseline creates the pipelines of hidden and
+  culled instances ahead of time. It also draws one hidden instance of every (pipeline, mesh) pair not drawn yet,
+  once, on a null instance row, in the forward and shadow passes. `updateMesh` rewrites a mesh's buffers in place
+  when they are large enough.
+- **Woven cloth** keeps the GPU compute solver as its tear authority on WebGPU. Without compute, sdfm
+  (`play-woven-curtain.ts`, `tearTriangularClothRest`) runs a CPU static stand-in: shots remove the hit cloth triangles
+  and fire the same tear listeners, and the mesh is redrawn without them. The cloth does not move (the CPU cloth solver
+  costs about 22 ms per frame).
+
 ## Module ownership
 
 | Module | Files | Consumes |

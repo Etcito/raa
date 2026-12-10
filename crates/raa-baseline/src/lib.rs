@@ -17,6 +17,7 @@ mod atlas;
 pub mod atmosphere;
 pub mod clusters;
 pub mod config;
+pub mod debris;
 pub mod graph;
 mod liquids;
 mod particles;

@@ -729,6 +729,9 @@ impl BaselineEngine {
             set(&d, "lightRefs", s.light_refs);
             set(&d, "lightsPerCluster", s.lights_per_cluster);
             set(&d, "particles", s.particles);
+            set(&d, "debrisMeshes", s.debris_meshes);
+            set(&d, "debrisChips", s.debris_chips);
+            set(&d, "primedDraws", s.primed_draws);
             set(&d, "frameMs", s.frame_ms);
             set(&d, "pipelines", s.pipelines);
             set(&d, "failedFunctions", s.failed_functions);
@@ -991,6 +994,42 @@ impl BaselineEngine {
     #[wasm_bindgen(js_name = removeMesh)]
     pub fn remove_mesh(&mut self, id: u32) -> Result<(), JsValue> {
         self.with(|_, b| b.remove_mesh(id))
+    }
+
+    /// Starts rigid debris for an unskinned mesh created via addMesh (right before: its rest vertices are read from the
+    /// CPU copy the baseline keeps of its latest meshes). The pieces move on the CPU (raa-baseline debris.rs, a port of
+    /// the full engine's compute solver) and are drawn rigidly skinned (one palette joint per chip): same arguments,
+    /// refusals and motion as `Engine.startMeshDebris`.
+    #[wasm_bindgen(js_name = startMeshDebris)]
+    pub fn start_mesh_debris(
+        &mut self,
+        mesh: u32,
+        owners: Uint32Array,
+        centers: Float32Array,
+        impact: Float32Array,
+        neighbors: Option<Uint32Array>,
+    ) -> Result<(), JsValue> {
+        let (owners, centers, impact) = (owners.to_vec(), centers.to_vec(), impact.to_vec());
+        let neighbors = neighbors.map(|n| n.to_vec());
+        self.with(|gpu, b| b.start_mesh_debris(gpu, mesh, &owners, &centers, &impact, neighbors.as_deref()))
+    }
+
+    /// Queues selected cells of resident local debris for release at the next step.
+    #[wasm_bindgen(js_name = activateMeshDebris)]
+    pub fn activate_mesh_debris(
+        &mut self,
+        mesh: u32,
+        cells: Uint32Array,
+        impact: Float32Array,
+    ) -> Result<(), JsValue> {
+        let (cells, impact) = (cells.to_vec(), impact.to_vec());
+        self.with(|_, b| b.activate_mesh_debris(mesh, &cells, &impact))
+    }
+
+    /// Advances the debris and writes the chips' poses into the joint palette. Call before render.
+    #[wasm_bindgen(js_name = stepMeshDebris)]
+    pub fn step_mesh_debris(&mut self, mesh: u32, dt_seconds: f32) -> Result<(), JsValue> {
+        self.with(|_, b| b.step_mesh_debris(mesh, dt_seconds))
     }
 
     /// Accepted and ignored: the colour stream feeds the GI voxelizer, which the baseline lacks.

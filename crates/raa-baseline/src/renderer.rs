@@ -175,6 +175,11 @@ pub struct BaselineStats {
     pub baked_instances: u32,
     /// Instances lit by the baked probe grid's ambient cubes.
     pub probe_instances: u32,
+    /// Meshes with CPU rigid debris, and their released chips.
+    pub debris_meshes: u32,
+    pub debris_chips: u32,
+    /// Draws of hidden instances on the null row so far (`prime_reps`).
+    pub primed_draws: u32,
 }
 
 /// What [`Baseline::set_config`] did.
@@ -559,6 +564,23 @@ pub struct Baseline {
     fn_wgsl: HashMap<u32, String>,
     failed_fns: HashSet<u32>,
     meshes: Vec<Option<Mesh>>,
+    /// The interleaved vertices of the latest unskinned meshes (`startMeshDebris` reads its rest geometry here: the
+    /// GPU copy cannot be read back under WebGL2). Bounded by `RETAINED_MESHES` / `RETAINED_BYTES`.
+    retained: std::collections::VecDeque<(u32, Vec<f32>)>,
+    /// CPU rigid debris of meshes (crate::debris), keyed by mesh handle, with the mesh's interleaved vertices.
+    debris: HashMap<u32, crate::debris::CpuDebris>,
+    /// Instances whose pipelines are created at the next prepare even when hidden or culled (`key_scan_all`: every
+    /// instance): revealing an instance or turning towards it never compiles a pipeline mid-play (a GL link can take
+    /// 100+ ms on ANGLE).
+    key_scan: Vec<u32>,
+    key_scan_all: bool,
+    /// (pipeline key, mesh) pairs the forward pass has drawn, and one hidden instance (handle, sub, material index) of
+    /// each pair not drawn yet: that instance is drawn once on a null instance row (a zero transform, no fragment), so
+    /// the GL driver links the program and makes the mesh's buffers resident before the instance is revealed (ANGLE does
+    /// this at the first draw: a 150-220 ms stall measured on Windows Chrome when a hidden debris mesh was first shown).
+    drawn_keys: HashSet<(PipelineKey, u32)>,
+    prime_reps: HashMap<(PipelineKey, u32), (u32, u32, u32, bool)>,
+    primed_draws: u32,
     materials: Vec<Option<Material>>,
     default_material: Material,
     nodes: Vec<Option<Node>>,
@@ -683,6 +705,16 @@ fn uniform_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer
         mapped_at_creation: false,
     })
 }
+
+fn solver_identity() -> [f32; 16] {
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// Floats of one interleaved vertex: position, normal, uv, tangent.
+const VERTEX_FLOATS: usize = 12;
+/// Meshes whose rest vertices stay readable for `start_mesh_debris`, and their total bytes.
+const RETAINED_MESHES: usize = 64;
+const RETAINED_BYTES: usize = 48 << 20;
 
 fn vertex_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -1032,6 +1064,13 @@ impl Baseline {
             fn_wgsl: HashMap::new(),
             failed_fns: HashSet::new(),
             meshes: Vec::new(),
+            retained: std::collections::VecDeque::new(),
+            debris: HashMap::new(),
+            key_scan: Vec::new(),
+            key_scan_all: false,
+            drawn_keys: HashSet::new(),
+            prime_reps: HashMap::new(),
+            primed_draws: 0,
             materials: Vec::new(),
             default_material: Material {
                 record,
@@ -1248,9 +1287,12 @@ impl Baseline {
     ) -> Result<(), RaaError> {
         let slot = self.material_mut(handle)?;
         let tint_graph = slot.tint_graph;
+        let before = (slot.function, slot.transparent, slot.double_sided, slot.hidden);
         *slot = Self::material_from(m);
         slot.tint_graph = tint_graph;
         let f = slot.function;
+        // A change of pipeline key (function, blending, sides, hidden) re-checks every instance's pipelines.
+        self.key_scan_all |= before != (slot.function, slot.transparent, slot.double_sided, slot.hidden);
         self.materials_dirty = true;
         self.module(gpu.device(), f);
         Ok(())
@@ -1366,9 +1408,11 @@ impl Baseline {
         mesh: &AttributedMesh,
         skin: Option<(&[u16], &[f32])>,
     ) -> Result<u32, RaaError> {
-        let m = self.upload_mesh(gpu, mesh, skin)?;
+        let (m, v) = self.upload_mesh(gpu, mesh, skin, None)?;
         self.meshes.push(Some(m));
-        Ok(self.meshes.len() as u32)
+        let handle = self.meshes.len() as u32;
+        self.retain(handle, v);
+        Ok(handle)
     }
 
     pub fn update_mesh(
@@ -1381,12 +1425,37 @@ impl Baseline {
         if !self.has_mesh(handle) {
             return Err(unknown("mesh", handle));
         }
-        let m = self.upload_mesh(gpu, mesh, skin)?;
+        // The buffers are rewritten in place when they are large enough: a new GL buffer is made resident at its first
+        // draw (ANGLE), a 50-200 ms stall for a large mesh, where an in-place write is not.
+        let prev = self.meshes[handle as usize - 1].take();
+        let (m, v) = match self.upload_mesh(gpu, mesh, skin, prev.as_ref()) {
+            Ok(r) => r,
+            Err(e) => {
+                self.meshes[handle as usize - 1] = prev;
+                return Err(e);
+            }
+        };
         self.meshes[handle as usize - 1] = Some(m);
+        self.debris.remove(&handle);
+        self.retained.retain(|(h, _)| *h != handle);
+        self.retain(handle, v);
+        // New buffers (or a new skin) are primed again for the hidden instances of the mesh.
+        self.drawn_keys.retain(|(_, m)| *m != handle);
+        let users: Vec<u32> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.as_ref().is_some_and(|i| i.mesh == handle))
+            .map(|(h, _)| h as u32 + 1)
+            .collect();
+        self.key_scan.extend(users);
         Ok(())
     }
 
     pub fn remove_mesh(&mut self, handle: u32) -> Result<(), RaaError> {
+        self.debris.remove(&handle);
+        self.drawn_keys.retain(|(_, m)| *m != handle);
+        self.retained.retain(|(h, _)| *h != handle);
         self.meshes
             .get_mut((handle as usize).wrapping_sub(1))
             .and_then(Option::take)
@@ -1421,9 +1490,14 @@ impl Baseline {
         gpu: &GpuContext,
         mesh: &AttributedMesh,
         skin: Option<(&[u16], &[f32])>,
-    ) -> Result<Mesh, RaaError> {
+        prev: Option<&Mesh>,
+    ) -> Result<(Mesh, Option<Vec<f32>>), RaaError> {
         let device = gpu.device();
         let queue = gpu.queue();
+        // `prev`'s buffer when it is at least `size` bytes (vertex streams must match exactly: a draw reads them whole).
+        let reuse = |b: Option<&wgpu::Buffer>, size: u64, exact: bool| {
+            b.filter(|b| if exact { b.size() == size.max(16) } else { b.size() >= size.max(16) }).cloned()
+        };
         let mut mesh = mesh.clone();
         if mesh.tangents.is_none() && mesh.uvs.is_some() {
             mesh.ensure_tangents();
@@ -1473,9 +1547,11 @@ impl Baseline {
                 .flat_map(f32::to_le_bytes)
                 .collect(),
         };
-        let vertices = vertex_buffer(device, "raa.baseline.mesh.vertices", v.len() as u64);
+        let vertices = reuse(prev.map(|m| &m.vertices), v.len() as u64, true)
+            .unwrap_or_else(|| vertex_buffer(device, "raa.baseline.mesh.vertices", v.len() as u64));
         queue.write_buffer(&vertices, 0, &v);
-        let color_buffer = vertex_buffer(device, "raa.baseline.mesh.colors", colors.len() as u64);
+        let color_buffer = reuse(prev.map(|m| &m.colors), colors.len() as u64, true)
+            .unwrap_or_else(|| vertex_buffer(device, "raa.baseline.mesh.colors", colors.len() as u64));
         queue.write_buffer(&color_buffer, 0, &colors);
         let mut joints = 0;
         let skin_buffer = match skin {
@@ -1494,7 +1570,8 @@ impl Baseline {
                     }
                 }
                 joints = joints.max(j.iter().copied().max().map_or(0, |m| u32::from(m) + 1));
-                let b = vertex_buffer(device, "raa.baseline.mesh.skin", s.len() as u64);
+                let b = reuse(prev.and_then(|m| m.skin.as_ref()), s.len() as u64, true)
+                    .unwrap_or_else(|| vertex_buffer(device, "raa.baseline.mesh.skin", s.len() as u64));
                 queue.write_buffer(&b, 0, &s);
                 Some(b)
             }
@@ -1507,11 +1584,13 @@ impl Baseline {
             None => None,
         };
         let idx = &mesh.base.indices;
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("raa.baseline.mesh.indices"),
-            size: (idx.len() as u64 * 4).max(16),
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let indices = reuse(prev.map(|m| &m.indices), idx.len() as u64 * 4, false).unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("raa.baseline.mesh.indices"),
+                size: (idx.len() as u64 * 4).max(16),
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
         if !idx.is_empty() {
             queue.write_buffer(&indices, 0, &u32_bytes(idx));
@@ -1536,18 +1615,202 @@ impl Baseline {
             .enumerate()
             .max_by_key(|(i, s)| (s.count, std::cmp::Reverse(*i)))
             .map_or(0, |(i, _)| i);
-        Ok(Mesh {
-            vertices,
-            colors: color_buffer,
-            skin: skin_buffer,
-            indices,
-            subs,
-            largest,
-            center,
-            radius,
-            joints,
-            vertex_count: n as u32,
-        })
+        let retained = (skin_buffer.is_none() && v.len() <= RETAINED_BYTES / 2).then(|| {
+            v.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+        });
+        Ok((
+            Mesh {
+                vertices,
+                colors: color_buffer,
+                skin: skin_buffer,
+                indices,
+                subs,
+                largest,
+                center,
+                radius,
+                joints,
+                vertex_count: n as u32,
+            },
+            retained,
+        ))
+    }
+
+    fn retain(&mut self, handle: u32, vertices: Option<Vec<f32>>) {
+        let Some(vertices) = vertices else { return };
+        self.retained.push_back((handle, vertices));
+        let mut bytes: usize = self.retained.iter().map(|(_, v)| v.len() * 4).sum();
+        while self.retained.len() > RETAINED_MESHES || bytes > RETAINED_BYTES {
+            let Some((_, v)) = self.retained.pop_front() else { break };
+            bytes -= v.len() * 4;
+        }
+    }
+
+    // ------------------------------------------------------------------ mesh debris (CPU, crate::debris)
+
+    /// Starts rigid debris on `mesh` (an unskinned mesh added just before: its rest vertices must still be retained),
+    /// with the full engine's `startMeshDebris` arguments and refusals. The mesh becomes a rigidly skinned mesh (each
+    /// vertex bound to its chip with weight 1); a step writes one joint per chip into the palette of every instance that
+    /// draws it, so the vertices are never rewritten. Internal faces of unbroken resident cells stay drawn (they lie inside
+    /// the solid; the full engine collapses them to save overdraw).
+    pub fn start_mesh_debris(
+        &mut self,
+        gpu: &GpuContext,
+        mesh: u32,
+        owners: &[u32],
+        centers: &[f32],
+        impact: &[f32],
+        neighbors: Option<&[u32]>,
+    ) -> Result<(), RaaError> {
+        let m = self
+            .meshes
+            .get((mesh as usize).wrapping_sub(1))
+            .and_then(Option::as_ref)
+            .ok_or_else(|| unknown("mesh", mesh))?;
+        if m.skin.is_some() {
+            return Err(err("api.invalid_argument", "startMeshDebris requires an unskinned addMesh mesh"));
+        }
+        if self.debris.contains_key(&mesh) {
+            return Err(err("api.invalid_argument", "mesh debris already started"));
+        }
+        let vertices = self
+            .retained
+            .iter()
+            .find(|(h, _)| *h == mesh)
+            .map(|(_, v)| v)
+            .ok_or_else(|| err("api.invalid_argument", "missing mesh rest positions"))?;
+        let positions: Vec<[f32; 3]> = vertices.chunks_exact(VERTEX_FLOATS).map(|v| [v[0], v[1], v[2]]).collect();
+        let normals: Vec<[f32; 3]> = vertices.chunks_exact(VERTEX_FLOATS).map(|v| [v[3], v[4], v[5]]).collect();
+        let solver = crate::debris::CpuDebris::new(&positions, &normals, owners, centers, impact, neighbors)?;
+        self.retained.retain(|(h, _)| *h != mesh);
+        let mut skin = Vec::with_capacity(owners.len() * 24);
+        for &chip in owners {
+            skin.extend_from_slice(&(chip as u16).to_le_bytes());
+            skin.extend_from_slice(&[0; 6]);
+            skin.extend_from_slice(&1.0f32.to_le_bytes());
+            skin.extend_from_slice(&[0; 12]);
+        }
+        let buffer = vertex_buffer(gpu.device(), "raa.baseline.mesh.debris_skin", skin.len() as u64);
+        gpu.queue().write_buffer(&buffer, 0, &skin);
+        let (lo, hi) = solver.bounds();
+        let m = self.meshes[mesh as usize - 1].as_mut().expect("checked above");
+        m.skin = Some(buffer);
+        m.joints = solver.chips() as u32;
+        m.center = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+        // The skinned draw path pads the radius by 1.5: the travel box already bounds every pose.
+        m.radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt() / 1.5;
+        self.debris.insert(mesh, solver);
+        self.key_scan_all = true;
+        // Every instance draws skinned at the rest pose from now on (the same pipeline as once the chips move).
+        let targets: Vec<u32> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.as_ref().is_some_and(|i| i.mesh == mesh))
+            .map(|(h, _)| h as u32 + 1)
+            .collect();
+        for h in targets {
+            self.debris_rest_palette(h)?;
+        }
+        Ok(())
+    }
+
+    /// Gives instance `h` of a debris mesh a palette at the rest pose (identity per chip), when it has none yet.
+    fn debris_rest_palette(&mut self, h: u32) -> Result<(), RaaError> {
+        let mesh = self.instance(h)?.mesh;
+        let Some(joints) = self.debris.get(&mesh).map(|s| s.chips()) else { return Ok(()) };
+        if self.instance(h)?.palette.is_some_and(|(_, count)| count == joints as u32) {
+            return Ok(());
+        }
+        let first = self.palette_base(h, joints as u32)? as usize * 3;
+        let m = solver_identity();
+        for j in 0..joints {
+            for r in 0..3 {
+                self.palette_tex.data[first + j * 3 + r] = [m[r], m[4 + r], m[8 + r], m[12 + r]];
+            }
+        }
+        self.palette_tex.mark(first, joints * 3);
+        Ok(())
+    }
+
+    /// Queues `cells` of resident local debris for release at the next step.
+    pub fn activate_mesh_debris(&mut self, mesh: u32, cells: &[u32], impact: &[f32]) -> Result<(), RaaError> {
+        let solver = self
+            .debris
+            .get_mut(&mesh)
+            .filter(|s| s.localized())
+            .ok_or_else(|| err("api.invalid_argument", "mesh has no resident local debris"))?;
+        solver.activate(cells, impact)
+    }
+
+    /// Advances the debris of `mesh` by `dt_seconds` and writes the chips' poses into the palettes of its instances.
+    pub fn step_mesh_debris(&mut self, mesh: u32, dt_seconds: f32) -> Result<(), RaaError> {
+        if !self.has_mesh(mesh) {
+            return Err(unknown("mesh", mesh));
+        }
+        if !dt_seconds.is_finite() || !(0.0..=0.1).contains(&dt_seconds) {
+            return Err(err("api.invalid_argument", "debris timestep must be finite and in [0, 0.1] seconds"));
+        }
+        let solver = self
+            .debris
+            .get_mut(&mesh)
+            .ok_or_else(|| err("api.invalid_argument", "mesh debris has not started"))?;
+        let changed = solver.step(dt_seconds)?;
+        let instances: Vec<u32> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.as_ref().is_some_and(|i| i.mesh == mesh && i.palette.is_none()))
+            .map(|(h, _)| h as u32 + 1)
+            .collect();
+        if changed.is_empty() && instances.is_empty() {
+            return Ok(());
+        }
+        let solver = &self.debris[&mesh];
+        let joints = solver.chips();
+        // A new instance gets every chip; otherwise only the chips that moved are written.
+        let all: Vec<u32>;
+        let chips = if instances.is_empty() {
+            &changed
+        } else {
+            all = (0..joints as u32).collect();
+            &all
+        };
+        let poses: Vec<(usize, [f32; 16])> = chips.iter().map(|&c| (c as usize, solver.chip_matrix(c as usize))).collect();
+        let targets: Vec<u32> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.as_ref().is_some_and(|i| i.mesh == mesh))
+            .map(|(h, _)| h as u32 + 1)
+            .collect();
+        for h in targets {
+            let fresh = self.instance(h)?.palette.is_none_or(|(_, count)| count != joints as u32);
+            let base = self.palette_base(h, joints as u32)?;
+            let first = base as usize * 3;
+            let write = |data: &mut [[f32; 4]], j: usize, m: &[f32; 16]| {
+                for r in 0..3 {
+                    data[first + j * 3 + r] = [m[r], m[4 + r], m[8 + r], m[12 + r]];
+                }
+            };
+            if fresh {
+                for j in 0..joints {
+                    write(&mut self.palette_tex.data, j, &solver_identity());
+                }
+            }
+            for (j, m) in &poses {
+                write(&mut self.palette_tex.data, *j, m);
+            }
+            self.palette_tex.mark(first, joints * 3);
+        }
+        Ok(())
+    }
+
+    /// Meshes with running debris and their released chips (stats).
+    pub fn debris_counts(&self) -> (u32, u32) {
+        (
+            self.debris.len() as u32,
+            self.debris.values().map(|s| s.active_chips() as u32).sum(),
+        )
     }
 
     // ------------------------------------------------------------------ nodes and instances
@@ -1684,6 +1947,8 @@ impl Baseline {
             .dirty = true;
         self.instance_tex
             .reserve(h as usize * INSTANCE_TEXELS as usize);
+        self.key_scan.push(h);
+        self.debris_rest_palette(h)?;
         Ok(h)
     }
 
@@ -1736,6 +2001,7 @@ impl Baseline {
 
     pub fn set_visible(&mut self, h: u32, visible: bool) -> Result<(), RaaError> {
         self.instance_mut(h)?.visible = visible;
+        self.key_scan.push(h);
         Ok(())
     }
 
@@ -1761,11 +2027,13 @@ impl Baseline {
             }
         }
         self.instance_mut(h)?.object_material = material;
+        self.key_scan.push(h);
         Ok(())
     }
 
     pub fn set_single_material(&mut self, on: bool) {
         self.single_material = on;
+        self.key_scan_all = true;
     }
 
     pub fn set_instance_single_material(
@@ -1774,6 +2042,7 @@ impl Baseline {
         on: Option<bool>,
     ) -> Result<(), RaaError> {
         self.instance_mut(h)?.single = on;
+        self.key_scan.push(h);
         Ok(())
     }
 
@@ -1797,17 +2066,7 @@ impl Baseline {
                 ),
             ));
         }
-        let base = match self.instance(h)?.palette {
-            Some((base, count)) if count == joints => base,
-            _ => {
-                let base = self.palette_top;
-                self.palette_top += joints;
-                self.palette_tex.reserve(self.palette_top as usize * 3);
-                self.instance_mut(h)?.palette = Some((base, joints));
-                self.write_instance(h);
-                base
-            }
-        };
+        let base = self.palette_base(h, joints)?;
         let first = base as usize * 3;
         for j in 0..joints as usize {
             let m = &matrices[j * 16..j * 16 + 16];
@@ -1817,6 +2076,22 @@ impl Baseline {
         }
         self.palette_tex.mark(first, joints as usize * 3);
         Ok(())
+    }
+
+    /// The first palette row of instance `h` for `joints` joints (allocated on first use).
+    fn palette_base(&mut self, h: u32, joints: u32) -> Result<u32, RaaError> {
+        Ok(match self.instance(h)?.palette {
+            Some((base, count)) if count == joints => base,
+            _ => {
+                let base = self.palette_top;
+                self.palette_top += joints;
+                self.palette_tex.reserve(self.palette_top as usize * 3);
+                self.instance_mut(h)?.palette = Some((base, joints));
+                self.write_instance(h);
+                self.key_scan.push(h);
+                base
+            }
+        })
     }
 
     /// Many poses: `matrices` concatenates one slice per instance. Validated before any applies.
@@ -2017,6 +2292,7 @@ impl Baseline {
     /// their creation values and are reported in `needs_new_engine` when they differ. MSAA rebuilds the targets and
     /// pipelines, the light cap the cluster table, the shadow settings their maps, the post nodes the post chain.
     pub fn set_config(&mut self, gpu: &GpuContext, cfg: &BaselineConfig) -> ConfigApplied {
+        self.key_scan_all = true;
         let device = gpu.device();
         let mut out = ConfigApplied::default();
         let mut cfg = *cfg;
@@ -2167,6 +2443,7 @@ impl Baseline {
         direct: Option<&[u8]>,
     ) -> Result<(), RaaError> {
         let mesh = self.instance(instance)?.mesh;
+        self.key_scan.push(instance);
         let vertices = self.mesh_vertex_count(mesh).unwrap_or(0);
         for (name, data) in [("indirect", indirect), ("direct", direct)] {
             if let Some(d) = data {
@@ -2266,6 +2543,8 @@ impl Baseline {
         s.failed_functions = self.failed_fns.len() as u32;
         s.atlas_bytes = self.atlas.bytes;
         s.textures_halved = self.atlas.halved;
+        (s.debris_meshes, s.debris_chips) = self.debris_counts();
+        s.primed_draws = self.primed_draws;
         s
     }
 
@@ -2391,6 +2670,60 @@ impl Baseline {
         }) {
             Some(found) => found,
             None => (0, &self.default_material),
+        }
+    }
+
+    /// Creates the pipelines of the instances queued in `key_scan` (all of them after `key_scan_all`), visible or not,
+    /// in the view or not. A skinned mesh counts as drawn skinned (its palette may come later).
+    fn prepare_hidden_pipelines(&mut self, device: &wgpu::Device, baked_on: bool) {
+        if !self.key_scan_all && self.key_scan.is_empty() {
+            return;
+        }
+        let handles: Vec<u32> = if std::mem::take(&mut self.key_scan_all) {
+            self.key_scan.clear();
+            (1..=self.instances.len() as u32).collect()
+        } else {
+            let mut h = std::mem::take(&mut self.key_scan);
+            h.sort_unstable();
+            h.dedup();
+            h
+        };
+        let mut wanted: Vec<PipelineKey> = Vec::new();
+        for h in handles {
+            let Some(inst) = self.instances.get(h as usize - 1).and_then(Option::as_ref) else { continue };
+            let Some(mesh) = self.meshes.get(inst.mesh as usize - 1).and_then(Option::as_ref) else { continue };
+            let baked = baked_on
+                && inst.baked.as_ref().is_some_and(|b| {
+                    b.vertex_count == mesh.vertex_count && (b.indirect.is_some() || b.direct.is_some())
+                });
+            for (s, sub) in mesh.subs.iter().enumerate() {
+                if sub.count == 0 {
+                    continue;
+                }
+                let (mi, mat) = self.material_index(self.resolve_material(inst, mesh, s));
+                if mat.hidden {
+                    continue;
+                }
+                let key = PipelineKey {
+                    transparent: mat.transparent,
+                    function: mat.function,
+                    skinned: mesh.skin.is_some(),
+                    double_sided: mat.double_sided,
+                    baked,
+                };
+                if !self.pipelines.contains_key(&key) {
+                    wanted.push(key);
+                }
+                if !self.drawn_keys.contains(&(key, inst.mesh)) {
+                    let caster = !mat.transparent && !mat.no_shadow;
+                    self.prime_reps.entry((key, inst.mesh)).or_insert((h, s as u32, mi, caster));
+                }
+            }
+        }
+        wanted.sort();
+        wanted.dedup();
+        for key in wanted {
+            self.ensure_pipeline(device, key);
         }
     }
 
@@ -2811,6 +3144,7 @@ impl Baseline {
             }
         }
         let baked_on = cfg.baked.mode != BakedMode::Off;
+        self.prepare_hidden_pipelines(device, baked_on);
 
         // ---- baked probes: the ambient cube of every instance not drawn baked, sampled when it moves
         let probes_on = cfg.baked.probes && self.probes.is_some();
@@ -3087,6 +3421,54 @@ impl Baseline {
                     bake: if baked { i as u32 + 1 } else { 0 },
                 });
             }
+        }
+        // Keys never drawn yet: one draw of a hidden instance of each on the null row (see `prime_reps`).
+        for it in &items {
+            self.drawn_keys.insert((it.key, it.mesh));
+        }
+        let primes: Vec<((PipelineKey, u32), (u32, u32, u32, bool))> = self
+            .prime_reps
+            .drain()
+            .filter(|(pair, _)| !self.drawn_keys.contains(pair))
+            .collect();
+        let mut primed = false;
+        for ((key, mesh), (h, sub, material, caster)) in primes {
+            let alive = self.has_mesh(mesh) && self.instance(h).is_ok_and(|i| i.mesh == mesh);
+            // A skinned mesh is drawn skinned once its instance has a palette: wait for it.
+            if !alive || (key.skinned && self.instance(h).is_ok_and(|i| i.palette.is_none())) {
+                if alive {
+                    self.prime_reps.insert((key, mesh), (h, sub, material, caster));
+                }
+                continue;
+            }
+            if !self.pipelines.contains_key(&key) {
+                wanted.push(key);
+            }
+            self.drawn_keys.insert((key, mesh));
+            self.primed_draws += 1;
+            primed = true;
+            if caster {
+                // The shadow passes draw it too (their programs and input layouts are separate).
+                let c = (key.skinned, mesh, sub, self.instances.len() as u32 + 1);
+                casters.push(c);
+                near_casters.push(c);
+                spot_casters.push(c);
+            }
+            items.push(DrawItem {
+                key,
+                mesh,
+                sub,
+                material,
+                slot: self.instances.len() as u32 + 1,
+                depth: 0.0,
+                bake: if key.baked { h } else { 0 },
+            });
+        }
+        if primed {
+            let first = self.instances.len() * INSTANCE_TEXELS as usize;
+            self.instance_tex.reserve(first + INSTANCE_TEXELS as usize);
+            self.instance_tex.data[first..first + INSTANCE_TEXELS as usize].fill([0.0; 4]);
+            self.instance_tex.mark(first, INSTANCE_TEXELS as usize);
         }
         wanted.sort();
         wanted.dedup();

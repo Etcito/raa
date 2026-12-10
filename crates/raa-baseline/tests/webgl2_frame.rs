@@ -302,3 +302,88 @@ fn baseline_sun_casts_a_shadow() {
         "the slab shadows the origin: lit {lit:?}, shadowed {shadowed:?}"
     );
 }
+
+/// Two unit cubes (36 vertices each, non-indexed), chip 0 at x = -0.6 and chip 1 at x = 0.6, 1 m above the floor.
+fn two_cubes() -> (AttributedMesh, Vec<u32>, Vec<f32>) {
+    let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+    ];
+    let (mut positions, mut normals, mut owners) = (vec![], vec![], vec![]);
+    for (chip, cx) in [-0.6f32, 0.6].into_iter().enumerate() {
+        for (n, u, v) in faces {
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let p = [0, 1, 2].map(|k| [cx, 1.0, 0.0][k] + (n[k] + u[k] * a + v[k] * b) * 0.25);
+                positions.push(p);
+                normals.push(n);
+                owners.push(chip as u32);
+            }
+        }
+    }
+    let indices = (0..positions.len() as u32).collect();
+    let mesh = AttributedMesh::from_mesh(raa_geom::MeshData { positions, normals, indices });
+    (mesh, owners, vec![-0.6, 1.0, 0.0, 0.3, 0.6, 1.0, 0.0, 0.3])
+}
+
+#[test]
+fn baseline_mesh_debris_draws_skinned_and_hidden_pipelines_exist_before_reveal() {
+    let name = "baseline_mesh_debris_draws_skinned_and_hidden_pipelines_exist_before_reveal";
+    let Some(gpu) = webgl2_gpu() else {
+        skip(name, "no adapter accepted the WebGL2 limits");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let opts = BaselineOptions { msaa: 1, auto_scale: false, ..BaselineOptions::default() };
+    let mut b = Baseline::new(&gpu, format, true, opts).expect("baseline");
+    let plain = b.add_material(&gpu, &SurfaceMaterial::default());
+    let glow = b.add_material(&gpu, &SurfaceMaterial { emissive: [3.0, 1.0, 0.2], ..SurfaceMaterial::default() });
+    let (cubes, owners, centers) = two_cubes();
+    let mesh = b.add_mesh(&gpu, &cubes, None).expect("mesh");
+    let node = b.add_node(None, [0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]).unwrap();
+    let inst = b.add_instance(node, mesh, Some(plain)).unwrap();
+    let floor_mesh = b.add_mesh(&gpu, &quad(), None).unwrap();
+    // A hidden instance with its own material: its pipeline is created before it is ever shown.
+    let hidden = b.add_instance(node, floor_mesh, Some(glow)).unwrap();
+    b.set_visible(hidden, false).unwrap();
+    let impact = [0.0, 1.0, -0.5, 0.0, 0.0, 1.0, 4.0, 2.0, 0.0, 0.5];
+    b.start_mesh_debris(&gpu, mesh, &owners, &centers, &impact, None).expect("start");
+    assert!(b.start_mesh_debris(&gpu, mesh, &owners, &centers, &impact, None).is_err(), "started twice");
+    assert_eq!(b.mesh_joints(mesh), 2, "one palette joint per chip");
+    b.set_camera(Camera { eye: [0.0, 1.5, 4.0], target: [0.0, 0.5, 0.0], ..Camera::default() });
+    b.set_sun([0.3, -1.0, 0.2], [1.0; 3], 2.0);
+    let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut pipelines_before_reveal = 0;
+    for frame in 0..60 {
+        b.step_mesh_debris(mesh, 1.0 / 30.0).expect("step");
+        if frame == 40 {
+            pipelines_before_reveal = b.stats().pipelines;
+            b.set_visible(hidden, true).unwrap();
+        }
+        b.prepare(&gpu, 33.3 * f64::from(frame), (SIZE, SIZE)).expect("prepare");
+        let mut encoder = gpu.device().create_command_encoder(&Default::default());
+        b.record(gpu.device(), &mut encoder, &view);
+        gpu.queue().submit([encoder.finish()]);
+    }
+    let stats = b.stats();
+    assert_eq!(stats.gpu_errors, 0, "{:?}", b.first_error());
+    assert_eq!((stats.debris_meshes, stats.debris_chips), (1, 2));
+    assert!(pipelines_before_reveal > 0);
+    assert_eq!(stats.pipelines, pipelines_before_reveal, "revealing the hidden instance compiled no pipeline");
+    assert!(b.step_mesh_debris(mesh, 0.5).is_err(), "timestep above 0.1 s");
+    assert!(b.activate_mesh_debris(mesh, &[0], &impact).is_err(), "a burst has no resident cells");
+    let _ = inst;
+}
