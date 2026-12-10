@@ -18,11 +18,14 @@ pub mod clusters;
 pub mod config;
 pub mod graph;
 mod particles;
+mod post;
 mod renderer;
 pub mod shader;
 mod web;
 
 pub use atlas::MAX_TEXTURES;
 pub use config::BaselineConfig;
-pub use renderer::{Baseline, BaselineOptions, BaselineStats, Camera, Fog, Tone};
+pub use renderer::{
+    BakedProbes, Baseline, BaselineOptions, BaselineStats, Camera, ConfigApplied, Fog, Tone,
+};
 pub use web::{BaselineApp, BaselinePass, SharedBaseline};

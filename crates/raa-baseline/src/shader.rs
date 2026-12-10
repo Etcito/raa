@@ -12,6 +12,8 @@ pub const PASS_WGSL: &str = include_str!("wgsl/pass.wgsl");
 pub const SKY_WGSL: &str = include_str!("wgsl/sky.wgsl");
 /// Particle entry points.
 pub const PARTICLES_WGSL: &str = include_str!("wgsl/particles.wgsl");
+/// The post chain (bloom, grade, FXAA): a standalone module with its own bindings.
+pub const POST_WGSL: &str = include_str!("wgsl/post.wgsl");
 
 /// The forward module of the material function whose WGSL is `material`.
 pub fn material_module(material: &str) -> String {
@@ -33,6 +35,11 @@ pub fn sky_module() -> String {
 /// The particle module.
 pub fn particle_module() -> String {
     [PRELUDE_WGSL, COMMON_WGSL, PARTICLES_WGSL].join("\n")
+}
+
+/// The post chain module (bloom, composite + grade, FXAA).
+pub fn post_module() -> String {
+    POST_WGSL.to_string()
 }
 
 /// Parses and validates `src` with naga; the error text names line and column.
@@ -126,11 +133,12 @@ mod tests {
         glsl("graph", &material_module(GRAPH));
         glsl("sky", &sky_module());
         glsl("particles", &particle_module());
+        glsl("post", &post_module());
     }
 
     #[test]
     fn no_module_declares_storage() {
-        for src in [material_module(STANDARD), sky_module(), particle_module()] {
+        for src in [material_module(STANDARD), sky_module(), particle_module(), post_module()] {
             assert!(!src.contains("var<storage"));
         }
     }

@@ -49,6 +49,8 @@ export interface RenderGraphLink {
 export interface RenderGraphDoc {
   format: 'raa.render-graph';
   version: 1;
+  /** The graph family: absent or 'webgpu' = the full engine's catalog, 'webgl2' = the baseline engine's `gl.*` family. */
+  target?: 'webgpu' | 'webgl2';
   /** 1..64 characters. */
   name: string;
   nodes: RenderGraphNode[];

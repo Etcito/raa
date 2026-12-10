@@ -23,6 +23,31 @@ struct VInSkinned {
     @location(7) slot: u32,
 }
 
+// Baked instances (gl.baked): per-vertex RGBM8 light, L = rgb * a * 8 (linear).
+struct VInBaked {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) color: vec4<f32>,
+    @location(7) slot: u32,
+    @location(8) indirect: vec4<f32>,
+    @location(9) direct: vec4<f32>,
+}
+
+struct VInSkinnedBaked {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(7) slot: u32,
+    @location(8) indirect: vec4<f32>,
+    @location(9) direct: vec4<f32>,
+}
+
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -32,6 +57,9 @@ struct VOut {
     @location(4) uv: vec2<f32>,
     @location(5) color: vec4<f32>,
     @location(6) @interpolate(flat) instance: u32,
+    // Baked light (linear), w = 1 when the instance holds that data (0 from the unbaked entry points).
+    @location(7) baked_i: vec4<f32>,
+    @location(8) baked_d: vec4<f32>,
 }
 
 fn raa_instance_texel(instance: u32, k: u32) -> vec4<f32> {
@@ -85,7 +113,27 @@ fn finish_vertex(instance: u32, local: vec3<f32>, normal: vec3<f32>, tangent: ve
     out.uv = uv;
     out.color = color;
     out.instance = instance;
+    out.baked_i = vec4<f32>(0.0);
+    out.baked_d = vec4<f32>(0.0);
     return out;
+}
+
+// Instance texel 9: x = holds indirect light, y = holds direct light, z = probe-lit (texels 10..15 = its ambient cube).
+fn with_baked(o: VOut, indirect: vec4<f32>, direct: vec4<f32>) -> VOut {
+    let f = raa_instance_texel(o.instance, 9u);
+    var out = o;
+    out.baked_i = vec4<f32>(indirect.rgb * (indirect.a * 8.0), f.x);
+    out.baked_d = vec4<f32>(direct.rgb * (direct.a * 8.0), f.y);
+    return out;
+}
+
+// The ambient cube (+X, -X, +Y, -Y, +Z, -Z) of a probe-lit instance along `n`.
+fn ambient_cube(instance: u32, n: vec3<f32>) -> vec3<f32> {
+    let n2 = n * n;
+    let x = select(raa_instance_texel(instance, 11u), raa_instance_texel(instance, 10u), n.x >= 0.0).rgb;
+    let y = select(raa_instance_texel(instance, 13u), raa_instance_texel(instance, 12u), n.y >= 0.0).rgb;
+    let z = select(raa_instance_texel(instance, 15u), raa_instance_texel(instance, 14u), n.z >= 0.0).rgb;
+    return n2.x * x + n2.y * y + n2.z * z;
 }
 
 @vertex
@@ -129,6 +177,17 @@ fn vs_skinned(in: VInSkinned) -> VOut {
     return skinned_vertex(in);
 }
 
+@vertex
+fn vs_static_baked(in: VInBaked) -> VOut {
+    return with_baked(finish_vertex(in.slot, in.position, in.normal, in.tangent, in.uv, in.color), in.indirect, in.direct);
+}
+
+@vertex
+fn vs_skinned_baked(in: VInSkinnedBaked) -> VOut {
+    let s = VInSkinned(in.position, in.normal, in.uv, in.tangent, in.color, in.joints, in.weights, in.slot);
+    return with_baked(skinned_vertex(s), in.indirect, in.direct);
+}
+
 // ---- the sun's shadow map (depth only, no fragment stage) ----
 
 @vertex
@@ -140,6 +199,29 @@ fn vs_shadow(in: VIn) -> @builtin(position) vec4<f32> {
 @vertex
 fn vs_shadow_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
     return raa_frame.shadow_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
+}
+
+// The near sun cascade and the spot light's map.
+@vertex
+fn vs_shadow_near(in: VIn) -> @builtin(position) vec4<f32> {
+    let world = affine_point(instance_model(in.slot), in.position);
+    return raa_frame.shadow_near_mat * vec4<f32>(world, 1.0);
+}
+
+@vertex
+fn vs_shadow_near_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
+    return raa_frame.shadow_near_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
+}
+
+@vertex
+fn vs_shadow_spot(in: VIn) -> @builtin(position) vec4<f32> {
+    let world = affine_point(instance_model(in.slot), in.position);
+    return raa_frame.spot_mat * vec4<f32>(world, 1.0);
+}
+
+@vertex
+fn vs_shadow_spot_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
+    return raa_frame.spot_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
 }
 
 // ---- fragment ----
@@ -177,6 +259,11 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> FOut {
         raa_instance_texel(in.instance, 7u), raa_instance_texel(in.instance, 8u));
     mi.record = record;
     var s = material_main(mi);
+    let shading_flags = u32(raa_frame.shading.w);
+    if ((shading_flags & 2u) != 0u) {
+        // gl.materials normal maps off: the interpolated vertex normal.
+        s.normal = n;
+    }
     if (raa_batch.info.y == 0u) {
         s.base_color = s.base_color * tint.rgb;
     }
@@ -188,18 +275,49 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> FOut {
         hdr = s.base_color + s.emissive;
     } else {
         let sn = normalize(s.normal);
+        let gn = normalize(in.normal);
         hdr = s.emissive;
-        let sun_vis = sun_shadow(in.world, normalize(in.normal));
-        hdr = hdr + direct(s, sn, v, -raa_frame.sun_dir.xyz, raa_frame.sun_color.rgb) * sun_vis;
-        // Hemisphere ambient: the sky above, reserved2[1] (ground bounce) below. With no GI or AO, what the sun does
-        // not reach (under arcades, behind walls) mostly sees little sky either: its ambient drops to 30 %.
-        let sky_ambient = mix(raa_frame.reserved2[1].rgb, raa_frame.ambient.rgb, clamp(sn.y * 0.5 + 0.5, 0.0, 1.0))
-            * mix(0.3, 1.0, sun_vis);
-        let ambient = sky_ambient * s.base_color * (1.0 - 0.5 * s.metallic) * s.ao;
-        let f0 = mix(vec3<f32>(0.04), s.base_color, s.metallic);
-        let spec_ambient = sky_ambient * f0 * (1.0 - s.roughness) * s.ao * raa_frame.clip.w;
-        hdr = hdr + ambient + spec_ambient;
-        hdr = hdr + local_lighting(s, sn, v, in.world, in.clip);
+        // gl.baked: indirect replaces the ambient; with mode all, the direct light replaces the sun and local lights.
+        let baked_mode = u32(raa_frame.baked.x);
+        let baked_i = baked_mode >= 1u && in.baked_i.w > 0.5;
+        let baked_d = baked_mode == 2u && in.baked_d.w > 0.5;
+        var sun_vis = 1.0;
+        if (!baked_d) {
+            sun_vis = sun_shadow(in.world, gn);
+            hdr = hdr + direct(s, sn, v, -raa_frame.sun_dir.xyz, raa_frame.sun_color.rgb) * sun_vis;
+        }
+        var sky_ambient: vec3<f32>;
+        var diffuse_k = 1.0 - 0.5 * s.metallic;
+        if (baked_i) {
+            sky_ambient = in.baked_i.rgb * raa_frame.baked.y;
+            diffuse_k = 1.0 - s.metallic;
+        } else if (raa_frame.baked.z > 0.5 && raa_instance_texel(in.instance, 9u).z > 0.5) {
+            // A dynamic instance under the baked probe grid: its ambient cube (PS3-style).
+            sky_ambient = ambient_cube(in.instance, sn) * raa_frame.baked.y;
+        } else {
+            // Hemisphere ambient: the sky above, reserved2[1] (ground bounce) below (flat: both the flat ambient; sky: the
+            // gradient along the normal). With no GI or AO, what the sun does not reach (under arcades, behind walls)
+            // mostly sees little sky either: its ambient drops to the shadowed share (30 %).
+            var amb: vec3<f32>;
+            if (u32(raa_frame.shading.x) == 2u) {
+                amb = sky_gradient_ambient(sn);
+            } else {
+                amb = mix(raa_frame.reserved2[1].rgb, raa_frame.ambient.rgb, clamp(sn.y * 0.5 + 0.5, 0.0, 1.0));
+            }
+            sky_ambient = amb * mix(raa_frame.shading.y, 1.0, sun_vis);
+        }
+        let ambient = sky_ambient * s.base_color * diffuse_k * s.ao;
+        hdr = hdr + ambient;
+        if ((shading_flags & 1u) == 0u) {
+            let f0 = mix(vec3<f32>(0.04), s.base_color, s.metallic);
+            let spec_ambient = sky_ambient * f0 * (1.0 - s.roughness) * s.ao * raa_frame.clip.w * raa_frame.shading.z;
+            hdr = hdr + spec_ambient;
+        }
+        if (baked_d) {
+            hdr = hdr + in.baked_d.rgb * raa_frame.baked.y * s.base_color * (1.0 - s.metallic);
+        } else {
+            hdr = hdr + local_lighting(s, sn, gn, v, in.world, in.clip);
+        }
     }
     hdr = apply_fog(hdr, in.world, false);
     var out: FOut;

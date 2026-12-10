@@ -1,4 +1,5 @@
 import type { CelSettings, CelState } from './types/m27-cel';
+import type { RenderGraphCatalog, RenderGraphDoc, RenderGraphIssue } from './types/m32-render-graph';
 export type { CelDither, CelSettings, CelState } from './types/m27-cel';
 
 // Hand-written types of @etcito/raa 0.1.0 (public API v0). The wasm-bindgen output in
@@ -67,6 +68,13 @@ export interface EngineOptions {
   renderPath?: 'full' | 'baseline';
   /** Options of the baseline engine (phones and tablets start from smaller ones). */
   baseline?: BaselineOptions;
+  /**
+   * A WebGL2 render graph (`target: 'webgl2'`, object or JSON text) for a baseline engine: its creation fields (atlas,
+   * texture cap, MSAA, caps, sun shadow, governor) replace the phone defaults, then the engine runs it
+   * (`setRenderGraph`). `baseline` options still win. An invalid graph is refused with a console warning (the engine
+   * starts with its defaults; `renderGraphIssues()` lists why). Ignored by the full engine.
+   */
+  webgl2Graph?: RenderGraphDoc | string;
 }
 
 /** Options of the baseline render path (crate raa-baseline). */
@@ -91,6 +99,59 @@ export interface BaselineOptions {
   shadowDistance?: number;
   /** Material textures are halved to at most this side. Default 0 = no cap (512 on phones and tablets, whose atlas is 2048). */
   textureMaxSide?: number;
+}
+
+/** The device class of {@link deviceClass}: which WebGL2 tier graph suits this device. */
+export type DeviceTier = 'phone-low' | 'phone' | 'integrated' | 'discrete';
+
+export interface DeviceClass {
+  tier: DeviceTier;
+  /** Why ('override', 'phone with 3 GB of memory', 'discrete GPU nvidia ...', ...). */
+  reason: string;
+  /** The GPU name read (WebGPU adapter info, else the WebGL renderer; '' when hidden). */
+  gpu: string;
+  /** navigator.deviceMemory, or null. */
+  memoryGb: number | null;
+  /** navigator.hardwareConcurrency, or null. */
+  cores: number | null;
+  /** A phone or tablet user agent (iPadOS touch included). */
+  mobile: boolean;
+}
+
+/** The baseline creation options a WebGL2 render graph sets ({@link webgl2GraphOptions}). */
+export interface Webgl2GraphOptions {
+  atlasSize: number;
+  textureMaxSide: number;
+  msaa: number;
+  lightsPerCluster: number;
+  maxParticles: number;
+  autoScale: boolean;
+  frameBudgetMs: number;
+  minScale: number;
+  shadowSize: number;
+  shadowDistance: number;
+}
+
+/** The result of the baseline engine's `setRenderGraph` for a WebGL2 render graph. */
+export interface Webgl2RenderGraphResult {
+  ok: boolean;
+  issues: RenderGraphIssue[];
+  /** GPU objects rebuilt (MSAA targets and pipelines, cluster texture, shadow maps, post chain). */
+  rebuilt: number;
+  /** Fields only a new engine applies (`materials.atlas_size`, `materials.texture_max_side`); they keep their creation values. */
+  needsNewEngine: string[];
+}
+
+/** RGBM8 baked light probes of the baseline engine ({@link Engine.setBakedProbes}). */
+export interface BakedProbesDesc {
+  /** World position of probe (0, 0, 0). */
+  origin: Vec3;
+  /** Metres between probes per axis, each > 0. */
+  spacing: Vec3;
+  /** Probes per axis, whole numbers >= 1. */
+  dims: Vec3;
+  /** 18 floats per probe (ambient cube +X, -X, +Y, -Y, +Z, -Z, linear rgb each), probe x + nx * (y + ny * z). */
+  cubes: Float32Array | number[];
 }
 
 /** What createEngine chose ({@link Engine.backendChoice}, {@link RaaModule.lastBackendChoice}). */
@@ -314,6 +375,23 @@ export interface Engine {
   readonly renderPath?: 'full' | 'baseline';
   /** Why createEngine chose this backend. */
   readonly backendChoice?: BackendChoice;
+  /**
+   * Baseline engine only (WebGL2 render graphs, S52): the configuration in force, grouped like the `gl.*` nodes
+   * (materials, forward, sunShadow, spotShadow, ambient, baked, sky, fog, tonemap, bloom/grade/fxaa or null, governor,
+   * particles). The full engine has no such method.
+   */
+  baselineConfig?(): Record<string, unknown>;
+  /**
+   * Baseline engine only: per-vertex baked light of `instance` (gl.baked), RGBM8 (`meshVertexCount(mesh) * 4` bytes,
+   * L = rgb / 255 * a / 255 * 8, linear). `indirect` replaces the ambient, `direct` (gl.baked mode 'all') the sun and
+   * local lights; both null clears it. Units: diffuse = base x L x (1 - metallic).
+   * @throws RaaError `api.invalid_argument` (another length), `api.unknown_handle`.
+   */
+  setBakedLighting?(instance: number, indirect: Uint8Array | null, direct: Uint8Array | null): void;
+  /** Baseline engine only: the probe grid the instances without baked light take their ambient from (gl.baked probes); null clears it. */
+  setBakedProbes?(desc: BakedProbesDesc | null): void;
+  /** Baseline engine only: the vertex count of `mesh`. @throws RaaError `api.unknown_handle`. */
+  meshVertexCount?(mesh: number): number;
   /** Offline single-view area trace. Planes are tightly packed little-endian raw RGBA16F
    * plus metric R32F, normal RGBA16F and motion RGBA16F when guides are requested. */
   captureAreaSample(nowMs: number, seed: number, guides: boolean): Promise<{
@@ -613,7 +691,32 @@ export interface RaaModule {
    * asynchronous too. See {@link Engine.pipelineStats}.
    */
   readonly setAsyncPipelines: (on: boolean) => void;
+  /** {@link webgl2RenderGraphCatalog}. */
+  readonly webgl2RenderGraphCatalog: () => RenderGraphCatalog;
+  /** {@link validateWebgl2RenderGraph}. */
+  readonly validateWebgl2RenderGraph: (doc: RenderGraphDoc | string) => RenderGraphIssue[];
+  /** {@link webgl2GraphOptions}. */
+  readonly webgl2GraphOptions: (doc: RenderGraphDoc | string) => Webgl2GraphOptions;
+  /** {@link deviceClass}. */
+  readonly deviceClass: (opts?: { tier?: DeviceTier }) => Promise<DeviceClass>;
 }
+
+/**
+ * The `raa.render-graph-catalog` of the WebGL2 family (`gl.*` node types; the stock tier graphs WebGL2 Desktop /
+ * Laptop / Phone / Phone low as starters). Needs a resolved {@link loadRaa}.
+ */
+export function webgl2RenderGraphCatalog(): RenderGraphCatalog;
+/** The issues of a WebGL2 render graph (errors and warnings; empty = valid and clean), without an engine. */
+export function validateWebgl2RenderGraph(doc: RenderGraphDoc | string): RenderGraphIssue[];
+/** The baseline creation options a valid WebGL2 render graph sets. @throws RaaError `graph.invalid`. */
+export function webgl2GraphOptions(doc: RenderGraphDoc | string): Webgl2GraphOptions;
+/**
+ * The device class that picks a WebGL2 tier graph. Phones and tablets: 'phone-low' with navigator.deviceMemory <= 3,
+ * hardwareConcurrency <= 4 or an old mobile GPU (Mali-T / G5x, Adreno 3xx-5xx, PowerVR), else 'phone'. Desktops:
+ * 'discrete' for NVIDIA / GeForce / RTX / GTX / Quadro, AMD Radeon RX / Pro, Intel Arc; else 'integrated'.
+ * `{ tier }` overrides the answer (another value throws `api.invalid_argument`).
+ */
+export function deviceClass(opts?: { tier?: DeviceTier }): Promise<DeviceClass>;
 
 /**
  * Initialises the wasm module (idempotent) and returns a fresh, frozen {@link RaaModule}.

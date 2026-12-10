@@ -25,6 +25,11 @@ fn direct(s: MaterialOutput, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance:
     if (n_dot_l <= 0.0) {
         return vec3<f32>(0.0);
     }
+    let diffuse = s.base_color / PI * (1.0 - s.metallic);
+    if ((u32(raa_frame.shading.w) & 1u) != 0u) {
+        // gl.forward specular off: diffuse only.
+        return diffuse * radiance * n_dot_l;
+    }
     let h = normalize(l + v);
     let n_dot_v = max(dot(n, v), 1e-4);
     let n_dot_h = max(dot(n, h), 0.0);
@@ -33,7 +38,6 @@ fn direct(s: MaterialOutput, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance:
     let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - v_dot_h, 5.0);
     let spec = ggx_d(n_dot_h, s.roughness) * smith_g(n_dot_v, n_dot_l, s.roughness) * fresnel
         / max(4.0 * n_dot_v * n_dot_l, 1e-6);
-    let diffuse = s.base_color / PI * (1.0 - s.metallic);
     return (diffuse + spec) * radiance * n_dot_l;
 }
 
@@ -41,8 +45,9 @@ fn cluster_texel(column: u32, row: u32) -> u32 {
     return textureLoad(raa_cluster_tex, vec2<i32>(i32(column), i32(row)), 0).r;
 }
 
-// The local lights of the pixel's cluster (S11 falloff, spot cone; area lights as points).
-fn local_lighting(s: MaterialOutput, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, frag: vec4<f32>) -> vec3<f32> {
+// The local lights of the pixel's cluster (S11 falloff, spot cone; area lights as points). `gn` = the geometric normal
+// (the spot shadow's normal offset).
+fn local_lighting(s: MaterialOutput, n: vec3<f32>, gn: vec3<f32>, v: vec3<f32>, p: vec3<f32>, frag: vec4<f32>) -> vec3<f32> {
     let dims = raa_frame.clusters;
     if (dims.x == 0u) {
         return vec3<f32>(0.0);
@@ -56,7 +61,8 @@ fn local_lighting(s: MaterialOutput, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, f
     let count = min(cluster_texel(column, row), dims.w);
     var c = vec3<f32>(0.0);
     for (var k = 0u; k < count; k = k + 1u) {
-        let light = raa_light(cluster_texel(column, row + 1u + k));
+        let index = cluster_texel(column, row + 1u + k);
+        let light = raa_light(index);
         let kind = u32(light.params.y);
         var l: vec3<f32>;
         var radiance = light.color_inv_range_sq.rgb;
@@ -77,6 +83,9 @@ fn local_lighting(s: MaterialOutput, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, f
             if (kind == 1u) {
                 let cos_angle = dot(-l, light.direction_cos_outer.xyz);
                 radiance = radiance * smoothstep(light.direction_cos_outer.w, light.params.x, cos_angle);
+                if (raa_frame.spot.x > 0.5 && index == u32(raa_frame.spot.y)) {
+                    radiance = radiance * spot_shadow(p, gn, d);
+                }
             }
         }
         c = c + direct(s, n, v, l, radiance);
@@ -249,23 +258,103 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
 }
 
 
-// The sun's visibility at `world` (1 lit, 0 shadowed): one orthographic map, 3x3 hardware PCF taps,
-// offset along the geometric normal against acne. 1 outside the map.
+// Hardware-compared taps of the sun's map around `uv`: 3x3 (the look of 2338bbaa), 2x2 or one, as gl.shadow.sun's PCF says.
+fn sun_taps(uv: vec2<f32>, z: f32, t: vec2<f32>) -> f32 {
+    let mode = u32(raa_frame.shadow2.z);
+    if (mode == 2u) {
+        return textureSampleCompareLevel(raa_shadow_map, raa_shadow_sampler, uv, z);
+    }
+    var lit = 0.0;
+    if (mode == 1u) {
+        for (var y = 0; y < 2; y = y + 1) {
+            for (var x = 0; x < 2; x = x + 1) {
+                lit = lit + textureSampleCompareLevel(raa_shadow_map, raa_shadow_sampler, uv + (vec2<f32>(f32(x), f32(y)) - vec2<f32>(0.5)) * t, z);
+            }
+        }
+        return lit / 4.0;
+    }
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            lit = lit + textureSampleCompareLevel(raa_shadow_map, raa_shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, z);
+        }
+    }
+    return lit / 9.0;
+}
+
+// The sun's visibility at `world` (1 lit, 0 shadowed): an orthographic map (two cascades side by side when the near
+// cascade is on: left = the first quarter of the distance), hardware PCF taps, offset along the geometric normal against
+// acne. 1 outside the map.
 fn sun_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
     if (raa_frame.shadow.x < 0.5) {
         return 1.0;
     }
+    let t = vec2<f32>(raa_frame.shadow.y, raa_frame.shadow2.y);
+    let cascades = raa_frame.shadow2.x > 1.5;
+    if (cascades) {
+        let nc = raa_frame.shadow_near_mat * vec4<f32>(world + n * raa_frame.shadow2.w, 1.0);
+        let nuv = vec2<f32>(nc.x * 0.5 + 0.5, 0.5 - nc.y * 0.5);
+        // Two texels of margin (a near-cascade texel is 2 t.x wide in the map's uv), so the taps stay in its half.
+        let m = vec2<f32>(4.0 * t.x, 2.0 * t.y);
+        if (all(nuv > m) && all(nuv < vec2<f32>(1.0) - m) && nc.z < 1.0) {
+            return sun_taps(vec2<f32>(nuv.x * 0.5, nuv.y), nc.z, t);
+        }
+    }
     let lc = raa_frame.shadow_mat * vec4<f32>(world + n * raa_frame.shadow.z, 1.0);
-    let uv = vec2<f32>(lc.x * 0.5 + 0.5, 0.5 - lc.y * 0.5);
+    var uv = vec2<f32>(lc.x * 0.5 + 0.5, 0.5 - lc.y * 0.5);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || lc.z >= 1.0) {
         return 1.0;
     }
-    let t = raa_frame.shadow.y;
+    if (cascades) {
+        uv.x = clamp(0.5 + uv.x * 0.5, 0.5 + 1.5 * t.x, 1.0 - 1.5 * t.x);
+    }
+    return sun_taps(uv, lc.z, t);
+}
+
+fn spot_taps(uv: vec2<f32>, z: f32, t: f32) -> f32 {
+    let mode = u32(raa_frame.shadow2.z);
+    if (mode == 2u) {
+        return textureSampleCompareLevel(raa_spot_shadow_map, raa_shadow_sampler, uv, z);
+    }
     var lit = 0.0;
+    if (mode == 1u) {
+        for (var y = 0; y < 2; y = y + 1) {
+            for (var x = 0; x < 2; x = x + 1) {
+                lit = lit + textureSampleCompareLevel(raa_spot_shadow_map, raa_shadow_sampler, uv + (vec2<f32>(f32(x), f32(y)) - vec2<f32>(0.5)) * t, z);
+            }
+        }
+        return lit / 4.0;
+    }
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
-            lit = lit + textureSampleCompareLevel(raa_shadow_map, raa_shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, lc.z);
+            lit = lit + textureSampleCompareLevel(raa_spot_shadow_map, raa_shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, z);
         }
     }
     return lit / 9.0;
+}
+
+// The shadow-casting spot's visibility at `p` (`d` = distance to the light): one perspective map, PCF as the sun's.
+fn spot_shadow(p: vec3<f32>, gn: vec3<f32>, d: f32) -> f32 {
+    let lc = raa_frame.spot_mat * vec4<f32>(p + gn * (raa_frame.spot.z * d * raa_frame.spot.w), 1.0);
+    if (lc.w <= 1e-5) {
+        return 1.0;
+    }
+    let ndc = lc.xyz / lc.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z >= 1.0 || ndc.z <= 0.0) {
+        return 1.0;
+    }
+    return spot_taps(uv, ndc.z, raa_frame.spot2.x);
+}
+
+// gl.ambient mode sky: the flat ambient + the sky gradient along `n` (desaturated, scaled by the sky share) + the warm
+// ground bounce from below.
+fn sky_gradient_ambient(n: vec3<f32>) -> vec3<f32> {
+    let y = n.y;
+    let up = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_zenith.rgb, sqrt(clamp(y, 0.0, 1.0)));
+    let down = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_ground.rgb, clamp(-y * 4.0, 0.0, 1.0));
+    let g = select(down, up, y >= 0.0);
+    let l = tm_luma(g);
+    let sky = vec3<f32>(l) + (g - vec3<f32>(l)) * raa_frame.ambient_bounce.w;
+    return raa_frame.ambient_sky.rgb + sky * raa_frame.ambient_sky.w
+        + raa_frame.ambient_bounce.rgb * clamp(0.5 - 0.5 * y, 0.0, 1.0);
 }

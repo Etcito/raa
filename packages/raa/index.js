@@ -59,6 +59,10 @@ export async function loadRaa(options = {}) {
     createClusterBake: (input) => clusterBake(input),
     validateClusters: (section) => glue.validateClusters(section),
     clusterCutMesh: (section, errorMetres) => glue.clusterCutMesh(section, errorMetres),
+    webgl2RenderGraphCatalog: () => glue.webgl2RenderGraphCatalog(),
+    validateWebgl2RenderGraph: (doc) => glue.validateWebgl2RenderGraph(doc),
+    webgl2GraphOptions: (doc) => glue.webgl2GraphOptions(doc),
+    deviceClass: (opts) => deviceClass(opts ?? {}),
   });
 }
 
@@ -168,11 +172,10 @@ const BASELINE_DEFAULTS = {
   pipelineStats: () => ({ enabled: false, pending: 0, pendingInstall: 0, createdAsync: 0, createdSync: 0, forcedSync: 0,
     failed: 0, skippedDraws: 0, skippedDispatches: 0, deferredDraws: 0, maxCompileMs: 0, skippedLabels: [] }),
   passes: () => [],
-  renderGraphActive: () => false,
-  renderGraph: () => null,
+  // setRenderGraph, renderGraph, renderGraphActive, renderGraphIssues and renderGraphCatalog are BaselineEngine's own
+  // (WebGL2 render graphs, S52): the facade passes them through.
   renderGraphStats: () => null,
   renderGraphSelection: () => null,
-  renderGraphCatalog: () => ({ nodes: [] }),
   renderGraphOwnedSetters: () => [],
   supportsSplitPresentation: () => false,
   supportsVirtualGeometryTangents: () => false,
@@ -281,16 +284,41 @@ function isMobile() {
   return MOBILE_UA.test(userAgent()) || appleTouch();
 }
 
+/** The creation options of a WebGL2 render graph, or null (with a console warning) when it is invalid. */
+function graphCreationOptions(graph) {
+  try {
+    return glue.webgl2GraphOptions(graph);
+  } catch (error) {
+    console.warn(`raa: the WebGL2 render graph is invalid, the baseline engine starts with its defaults: ${error?.message ?? error}`);
+    return null;
+  }
+}
+
 async function createEngine(canvas, opts) {
-  const { gfx, renderPath, trace, pipeline, baseline, ...engineOptions } = opts;
+  const { gfx, renderPath, trace, pipeline, baseline, webgl2Graph, ...engineOptions } = opts;
   const choice = await chooseBackend({ gfx, renderPath, powerPreference: engineOptions.powerPreference });
   const info = Object.freeze({ ...choice, mobile: isMobile() });
   let engine;
   if (choice.renderPath === 'baseline') {
     if (typeof glue.BaselineEngine !== 'function') throw raaError('core.unsupported', 'this build has no baseline engine');
-    const tuned = { ...(info.mobile ? MOBILE_BASELINE : {}), ...engineOptions, ...(baseline ?? {}), backend: choice.backend };
-    if (info.mobile && engineOptions.msaa !== undefined && baseline?.msaa === undefined) tuned.msaa = MOBILE_BASELINE.msaa;
+    // A WebGL2 render graph (S52) sets the creation options (atlas, texture cap, MSAA, caps, sun shadow, governor) in place
+    // of the phone defaults; explicit `baseline` options still win.
+    const hasGraph = webgl2Graph !== undefined && webgl2Graph !== null;
+    const graphOptions = hasGraph ? graphCreationOptions(webgl2Graph) : null;
+    const tuned = { ...(info.mobile && !graphOptions ? MOBILE_BASELINE : {}), ...engineOptions, ...(graphOptions ?? {}), ...(baseline ?? {}), backend: choice.backend };
+    if (info.mobile && !graphOptions && engineOptions.msaa !== undefined && baseline?.msaa === undefined) tuned.msaa = MOBILE_BASELINE.msaa;
     engine = await glue.BaselineEngine.create(canvas, tuned);
+    if (hasGraph) {
+      // An invalid graph changes nothing; its issues stay readable through renderGraphIssues().
+      try {
+        const result = engine.setRenderGraph(webgl2Graph);
+        if (!result.ok && graphOptions) {
+          console.warn(`raa: the WebGL2 render graph was refused: ${result.issues.map((i) => `${i.code}: ${i.message}`).join('; ')}`);
+        }
+      } catch (error) {
+        console.warn(`raa: the WebGL2 render graph was refused: ${error?.message ?? error}`);
+      }
+    }
   } else {
     engine = await Engine.create(canvas, engineOptions);
     if (pipeline !== undefined) {
@@ -311,6 +339,94 @@ async function createEngine(canvas, opts) {
 }
 
 let lastChoice = null;
+
+// ---------------------------------------------------------------------------------------------
+// WebGL2 render graphs (ARCHITECTURE.md S52): the `gl.*` family the baseline engine runs. These need a loadRaa() that has
+// resolved (the wasm is instantiated by then); no engine is needed.
+
+/** The `raa.render-graph-catalog` of the WebGL2 family (`target: 'webgl2'`, the stock tier graphs as starters). */
+export function webgl2RenderGraphCatalog() {
+  return glue.webgl2RenderGraphCatalog();
+}
+
+/** The issues of a WebGL2 render graph (object or JSON text): errors and warnings, empty when valid and clean. */
+export function validateWebgl2RenderGraph(doc) {
+  return glue.validateWebgl2RenderGraph(doc);
+}
+
+/** The baseline creation options a valid WebGL2 render graph sets; throws `graph.invalid` for an invalid one. */
+export function webgl2GraphOptions(doc) {
+  return glue.webgl2GraphOptions(doc);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Device class: which WebGL2 tier graph suits this device.
+
+const DEVICE_TIERS = ['phone-low', 'phone', 'integrated', 'discrete'];
+/** Mobile GPUs of the low tier: Mali-T and Mali-G5x, Adreno 3xx-5xx, PowerVR. */
+const OLD_MOBILE_GPU = /mali-t|mali-g5\d|adreno[^0-9]*[345]\d\d\b|powervr/i;
+/** Discrete desktop GPUs: NVIDIA, AMD Radeon RX / Pro, Intel Arc (WebGPU architecture xe-hpg / xe2-hpg). */
+const DISCRETE_GPU = /nvidia|geforce|\brtx\b|\bgtx\b|quadro|radeon\s*(\(tm\)\s*)?(rx|pro)\b|\barc\b|\bxe2?-hpg\b/i;
+/** AMD APUs whose names look discrete ("Radeon RX Vega 11 Graphics", "Radeon Graphics"): integrated. */
+const APU_GPU = /radeon\s*(\(tm\)\s*)?(rx\s*)?vega\s*\d+\s*graphics|radeon\s*(\(tm\)\s*)?graphics/i;
+
+let gpuNameProbe = null;
+
+/** The GPU name: the WebGPU adapter info when navigator.gpu exists (and names more than a vendor), else the WebGL
+ *  renderer of the cached probe. */
+function gpuName() {
+  gpuNameProbe ??= (async () => {
+    let name = '';
+    const gpuApi = typeof navigator === 'undefined' ? undefined : navigator.gpu;
+    if (gpuApi) {
+      try {
+        const adapter = await gpuApi.requestAdapter({ powerPreference: 'high-performance' });
+        const info = adapter?.info ?? {};
+        name = [info.vendor, info.architecture, info.device, info.description].filter((v) => v).join(' ');
+      } catch {
+        name = '';
+      }
+    }
+    // A vendor alone (Chrome hides the device name) cannot tell an AMD APU from a Radeon RX: ask WebGL too.
+    if (!name || /^\s*(amd|ati|intel|apple|unknown)?\s*\S*\s*$/i.test(name) && !DISCRETE_GPU.test(name)) {
+      const gl = webglRenderer();
+      if (gl) name = name ? `${name} | ${gl}` : gl;
+    }
+    return name;
+  })();
+  return gpuNameProbe;
+}
+
+/**
+ * The device class that picks a WebGL2 tier graph: `{ tier: 'phone-low'|'phone'|'integrated'|'discrete', reason, gpu,
+ * memoryGb, cores, mobile }`. Phones and tablets (mobile UA, iOS / iPadOS touch) are 'phone-low' with
+ * navigator.deviceMemory <= 3, hardwareConcurrency <= 4 or an old mobile GPU (Mali-T / G5x, Adreno 3xx-5xx, PowerVR),
+ * else 'phone'; desktops are 'discrete' when the GPU names NVIDIA / GeForce / RTX / GTX / Quadro, AMD Radeon RX / Pro or
+ * Intel Arc, else 'integrated' (Intel UHD / Iris, AMD APU, Apple M-series, unknown). `{ tier }` overrides the answer.
+ */
+export async function deviceClass(opts = {}) {
+  const nav = typeof navigator === 'undefined' ? {} : navigator;
+  const mobile = isMobile();
+  const memoryGb = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null;
+  const cores = typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : null;
+  const gpu = await gpuName();
+  const facts = { gpu, memoryGb, cores, mobile };
+  const tier = opts?.tier;
+  if (tier !== undefined && tier !== null) {
+    if (!DEVICE_TIERS.includes(tier)) {
+      throw raaError('api.invalid_argument', `tier must be one of ${DEVICE_TIERS.join(', ')}, got ${String(tier)}`);
+    }
+    return { tier, reason: 'override', ...facts };
+  }
+  if (mobile) {
+    if (memoryGb !== null && memoryGb <= 3) return { tier: 'phone-low', reason: `phone with ${memoryGb} GB of memory`, ...facts };
+    if (cores !== null && cores <= 4) return { tier: 'phone-low', reason: `phone with ${cores} cores`, ...facts };
+    if (OLD_MOBILE_GPU.test(gpu)) return { tier: 'phone-low', reason: `old mobile GPU ${gpu}`, ...facts };
+    return { tier: 'phone', reason: 'phone or tablet', ...facts };
+  }
+  if (DISCRETE_GPU.test(gpu) && !APU_GPU.test(gpu)) return { tier: 'discrete', reason: `discrete GPU ${gpu}`, ...facts };
+  return { tier: 'integrated', reason: gpu ? `integrated or unknown GPU ${gpu}` : 'GPU name hidden', ...facts };
+}
 
 /** The choice of the last createEngine ({backend, renderPath, reason, gpu}), or null. */
 export function lastBackendChoice() {

@@ -44,9 +44,29 @@ struct BaselineFrame {
     sky_horizon: vec4<f32>,
     sky_ground: vec4<f32>,
     reserved2: array<vec4<f32>, 2>,
-    // The sun's shadow map (world -> light clip, depth 0..1) and x = on, y = 1 / map size, z = normal offset (m), w = 0.
+    // The sun's shadow map (world -> light clip, depth 0..1) and x = on, y = 1 / map width, z = normal offset (m), w = 0.
+    // With two cascades this is the far cascade, drawn in the right half of the map.
     shadow_mat: mat4x4<f32>,
     shadow: vec4<f32>,
+    // x = cascades (1 or 2), y = 1 / map height, z = PCF (0 3x3, 1 2x2, 2 one tap), w = near cascade normal offset (m)
+    shadow2: vec4<f32>,
+    // The near cascade (the first quarter of the shadow distance, left half of the map).
+    shadow_near_mat: mat4x4<f32>,
+    // The spot light's shadow map: x = on, y = its light index, z = texel size per metre of distance, w = normal offset (texels)
+    spot: vec4<f32>,
+    // x = 1 / spot map size
+    spot2: vec4<f32>,
+    // world -> the spot's clip space (perspective, depth 0..1)
+    spot_mat: mat4x4<f32>,
+    // x = ambient mode (0 flat, 1 hemisphere, 2 sky), y = ambient kept where the sun's map shadows, z = ambient specular
+    // scale, w = flags (1 no specular, 2 no normal maps)
+    shading: vec4<f32>,
+    // Sky-mode ambient: rgb = flat ambient, w = sky share (environment diffuse and intensity included)
+    ambient_sky: vec4<f32>,
+    // Sky-mode ambient: rgb = warm ground bounce, w = sky saturation kept
+    ambient_bounce: vec4<f32>,
+    // x = baked mode (0 off, 1 indirect, 2 all), y = baked intensity, z = 1 when probe-lit instances read their ambient cube
+    baked: vec4<f32>,
 }
 
 struct BaselineLight {
@@ -89,6 +109,8 @@ fn raa_light(i: u32) -> BaselineLight {
 // The sun's shadow map (a 1x1 placeholder while shadows are off or the shadow pass renders).
 @group(0) @binding(9) var raa_shadow_map: texture_depth_2d;
 @group(0) @binding(10) var raa_shadow_sampler: sampler_comparison;
+// The spot light's shadow map (a 1x1 placeholder while off).
+@group(0) @binding(11) var raa_spot_shadow_map: texture_depth_2d;
 
 @group(1) @binding(0) var<uniform> raa_batch: BaselineBatch;
 

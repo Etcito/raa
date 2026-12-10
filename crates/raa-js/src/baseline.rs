@@ -11,7 +11,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use js_sys::{Array, Float32Array, Object, Reflect, Uint32Array};
-use raa_baseline::{Baseline, BaselineApp, BaselineOptions, Camera, Fog, SharedBaseline, Tone};
+use raa_baseline::config::{
+    AmbientMode, BakedMode, BaselineConfig, FxaaQuality, LookSource, Pcf, SkyMode,
+};
+use raa_baseline::graph::{self, GlGraph};
+use raa_baseline::{
+    BakedProbes, Baseline, BaselineApp, BaselineOptions, Camera, Fog, SharedBaseline, Tone,
+};
+use raa_graph::error::{Issue, Severity, Stage};
+use raa_loader::json::JsonValue;
 use raa_core::{DeviceRequest, GpuBackend, GpuOptions, RaaError};
 use raa_matfn::ExtraBuiltins;
 use raa_mesh::{SubMesh, from_js_arrays};
@@ -101,6 +109,301 @@ pub struct BaselineEngine {
     pub(crate) ui: Option<Rc<RefCell<raa_ui::UiBrick>>>,
     /// The UI runtime (api/m41_ui_core.rs, shared with Engine).
     pub(crate) ui_core: Option<raa_ui_core::ui::UiCore>,
+    /// The WebGL2 render graph in force (`setRenderGraph`), and the issues of the last call.
+    graph: Option<GlGraph>,
+    graph_issues: Vec<Issue>,
+}
+
+// ---------------------------------------------------------------- WebGL2 render graphs (S52)
+
+fn json_to_js(v: &JsonValue) -> JsValue {
+    let mut text = String::new();
+    raa_loader::json::write_pretty(v, &mut text);
+    js_sys::JSON::parse(&text).unwrap_or(JsValue::NULL)
+}
+
+fn issues_js(issues: &[Issue]) -> JsValue {
+    json_to_js(&JsonValue::Array(issues.iter().map(Issue::to_json).collect()))
+}
+
+/// A render graph argument as a JSON value: JSON text (a syntax error is a `graph.json` issue) or an object.
+fn graph_json(graph: &JsValue) -> Result<Result<JsonValue, Vec<Issue>>, RaaError> {
+    if let Some(text) = graph.as_string() {
+        return Ok(raa_loader::json::parse(&text).map_err(|e| {
+            vec![Issue {
+                code: "graph.json",
+                severity: Severity::Error,
+                stage: Stage::Parse,
+                node: None,
+                port: None,
+                param: None,
+                link: None,
+                message: format!("{e}"),
+                fix: "Write the document as valid JSON.".to_string(),
+            }]
+        }));
+    }
+    if graph.is_object() {
+        let text = js_sys::JSON::stringify(graph)
+            .ok()
+            .and_then(|s| s.as_string())
+            .ok_or_else(|| invalid("the render graph is not JSON-serialisable"))?;
+        return raa_loader::json::parse(&text)
+            .map(Ok)
+            .map_err(|e| invalid(format!("invalid JSON value: {e}")));
+    }
+    Err(invalid(
+        "a WebGL2 render graph is an object or its JSON text",
+    ))
+}
+
+/// Parse + validate + config of a WebGL2 render graph argument.
+fn load_graph(graph: &JsValue) -> Result<Result<GlGraph, Vec<Issue>>, RaaError> {
+    Ok(graph_json(graph)?.and_then(|v| graph::load(&v)))
+}
+
+fn graph_error(issues: &[Issue]) -> RaaError {
+    RaaError::FrameGraph {
+        code: "graph.invalid",
+        message: issues
+            .iter()
+            .map(|i| format!("{}: {}", i.code, i.message))
+            .collect::<Vec<_>>()
+            .join("; "),
+    }
+}
+
+/// The creation options of a configuration as the `BaselineEngine.create` option names.
+fn options_js(o: &BaselineOptions) -> JsValue {
+    let out = Object::new();
+    set(&out, "atlasSize", o.atlas_size);
+    set(&out, "textureMaxSide", o.texture_max_side);
+    set(&out, "msaa", o.msaa);
+    set(&out, "lightsPerCluster", o.lights_per_cluster);
+    set(&out, "maxParticles", o.max_particles);
+    set(&out, "autoScale", o.auto_scale);
+    set(&out, "frameBudgetMs", o.frame_budget_ms);
+    set(&out, "minScale", o.min_scale);
+    set(&out, "shadowSize", o.shadow_size);
+    set(&out, "shadowDistance", o.shadow_distance);
+    out.into()
+}
+
+fn rgb_js(c: [f32; 3]) -> JsValue {
+    Array::of3(&c[0].into(), &c[1].into(), &c[2].into()).into()
+}
+
+fn look_source(s: LookSource) -> &'static str {
+    match s {
+        LookSource::Level => "level",
+        LookSource::Graph => "graph",
+    }
+}
+
+/// The configuration in force, for diagnostics (node-like groups, camelCase fields).
+fn config_js(c: &BaselineConfig) -> JsValue {
+    let o = Object::new();
+    let group = |name: &str, fields: &[(&str, JsValue)]| {
+        let g = Object::new();
+        for (k, v) in fields {
+            set(&g, k, v.clone());
+        }
+        set(&o, name, g);
+    };
+    group(
+        "materials",
+        &[
+            ("atlasSize", c.materials.atlas_size.into()),
+            ("textureMaxSide", c.materials.texture_max_side.into()),
+            ("mipBias", c.materials.mip_bias.into()),
+            ("normalMaps", c.materials.normal_maps.into()),
+        ],
+    );
+    group(
+        "forward",
+        &[
+            ("msaa", c.forward.msaa.into()),
+            ("lightsPerCluster", c.forward.lights_per_cluster.into()),
+            ("maxLights", c.forward.max_lights.into()),
+            ("specular", c.forward.specular.into()),
+        ],
+    );
+    let pcf = match c.sun_shadow.pcf {
+        Pcf::Off => "off",
+        Pcf::Low => "low",
+        Pcf::Medium => "medium",
+    };
+    group(
+        "sunShadow",
+        &[
+            ("enabled", c.sun_shadow.enabled.into()),
+            ("size", c.sun_shadow.size.into()),
+            ("distance", c.sun_shadow.distance.into()),
+            ("cascades", c.sun_shadow.cascades.into()),
+            ("pcf", pcf.into()),
+            ("normalOffset", c.sun_shadow.normal_offset.into()),
+        ],
+    );
+    group(
+        "spotShadow",
+        &[
+            ("enabled", c.spot_shadow.enabled.into()),
+            ("size", c.spot_shadow.size.into()),
+            ("maxDistance", c.spot_shadow.max_distance.into()),
+        ],
+    );
+    let mode = match c.ambient.mode {
+        AmbientMode::Flat => "flat",
+        AmbientMode::Hemisphere => "hemisphere",
+        AmbientMode::Sky => "sky",
+    };
+    group(
+        "ambient",
+        &[
+            ("mode", mode.into()),
+            ("intensity", c.ambient.intensity.into()),
+            ("skyShare", c.ambient.sky_share.into()),
+            ("skySaturation", c.ambient.sky_saturation.into()),
+            ("groundBounce", c.ambient.ground_bounce.into()),
+            ("shadowedShare", c.ambient.shadowed_share.into()),
+            ("specular", c.ambient.specular.into()),
+        ],
+    );
+    let baked = match c.baked.mode {
+        BakedMode::Off => "off",
+        BakedMode::Indirect => "indirect",
+        BakedMode::All => "all",
+    };
+    group(
+        "baked",
+        &[
+            ("mode", baked.into()),
+            ("intensity", c.baked.intensity.into()),
+            ("probes", c.baked.probes.into()),
+        ],
+    );
+    let sky = match c.sky.mode {
+        SkyMode::Level => "level",
+        SkyMode::Gradient => "gradient",
+        SkyMode::Flat => "flat",
+    };
+    group(
+        "sky",
+        &[("mode", sky.into()), ("intensity", c.sky.intensity.into())],
+    );
+    let f = c.fog.fog;
+    group(
+        "fog",
+        &[
+            ("enabled", c.fog.enabled.into()),
+            ("source", look_source(c.fog.source).into()),
+            ("density", f.density.into()),
+            ("heightFalloff", f.height_falloff.into()),
+            ("baseHeight", f.base_height.into()),
+            ("start", f.start.into()),
+            ("color", rgb_js(f.color)),
+            ("inscatter", f.inscatter.into()),
+        ],
+    );
+    let t = c.tone.tone;
+    group(
+        "tonemap",
+        &[
+            ("source", look_source(c.tone.source).into()),
+            ("mapper", ["agx", "aces", "linear"][t.mapper.min(2) as usize].into()),
+            ("exposureEv", t.exposure_ev.into()),
+            ("look", ["none", "punchy", "golden"][t.look.min(2) as usize].into()),
+            ("dither", t.dither.into()),
+        ],
+    );
+    match c.bloom {
+        Some(b) => group(
+            "bloom",
+            &[
+                ("threshold", b.threshold.into()),
+                ("intensity", b.intensity.into()),
+                ("levels", b.levels.into()),
+                ("radius", b.radius.into()),
+            ],
+        ),
+        None => set(&o, "bloom", JsValue::NULL),
+    }
+    match c.grade {
+        Some(g) => group(
+            "grade",
+            &[
+                ("saturation", g.saturation.into()),
+                ("contrast", g.contrast.into()),
+                ("gain", rgb_js(g.gain)),
+                ("lift", g.lift.into()),
+                ("vignette", g.vignette.into()),
+                ("vignetteRadius", g.vignette_radius.into()),
+            ],
+        ),
+        None => set(&o, "grade", JsValue::NULL),
+    }
+    match c.fxaa {
+        Some(x) => group(
+            "fxaa",
+            &[
+                (
+                    "quality",
+                    match x.quality {
+                        FxaaQuality::Low => "low",
+                        FxaaQuality::High => "high",
+                    }
+                    .into(),
+                ),
+                ("subpixel", x.subpixel.into()),
+            ],
+        ),
+        None => set(&o, "fxaa", JsValue::NULL),
+    }
+    group(
+        "governor",
+        &[
+            ("renderScale", c.governor.render_scale.into()),
+            ("auto", c.governor.auto.into()),
+            ("frameBudgetMs", c.governor.frame_budget_ms.into()),
+            ("minScale", c.governor.min_scale.into()),
+            ("lightCapFloor", c.governor.light_cap_floor.into()),
+        ],
+    );
+    group(
+        "particles",
+        &[
+            ("enabled", c.particles.enabled.into()),
+            ("maxParticles", c.particles.max_particles.into()),
+            ("density", c.particles.density.into()),
+        ],
+    );
+    o.into()
+}
+
+/// The `raa.render-graph-catalog` of the WebGL2 family (`gl.*` nodes, stock tier graphs as starters).
+#[wasm_bindgen(js_name = webgl2RenderGraphCatalog)]
+pub fn webgl2_render_graph_catalog() -> JsValue {
+    json_to_js(&graph::catalog_json())
+}
+
+/// Validates a WebGL2 render graph (object or JSON text) without an engine: its issues (errors and warnings; empty =
+/// valid and clean).
+#[wasm_bindgen(js_name = validateWebgl2RenderGraph)]
+pub fn validate_webgl2_render_graph(doc: JsValue) -> Result<JsValue, JsValue> {
+    match load_graph(&doc).map_err(|e| js_err(&e))? {
+        Ok(g) => Ok(issues_js(&g.warnings)),
+        Err(issues) => Ok(issues_js(&issues)),
+    }
+}
+
+/// The `BaselineEngine.create` options a valid WebGL2 render graph sets (atlas, texture cap, MSAA, light and particle
+/// caps, sun shadow, governor). Throws `graph.invalid` (the issues in the message) for an invalid graph.
+#[wasm_bindgen(js_name = webgl2GraphOptions)]
+pub fn webgl2_graph_options(doc: JsValue) -> Result<JsValue, JsValue> {
+    match load_graph(&doc).map_err(|e| js_err(&e))? {
+        Ok(g) => Ok(options_js(&BaselineOptions::from_config(&g.config))),
+        Err(issues) => Err(js_err(&graph_error(&issues))),
+    }
 }
 
 impl BaselineEngine {
@@ -339,6 +642,8 @@ impl BaselineEngine {
             last_now_ms: None,
             ui: None,
             ui_core: None,
+            graph: None,
+            graph_issues: Vec::new(),
         })
     }
 
@@ -428,6 +733,22 @@ impl BaselineEngine {
             set(&d, "atlasBytes", s.atlas_bytes as f64);
             set(&d, "texturesHalved", s.textures_halved);
             set(&d, "shadowDraws", s.shadow_draws);
+            set(&d, "shadowCascades", s.shadow_cascades);
+            set(&d, "spotShadow", s.spot_shadow);
+            set(&d, "spotShadowDraws", s.spot_shadow_draws);
+            set(&d, "postPasses", s.post_passes);
+            set(&d, "bloomLevels", s.bloom_levels);
+            set(&d, "fxaa", s.fxaa);
+            set(&d, "grade", s.grade);
+            set(&d, "bakedInstances", s.baked_instances);
+            set(&d, "probeInstances", s.probe_instances);
+            set(
+                &d,
+                "renderGraph",
+                self.graph
+                    .as_ref()
+                    .map_or(JsValue::NULL, |g| JsValue::from_str(&g.doc.name)),
+            );
             if let Some(e) = b.first_error() {
                 set(&d, "firstError", e);
             }
@@ -494,6 +815,146 @@ impl BaselineEngine {
         self.with(|_, b| {
             b.set_auto_scale(on);
             Ok(())
+        })
+    }
+
+    // ---------------------------------------------------------------- WebGL2 render graphs (S52)
+
+    /// Sets the WebGL2 render graph (`target: "webgl2"`, object or JSON text) the baseline renderer runs; null returns
+    /// to the creation options' configuration. An invalid graph changes nothing (`ok` false). Resolves
+    /// `{ ok, issues, rebuilt, needsNewEngine }`: `needsNewEngine` names fields only a new engine applies
+    /// (`materials.atlas_size`, `materials.texture_max_side`), which keep their creation values here.
+    #[wasm_bindgen(js_name = setRenderGraph)]
+    pub fn set_render_graph(&mut self, graph: JsValue) -> Result<JsValue, JsValue> {
+        let loaded = if graph.is_null() || graph.is_undefined() {
+            None
+        } else {
+            Some(load_graph(&graph).map_err(|e| js_err(&e))?)
+        };
+        let out = Object::new();
+        let g = match loaded {
+            Some(Err(issues)) => {
+                set(&out, "ok", false);
+                set(&out, "issues", issues_js(&issues));
+                set(&out, "rebuilt", 0);
+                set(&out, "needsNewEngine", Array::new());
+                self.graph_issues = issues;
+                return Ok(out.into());
+            }
+            Some(Ok(g)) => Some(g),
+            None => None,
+        };
+        let applied = self.with(|gpu, b| {
+            let cfg = g.as_ref().map_or_else(|| b.creation_config(), |g| g.config);
+            Ok(b.set_config(gpu, &cfg))
+        })?;
+        self.graph_issues = g.as_ref().map_or_else(Vec::new, |g| g.warnings.clone());
+        set(&out, "ok", true);
+        set(&out, "issues", issues_js(&self.graph_issues));
+        set(&out, "rebuilt", applied.rebuilt);
+        let needs = Array::new();
+        for f in &applied.needs_new_engine {
+            needs.push(&JsValue::from_str(f));
+        }
+        set(&out, "needsNewEngine", needs);
+        self.graph = g;
+        Ok(out.into())
+    }
+
+    /// The canonical document of the WebGL2 render graph in force, or null.
+    #[wasm_bindgen(js_name = renderGraph)]
+    pub fn render_graph(&self) -> JsValue {
+        self.graph
+            .as_ref()
+            .map_or(JsValue::NULL, |g| json_to_js(&graph::doc_to_json(&g.doc)))
+    }
+
+    /// Whether a WebGL2 render graph is in force.
+    #[wasm_bindgen(js_name = renderGraphActive)]
+    pub fn render_graph_active(&self) -> bool {
+        self.graph.is_some()
+    }
+
+    /// The issues of the last `setRenderGraph` (warnings of a valid graph, errors of a refused one).
+    #[wasm_bindgen(js_name = renderGraphIssues)]
+    pub fn render_graph_issues(&self) -> JsValue {
+        issues_js(&self.graph_issues)
+    }
+
+    /// The `raa.render-graph-catalog` of the WebGL2 family.
+    #[wasm_bindgen(js_name = renderGraphCatalog)]
+    pub fn render_graph_catalog(&self) -> JsValue {
+        json_to_js(&graph::catalog_json())
+    }
+
+    /// The baseline configuration in force (for diagnostics).
+    #[wasm_bindgen(js_name = baselineConfig)]
+    pub fn baseline_config(&self) -> Result<JsValue, JsValue> {
+        let cfg = self.with(|_, b| Ok(b.config()))?;
+        Ok(config_js(&cfg))
+    }
+
+    /// Per-vertex baked light of `instance` (gl.baked): RGBM8 (`vertexCount * 4` bytes, L = rgb / 255 * a / 255 * 8,
+    /// linear). `indirect` replaces the ambient, `direct` (mode all) the sun and local lights; both null clears it.
+    /// @throws `api.invalid_argument` (a length that is not the mesh's vertex count x 4), `api.unknown_handle`.
+    #[wasm_bindgen(js_name = setBakedLighting)]
+    pub fn set_baked_lighting(
+        &mut self,
+        instance: u32,
+        indirect: JsValue,
+        direct: JsValue,
+    ) -> Result<(), JsValue> {
+        let bytes = |v: &JsValue, name: &str| -> Result<Option<Vec<u8>>, JsValue> {
+            if v.is_null() || v.is_undefined() {
+                return Ok(None);
+            }
+            v.dyn_ref::<js_sys::Uint8Array>()
+                .map(|a| Some(a.to_vec()))
+                .ok_or_else(|| js_err(&invalid(format!("'{name}' must be a Uint8Array or null"))))
+        };
+        let indirect = bytes(&indirect, "indirect")?;
+        let direct = bytes(&direct, "direct")?;
+        self.with(|_, b| b.set_baked_lighting(instance, indirect.as_deref(), direct.as_deref()))
+    }
+
+    /// The baked probe grid (null clears it): `{ origin: [3], spacing: [3], dims: [3], cubes: Float32Array }`, 18 floats
+    /// per probe (+X, -X, +Y, -Y, +Z, -Z rgb), probe x + nx * (y + ny * z). With gl.baked probes on, the instances
+    /// that are not baked take their ambient from it.
+    #[wasm_bindgen(js_name = setBakedProbes)]
+    pub fn set_baked_probes(&mut self, desc: JsValue) -> Result<(), JsValue> {
+        let grid = if desc.is_null() || desc.is_undefined() {
+            None
+        } else {
+            let field = |k: &str| -> Result<Vec<f64>, JsValue> {
+                let v = Reflect::get(&desc, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
+                numbers(&v).ok_or_else(|| js_err(&invalid(format!("'{k}' must be an array of numbers"))))
+            };
+            let three = |k: &str| -> Result<[f64; 3], JsValue> {
+                let v = field(k)?;
+                <[f64; 3]>::try_from(v.as_slice())
+                    .map_err(|_| js_err(&invalid(format!("'{k}' must hold 3 numbers"))))
+            };
+            let dims = three("dims")?;
+            if !dims.iter().all(|d| d.fract() == 0.0 && *d >= 1.0 && *d <= 4096.0) {
+                return Err(js_err(&invalid("'dims' must hold 3 whole numbers in 1..4096")));
+            }
+            Some(BakedProbes {
+                origin: three("origin")?.map(|x| x as f32),
+                spacing: three("spacing")?.map(|x| x as f32),
+                dims: dims.map(|x| x as u32),
+                cubes: field("cubes")?.into_iter().map(|x| x as f32).collect(),
+            })
+        };
+        self.with(|_, b| b.set_baked_probes(grid))
+    }
+
+    /// Vertices of `mesh` (a baked light buffer of an instance of it holds `meshVertexCount * 4` bytes).
+    #[wasm_bindgen(js_name = meshVertexCount)]
+    pub fn mesh_vertex_count(&self, mesh: u32) -> Result<u32, JsValue> {
+        self.with(|_, b| {
+            b.mesh_vertex_count(mesh).ok_or_else(|| {
+                api_error("api.unknown_handle", format!("unknown mesh handle {mesh}"))
+            })
         })
     }
 

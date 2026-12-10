@@ -60,7 +60,7 @@ impl Emitter {
         )
     }
 
-    fn step(&mut self, dt: f32, cap: usize) {
+    fn step(&mut self, dt: f32, cap: usize, density: f32) {
         let d = &self.desc;
         for p in &mut self.particles {
             p.age += dt;
@@ -80,8 +80,15 @@ impl Emitter {
             }
         }
         self.particles.retain(|p| p.age < p.life);
-        self.carry += d.rate_per_s * dt;
-        let mut spawn = self.carry.floor() as u32 + std::mem::take(&mut self.burst);
+        self.carry += d.rate_per_s * dt * density;
+        let burst = std::mem::take(&mut self.burst);
+        // A thinned burst keeps at least one particle.
+        let burst = if density >= 1.0 || burst == 0 {
+            burst
+        } else {
+            ((burst as f32 * density).ceil() as u32).max(1)
+        };
+        let mut spawn = self.carry.floor() as u32 + burst;
         self.carry -= self.carry.floor();
         let limit = (d.max_particles as usize).min(cap);
         while spawn > 0 && self.particles.len() < limit {
@@ -272,15 +279,15 @@ impl Particles {
 
     /// Steps every emitter by `dt` seconds (clamped to 0.1) with at most `cap` live particles in
     /// all, then fills [`Particles::alpha`] and [`Particles::additive`]. `lit` is the radiance
-    /// factor of unlit (non-emissive) particles.
-    pub(crate) fn frame(&mut self, dt: f32, time: f32, cap: usize, lit: [f32; 3]) {
+    /// factor of unlit (non-emissive) particles; `density` (0..1) scales the spawn rates and bursts.
+    pub(crate) fn frame(&mut self, dt: f32, time: f32, cap: usize, lit: [f32; 3], density: f32) {
         let dt = dt.clamp(0.0, 0.1);
         let count = self.emitters.iter().flatten().count() + usize::from(self.jet.is_some());
         let per = cap.checked_div(count).map_or(cap, |p| p.max(16));
         self.alpha.clear();
         self.additive.clear();
         for e in self.emitters.iter_mut().flatten().chain(self.jet.as_mut()) {
-            e.step(dt, per);
+            e.step(dt, per, density);
             let out = if e.additive() {
                 &mut self.additive
             } else {
@@ -302,13 +309,13 @@ mod tests {
         d.rate_per_s = 100.0;
         let id = p.add(d);
         for _ in 0..10 {
-            p.frame(0.05, 0.0, 4096, [1.0; 3]);
+            p.frame(0.05, 0.0, 4096, [1.0; 3], 1.0);
         }
         assert!(p.live() > 20, "{}", p.live());
         assert!(!p.additive.is_empty());
         assert!(p.alpha.is_empty());
         assert!(p.remove(id));
-        p.frame(0.05, 0.0, 4096, [1.0; 3]);
+        p.frame(0.05, 0.0, 4096, [1.0; 3], 1.0);
         assert_eq!(p.live(), 0);
     }
 
@@ -319,7 +326,7 @@ mod tests {
         d.rate_per_s = 10_000.0;
         let a = p.add(d.clone());
         let b = p.add(d.clone());
-        p.frame(0.1, 0.0, 100, [1.0; 3]);
+        p.frame(0.1, 0.0, 100, [1.0; 3], 1.0);
         assert!(p.live() <= 100);
         assert!(p.remove(a));
         assert_eq!(p.add(d), a);
@@ -331,12 +338,12 @@ mod tests {
         let mut p = Particles::default();
         p.set_flame_jet(&[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 3.0, 0.3, 7.0, 0.0]);
         for _ in 0..4 {
-            p.frame(0.05, 0.0, 4096, [1.0; 3]);
+            p.frame(0.05, 0.0, 4096, [1.0; 3], 1.0);
         }
         assert!(p.live() > 0);
         p.set_flame_jet(&[]);
         for _ in 0..20 {
-            p.frame(0.05, 0.0, 4096, [1.0; 3]);
+            p.frame(0.05, 0.0, 4096, [1.0; 3], 1.0);
         }
         assert_eq!(p.live(), 0);
     }

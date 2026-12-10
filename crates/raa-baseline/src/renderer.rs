@@ -16,12 +16,14 @@ use raa_shader::{MaterialFnId, MaterialFnRegistry};
 
 use crate::atlas::Atlas;
 use crate::clusters::{self, ClusterDims, ClusterLight, ClusterView};
+use crate::config::{AmbientMode, BakedMode, BaselineConfig, LookSource, Pcf, SkyMode};
 use crate::particles::{ParticleGpu, Particles};
+use crate::post::PostChain;
 use crate::shader;
 
 const DATA_WIDTH: u32 = 2048;
 const INSTANCE_TEXELS: u32 = 16;
-const FRAME_BYTES: u64 = 592;
+const FRAME_BYTES: u64 = 832;
 const LIGHT_BYTES: usize = 64;
 const MAX_LIGHTS: usize = 256;
 const MATERIAL_BYTES: u64 = 272;
@@ -30,6 +32,10 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Depth the sun's map reaches behind the shaded volume (casters between the sun and the view).
 const SHADOW_BACK_M: f32 = 120.0;
+/// Shadow pipelines: the sun's (far) cascade, the near cascade, the spot light's map.
+const SHADOW_SUN: u8 = 0;
+const SHADOW_NEAR: u8 = 1;
+const SHADOW_SPOT: u8 = 2;
 
 fn err(code: &'static str, message: impl Into<String>) -> RaaError {
     RaaError::FrameGraph {
@@ -69,6 +75,48 @@ pub struct BaselineOptions {
     /// Material textures are halved until their longest side is at most this (0 = no cap): a small atlas (phones)
     /// then holds every texture of a level at an even resolution instead of the first ones full size and the rest refused.
     pub texture_max_side: u32,
+}
+
+impl BaselineOptions {
+    /// The creation options a configuration sets (a WebGL2 render graph's `gl.*` settings).
+    pub fn from_config(cfg: &BaselineConfig) -> Self {
+        BaselineOptions {
+            msaa: cfg.forward.msaa,
+            atlas_size: cfg.materials.atlas_size,
+            lights_per_cluster: cfg.forward.lights_per_cluster,
+            max_particles: cfg.particles.max_particles,
+            auto_scale: cfg.governor.auto,
+            frame_budget_ms: cfg.governor.frame_budget_ms,
+            min_scale: cfg.governor.min_scale,
+            shadow_size: if cfg.sun_shadow.enabled {
+                cfg.sun_shadow.size
+            } else {
+                0
+            },
+            shadow_distance: cfg.sun_shadow.distance,
+            texture_max_side: cfg.materials.texture_max_side,
+        }
+    }
+
+    /// The configuration of these options: `BaselineConfig::default()` with the option fields replaced (what the
+    /// renderer runs before any `set_config`, and what clearing a render graph returns to).
+    pub fn to_config(&self) -> BaselineConfig {
+        let mut cfg = BaselineConfig::default();
+        cfg.forward.msaa = if self.msaa >= 4 { 4 } else { 1 };
+        cfg.materials.atlas_size = self.atlas_size;
+        cfg.materials.texture_max_side = self.texture_max_side;
+        cfg.forward.lights_per_cluster = self.lights_per_cluster.clamp(1, 32);
+        cfg.particles.max_particles = self.max_particles;
+        cfg.governor.auto = self.auto_scale;
+        cfg.governor.frame_budget_ms = self.frame_budget_ms;
+        cfg.governor.min_scale = self.min_scale;
+        cfg.sun_shadow.enabled = self.shadow_size >= 256;
+        if cfg.sun_shadow.enabled {
+            cfg.sun_shadow.size = self.shadow_size;
+        }
+        cfg.sun_shadow.distance = self.shadow_distance;
+        cfg
+    }
 }
 
 impl Default for BaselineOptions {
@@ -111,6 +159,76 @@ pub struct BaselineStats {
     pub gpu_errors: u32,
     pub atlas_bytes: u64,
     pub textures_halved: u32,
+    /// Post passes recorded this frame (0 = the forward pass writes the backbuffer or the scaled target).
+    pub post_passes: u32,
+    /// Bloom downsample levels (0 = no bloom).
+    pub bloom_levels: u32,
+    pub fxaa: bool,
+    pub grade: bool,
+    /// Sun shadow cascades drawn this frame (0 = no sun shadow).
+    pub shadow_cascades: u32,
+    /// The spot light shadow map was drawn this frame.
+    pub spot_shadow: bool,
+    /// Draw calls of the spot shadow pass.
+    pub spot_shadow_draws: u32,
+    /// Instances drawn with baked lighting.
+    pub baked_instances: u32,
+    /// Instances lit by the baked probe grid's ambient cubes.
+    pub probe_instances: u32,
+}
+
+/// What [`Baseline::set_config`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConfigApplied {
+    /// Fields that differ from the engine's creation and only a new engine applies (`materials.atlas_size`,
+    /// `materials.texture_max_side`); everything else applied.
+    pub needs_new_engine: Vec<&'static str>,
+    /// GPU resource groups rebuilt (render targets and pipelines for MSAA, shadow maps, the cluster table, the post chain).
+    pub rebuilt: u32,
+}
+
+/// A baked probe grid (gl.baked probes): one ambient cube per probe, linear, in the units of the baked vertex light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BakedProbes {
+    pub origin: [f32; 3],
+    pub spacing: [f32; 3],
+    pub dims: [u32; 3],
+    /// dims[0] x dims[1] x dims[2] x 18 floats: +X, -X, +Y, -Y, +Z, -Z rgb per probe, probe x + nx * (y + ny * z).
+    pub cubes: Vec<f32>,
+}
+
+impl BakedProbes {
+    /// The trilinear ambient cube at `p` (clamped to the grid), 6 rgb.
+    fn sample(&self, p: [f32; 3]) -> [[f32; 3]; 6] {
+        let mut i0 = [0usize; 3];
+        let mut i1 = [0usize; 3];
+        let mut f = [0.0f32; 3];
+        for k in 0..3 {
+            let n = self.dims[k].max(1) as usize;
+            let g = ((p[k] - self.origin[k]) / self.spacing[k]).clamp(0.0, (n - 1) as f32);
+            let g = if g.is_finite() { g } else { 0.0 };
+            i0[k] = (g.floor() as usize).min(n - 1);
+            i1[k] = (i0[k] + 1).min(n - 1);
+            f[k] = g - i0[k] as f32;
+        }
+        let (nx, ny) = (self.dims[0] as usize, self.dims[1] as usize);
+        let mut out = [[0.0f32; 3]; 6];
+        for corner in 0..8 {
+            let pick = |k: usize| if corner >> k & 1 == 1 { (i1[k], f[k]) } else { (i0[k], 1.0 - f[k]) };
+            let ((x, wx), (y, wy), (z, wz)) = (pick(0), pick(1), pick(2));
+            let w = wx * wy * wz;
+            if w <= 0.0 {
+                continue;
+            }
+            let base = (x + nx * (y + ny * z)) * 18;
+            for (face, o) in out.iter_mut().enumerate() {
+                for (c, v) in o.iter_mut().enumerate() {
+                    *v += self.cubes[base + face * 3 + c] * w;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// A tone mapping as the baseline shades it.
@@ -190,6 +308,7 @@ struct Mesh {
     center: [f32; 3],
     radius: f32,
     joints: u32,
+    vertex_count: u32,
 }
 
 #[derive(Clone)]
@@ -223,6 +342,21 @@ struct Instance {
     tint_set: bool,
     params: [[f32; 4]; 4],
     palette: Option<(u32, u32)>,
+    /// Per-vertex baked light (RGBM8 vertex buffers of the mesh's vertex count when set).
+    baked: Option<BakedLight>,
+    /// The ambient cube of a probe-lit instance (+X, -X, +Y, -Y, +Z, -Z), and the key it was sampled for.
+    probe: Option<[[f32; 3]; 6]>,
+    probe_key: Option<([u32; 3], u64)>,
+}
+
+struct BakedLight {
+    has_indirect: bool,
+    has_direct: bool,
+    indirect: Option<wgpu::Buffer>,
+    direct: Option<wgpu::Buffer>,
+    /// Bytes set since the last frame (uploaded by `prepare`: the setter has no GPU context).
+    pending: Option<(Option<Vec<u8>>, Option<Vec<u8>>)>,
+    vertex_count: u32,
 }
 
 /// A grow-only data texture of `DATA_WIDTH` texels per row with a CPU mirror (texels as `T`).
@@ -371,6 +505,8 @@ struct PipelineKey {
     function: u32,
     skinned: bool,
     double_sided: bool,
+    /// Reads the baked vertex light (locations 8 and 9).
+    baked: bool,
 }
 
 struct Targets {
@@ -378,6 +514,8 @@ struct Targets {
     depth: wgpu::TextureView,
     msaa: Option<wgpu::TextureView>,
     scaled: Option<wgpu::TextureView>,
+    /// The post chain draws the output (no `scaled` target: its LDR target takes the forward pass).
+    post: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -388,6 +526,8 @@ struct DrawItem {
     material: u32,
     slot: u32,
     depth: f32,
+    /// The instance handle of a baked draw (its own vertex buffers: never batched with another instance), else 0.
+    bake: u32,
 }
 
 struct Batch {
@@ -397,11 +537,19 @@ struct Batch {
     material: u32,
     first: u32,
     count: u32,
+    bake: u32,
 }
 
 /// Scene and GPU state of the baseline path.
 pub struct Baseline {
     opts: BaselineOptions,
+    /// The configuration in force (`set_config`; at creation the options' configuration).
+    cfg: BaselineConfig,
+    /// The configuration of the creation options (what clearing a render graph returns to).
+    created: BaselineConfig,
+    /// The host's `set_render_scale` ceiling and `set_auto_scale` (None until the host calls it: the config decides).
+    host_scale: f32,
+    host_auto: Option<bool>,
     surface_format: wgpu::TextureFormat,
     surface_srgb: bool,
     samples: u32,
@@ -463,12 +611,23 @@ pub struct Baseline {
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     sky_pipeline: wgpu::RenderPipeline,
     shadow_map: Option<wgpu::TextureView>,
+    /// The side of one sun cascade in the map (the map is `cascades` sides wide).
+    sun_size: u32,
+    sun_cascades: u32,
     shadow_dummy: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
     group0_shadow: Option<wgpu::BindGroup>,
-    shadow_pipelines: HashMap<bool, wgpu::RenderPipeline>,
+    shadow_pipelines: HashMap<(bool, u8), wgpu::RenderPipeline>,
     shadow_batches: Vec<Batch>,
+    shadow_near_batches: Vec<Batch>,
     shadow_on: bool,
+    near_on: bool,
+    spot_map: Option<(wgpu::TextureView, u32)>,
+    spot_batches: Vec<Batch>,
+    spot_on: bool,
+    probes: Option<BakedProbes>,
+    probes_gen: u64,
+    post: Option<PostChain>,
     particle_alpha: wgpu::RenderPipeline,
     particle_add: wgpu::RenderPipeline,
     slot_buffer: wgpu::Buffer,
@@ -612,6 +771,130 @@ fn ortho_rh_zo(half_w: f32, half_h: f32, near: f32, far: f32) -> Mat4 {
     }
 }
 
+/// A depth map the shadow passes render and the forward pass samples with a comparison sampler.
+fn depth_map(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The sun's map: `cascades` squares of `size` side by side (each clamped so the map fits the device), or none when
+/// `size` < 256. Returns the map and the side of one cascade.
+fn sun_map(device: &wgpu::Device, size: u32, cascades: u32) -> (Option<wgpu::TextureView>, u32) {
+    let max = device.limits().max_texture_dimension_2d;
+    let side = size.min(max / cascades.max(1));
+    if side < 256 {
+        return (None, side);
+    }
+    (
+        Some(depth_map(device, side * cascades, side, "raa.baseline.shadow_map")),
+        side,
+    )
+}
+
+/// The sky and particle pipelines (rebuilt when the MSAA sample count changes).
+fn fixed_pipelines(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    surface_format: wgpu::TextureFormat,
+    samples: u32,
+) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::RenderPipeline), RaaError> {
+    let color_target = |blend| {
+        Some(wgpu::ColorTargetState {
+            format: surface_format,
+            blend,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let multisample = wgpu::MultisampleState {
+        count: samples,
+        ..Default::default()
+    };
+    let sky_src = shader::sky_module();
+    let sky_module = checked_module(device, "raa.baseline.sky", &sky_src)
+        .map_err(|e| err("baseline.shader", format!("sky: {e}")))?;
+    let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("raa.baseline.sky"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &sky_module,
+            entry_point: Some("vs_sky"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample,
+        fragment: Some(wgpu::FragmentState {
+            module: &sky_module,
+            entry_point: Some("fs_sky"),
+            compilation_options: Default::default(),
+            targets: &[color_target(None)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let particle_src = shader::particle_module();
+    let particle_module = checked_module(device, "raa.baseline.particles", &particle_src)
+        .map_err(|e| err("baseline.shader", format!("particles: {e}")))?;
+    let particle_layout = wgpu::VertexBufferLayout {
+        array_stride: 64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
+    };
+    let particle_pipeline = |entry: &str, blend| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &particle_module,
+                entry_point: Some("vs_particle"),
+                compilation_options: Default::default(),
+                buffers: &[Some(particle_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[color_target(Some(blend))],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let particle_alpha = particle_pipeline("fs_particle_alpha", blend_alpha());
+    let particle_add = particle_pipeline("fs_particle_add", blend_add());
+    Ok((sky_pipeline, particle_alpha, particle_add))
+}
+
 fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
@@ -678,6 +961,7 @@ impl Baseline {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                tex_entry(11, wgpu::TextureSampleType::Depth),
             ],
         });
         let group1_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -709,39 +993,9 @@ impl Baseline {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let color_target = |blend| {
-            Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
-        let multisample = wgpu::MultisampleState {
-            count: samples,
-            ..Default::default()
-        };
-        let depth_texture = |size: u32, label: &str| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size,
-                        height: size,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: SHADOW_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
-        let shadow_size = opts.shadow_size.min(limits.max_texture_dimension_2d);
-        let shadow_map =
-            (shadow_size >= 256).then(|| depth_texture(shadow_size, "raa.baseline.shadow_map"));
+        let depth_texture = |size: u32, label: &str| depth_map(device, size, size, label);
+        let sun_cascades = opts.to_config().sun_shadow.cascades.clamp(1, 2);
+        let (shadow_map, sun_size) = sun_map(device, opts.shadow_size, sun_cascades);
         let shadow_dummy = depth_texture(1, "raa.baseline.shadow_placeholder");
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("raa.baseline.shadow_sampler"),
@@ -750,75 +1004,8 @@ impl Baseline {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let sky_src = shader::sky_module();
-        let sky_module = checked_module(device, "raa.baseline.sky", &sky_src)
-            .map_err(|e| err("baseline.shader", format!("sky: {e}")))?;
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("raa.baseline.sky"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &sky_module,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample,
-            fragment: Some(wgpu::FragmentState {
-                module: &sky_module,
-                entry_point: Some("fs_sky"),
-                compilation_options: Default::default(),
-                targets: &[color_target(None)],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let particle_src = shader::particle_module();
-        let particle_module = checked_module(device, "raa.baseline.particles", &particle_src)
-            .map_err(|e| err("baseline.shader", format!("particles: {e}")))?;
-        let particle_layout = wgpu::VertexBufferLayout {
-            array_stride: 64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
-        };
-        let particle_pipeline = |entry: &str, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &particle_module,
-                    entry_point: Some("vs_particle"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(particle_layout.clone())],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample,
-                fragment: Some(wgpu::FragmentState {
-                    module: &particle_module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[color_target(Some(blend))],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let particle_alpha = particle_pipeline("fs_particle_alpha", blend_alpha());
-        let particle_add = particle_pipeline("fs_particle_add", blend_add());
+        let (sky_pipeline, particle_alpha, particle_add) =
+            fixed_pipelines(device, &pipeline_layout, surface_format, samples)?;
         let mut default_record = Vec::with_capacity(256);
         SurfaceMaterial::default().write_gpu(&mut default_record);
         let mut record = [0u8; 256];
@@ -826,8 +1013,13 @@ impl Baseline {
         let blitter = wgpu::util::TextureBlitterBuilder::new(device, surface_format)
             .sample_type(wgpu::FilterMode::Linear)
             .build();
+        let created = opts.to_config();
         let mut b = Baseline {
             opts,
+            cfg: created,
+            created,
+            host_scale: 1.0,
+            host_auto: None,
             surface_format,
             surface_srgb,
             samples,
@@ -913,12 +1105,22 @@ impl Baseline {
             pipelines: HashMap::new(),
             sky_pipeline,
             shadow_map,
+            sun_size,
+            sun_cascades,
             shadow_dummy,
             shadow_sampler,
             group0_shadow: None,
             shadow_pipelines: HashMap::new(),
             shadow_batches: Vec::new(),
+            shadow_near_batches: Vec::new(),
             shadow_on: false,
+            near_on: false,
+            spot_map: None,
+            spot_batches: Vec::new(),
+            spot_on: false,
+            probes: None,
+            probes_gen: 0,
+            post: None,
             particle_alpha,
             particle_add,
             slot_buffer: vertex_buffer(device, "raa.baseline.slots", 4096 * 4),
@@ -1194,6 +1396,14 @@ impl Baseline {
             .is_some_and(Option::is_some)
     }
 
+    /// Vertices of `mesh` (the length a baked light buffer of an instance of it must have, in RGBM8 texels), or None.
+    pub fn mesh_vertex_count(&self, handle: u32) -> Option<u32> {
+        self.meshes
+            .get((handle as usize).wrapping_sub(1))
+            .and_then(Option::as_ref)
+            .map(|m| m.vertex_count)
+    }
+
     /// Joints a pose of `mesh` holds (0 for an unskinned mesh).
     pub fn mesh_joints(&self, handle: u32) -> u32 {
         self.meshes
@@ -1332,6 +1542,7 @@ impl Baseline {
             center,
             radius,
             joints,
+            vertex_count: n as u32,
         })
     }
 
@@ -1453,6 +1664,9 @@ impl Baseline {
             tint_set: false,
             params: [[0.0; 4]; 4],
             palette: None,
+            baked: None,
+            probe: None,
+            probe_key: None,
         }));
         let h = self.instances.len() as u32;
         self.nodes[node as usize - 1]
@@ -1655,10 +1869,18 @@ impl Baseline {
             inst.params[1],
             inst.params[2],
             inst.params[3],
+            [
+                f32::from(u8::from(inst.baked.as_ref().is_some_and(|b| b.has_indirect))),
+                f32::from(u8::from(inst.baked.as_ref().is_some_and(|b| b.has_direct))),
+                f32::from(u8::from(inst.probe.is_some())),
+                0.0,
+            ],
         ];
+        let cube = inst.probe.unwrap_or([[0.0; 3]; 6]).map(|c| [c[0], c[1], c[2], 0.0]);
         let first = (h as usize - 1) * INSTANCE_TEXELS as usize;
         self.instance_tex.reserve(first + INSTANCE_TEXELS as usize);
         self.instance_tex.data[first..first + texels.len()].copy_from_slice(&texels);
+        self.instance_tex.data[first + texels.len()..first + texels.len() + 6].copy_from_slice(&cube);
         self.instance_tex.mark(first, INSTANCE_TEXELS as usize);
     }
 
@@ -1746,20 +1968,256 @@ impl Baseline {
         self.camera
     }
 
-    /// The highest render scale (the governor works below it).
+    /// The highest render scale (the governor works below it); the effective ceiling is the lower of this and the
+    /// configuration's `governor.render_scale`.
     pub fn set_render_scale(&mut self, scale: f32) {
-        self.scale_ceiling = scale.clamp(0.25, 1.0);
+        self.host_scale = scale.clamp(0.25, 1.0);
+        self.update_ceiling();
+    }
+
+    /// The host's governor switch; it wins over the configuration's `governor.auto` once called.
+    pub fn set_auto_scale(&mut self, on: bool) {
+        self.host_auto = Some(on);
+        self.opts.auto_scale = on;
+        self.update_ceiling();
+    }
+
+    fn auto_scale(&self) -> bool {
+        self.host_auto.unwrap_or(self.cfg.governor.auto)
+    }
+
+    fn update_ceiling(&mut self) {
+        self.scale_ceiling = self
+            .host_scale
+            .min(self.cfg.governor.render_scale.clamp(0.25, 1.0));
         self.scale = self.scale.min(self.scale_ceiling);
-        if !self.opts.auto_scale {
+        if !self.auto_scale() {
             self.scale = self.scale_ceiling;
         }
     }
 
-    pub fn set_auto_scale(&mut self, on: bool) {
-        self.opts.auto_scale = on;
-        if !on {
-            self.scale = self.scale_ceiling;
+    // ------------------------------------------------------------------ configuration (WebGL2 render graphs)
+
+    /// The configuration in force.
+    pub fn config(&self) -> BaselineConfig {
+        self.cfg
+    }
+
+    /// The configuration of the creation options (what clearing a render graph returns to: a phone engine keeps its
+    /// smaller atlas, MSAA and caps).
+    pub fn creation_config(&self) -> BaselineConfig {
+        self.created
+    }
+
+    /// Applies `cfg` at run time: everything but `materials.atlas_size` and `materials.texture_max_side`, which keep
+    /// their creation values and are reported in `needs_new_engine` when they differ. MSAA rebuilds the targets and
+    /// pipelines, the light cap the cluster table, the shadow settings their maps, the post nodes the post chain.
+    pub fn set_config(&mut self, gpu: &GpuContext, cfg: &BaselineConfig) -> ConfigApplied {
+        let device = gpu.device();
+        let mut out = ConfigApplied::default();
+        let mut cfg = *cfg;
+        if cfg.materials.atlas_size != self.created.materials.atlas_size {
+            out.needs_new_engine.push("materials.atlas_size");
         }
+        if cfg.materials.texture_max_side != self.created.materials.texture_max_side {
+            out.needs_new_engine.push("materials.texture_max_side");
+        }
+        cfg.materials.atlas_size = self.created.materials.atlas_size;
+        cfg.materials.texture_max_side = self.created.materials.texture_max_side;
+        cfg.forward.msaa = if cfg.forward.msaa >= 4 { 4 } else { 1 };
+        cfg.forward.lights_per_cluster = cfg.forward.lights_per_cluster.clamp(1, 32);
+        cfg.forward.max_lights = cfg.forward.max_lights.clamp(1, MAX_LIGHTS as u32);
+        cfg.sun_shadow.size = cfg.sun_shadow.size.clamp(256, 8192);
+        cfg.sun_shadow.cascades = cfg.sun_shadow.cascades.clamp(1, 2);
+        cfg.sun_shadow.distance = cfg.sun_shadow.distance.max(1.0);
+        cfg.spot_shadow.size = cfg.spot_shadow.size.clamp(64, 4096);
+        cfg.governor.render_scale = cfg.governor.render_scale.clamp(0.25, 1.0);
+        cfg.governor.min_scale = cfg.governor.min_scale.clamp(0.25, 1.0);
+        cfg.governor.light_cap_floor = cfg.governor.light_cap_floor.max(1);
+        if let Some(b) = &mut cfg.bloom {
+            b.levels = b.levels.clamp(2, 5);
+        }
+
+        // MSAA: targets, forward, sky and particle pipelines.
+        let samples = if cfg.forward.msaa >= 4
+            && gpu
+                .adapter()
+                .get_texture_format_features(self.surface_format)
+                .flags
+                .sample_count_supported(4)
+        {
+            4
+        } else {
+            1
+        };
+        if samples != self.samples {
+            match fixed_pipelines(device, &self.pipeline_layout, self.surface_format, samples) {
+                Ok((sky, alpha, add)) => {
+                    self.samples = samples;
+                    self.sky_pipeline = sky;
+                    self.particle_alpha = alpha;
+                    self.particle_add = add;
+                    self.pipelines.clear();
+                    self.targets = None;
+                    out.rebuilt += 1;
+                }
+                Err(e) => self.note_error(format!("msaa {samples}: {e}")),
+            }
+        }
+        // The cluster table keeps the cap's layout.
+        let cap = cfg.forward.lights_per_cluster;
+        if cap != self.cluster_dims.cap {
+            self.cluster_dims.cap = cap;
+            let (t, v) = cluster_texture(device, &self.cluster_dims);
+            self.cluster_tex = t;
+            self.cluster_view = v;
+            self.cap = cap;
+            self.group0 = None;
+            out.rebuilt += 1;
+        }
+        self.cap = self.cap.clamp(cfg.governor.light_cap_floor.min(cap), cap);
+        // The sun's map.
+        let sun_size = if cfg.sun_shadow.enabled {
+            cfg.sun_shadow.size
+        } else {
+            0
+        };
+        let cascades = cfg.sun_shadow.cascades;
+        let current = if self.shadow_map.is_some() {
+            self.opts.shadow_size
+        } else {
+            0
+        };
+        if sun_size != current || (sun_size > 0 && cascades != self.sun_cascades) {
+            let (map, side) = sun_map(device, sun_size, cascades);
+            self.shadow_map = map;
+            self.sun_size = side;
+            self.sun_cascades = cascades;
+            self.group0 = None;
+            out.rebuilt += 1;
+        }
+        self.sun_cascades = cascades;
+        // The spot light's map.
+        let spot = cfg.spot_shadow.enabled.then(|| {
+            cfg.spot_shadow
+                .size
+                .min(device.limits().max_texture_dimension_2d)
+        });
+        if spot != self.spot_map.as_ref().map(|m| m.1) {
+            self.spot_map = spot.map(|size| {
+                (
+                    depth_map(device, size, size, "raa.baseline.spot_shadow_map"),
+                    size,
+                )
+            });
+            self.group0 = None;
+            out.rebuilt += 1;
+        }
+        // The post chain.
+        let post = cfg.bloom.is_some() || cfg.grade.is_some() || cfg.fxaa.is_some();
+        if post && self.post.is_none() {
+            match PostChain::new(device, self.surface_format) {
+                Ok(p) => {
+                    self.post = Some(p);
+                    out.rebuilt += 1;
+                }
+                Err(e) => self.note_error(format!("post chain: {e}")),
+            }
+        } else if !post && self.post.is_some() {
+            self.post = None;
+            out.rebuilt += 1;
+        }
+        if cfg.baked != self.cfg.baked {
+            self.probes_gen += 1;
+        }
+        self.opts.msaa = cfg.forward.msaa;
+        self.opts.lights_per_cluster = cap;
+        self.opts.max_particles = cfg.particles.max_particles;
+        self.opts.frame_budget_ms = cfg.governor.frame_budget_ms;
+        self.opts.min_scale = cfg.governor.min_scale;
+        self.opts.shadow_size = sun_size;
+        self.opts.shadow_distance = cfg.sun_shadow.distance;
+        self.cfg = cfg;
+        self.opts.auto_scale = self.auto_scale();
+        self.update_ceiling();
+        out
+    }
+
+    fn note_error(&self, message: String) {
+        if let Ok(mut s) = self.gpu_errors.lock() {
+            if s.1.is_empty() {
+                s.1 = message;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ baked lighting (gl.baked)
+
+    /// Per-vertex RGBM8 light of `instance`'s mesh (`vertex_count * 4` bytes each; `L = rgb / 255 * a / 255 * 8`, linear):
+    /// `indirect` replaces the dynamic ambient (mode indirect and all), `direct` the sun and local lights (mode all).
+    /// Both None clears it. A baked instance is drawn in its own batch.
+    pub fn set_baked_lighting(
+        &mut self,
+        instance: u32,
+        indirect: Option<&[u8]>,
+        direct: Option<&[u8]>,
+    ) -> Result<(), RaaError> {
+        let mesh = self.instance(instance)?.mesh;
+        let vertices = self.mesh_vertex_count(mesh).unwrap_or(0);
+        for (name, data) in [("indirect", indirect), ("direct", direct)] {
+            if let Some(d) = data {
+                if d.len() != vertices as usize * 4 {
+                    return Err(err(
+                        "api.invalid_argument",
+                        format!(
+                            "baked {name} light of instance {instance}: {} bytes, the mesh has {vertices} vertices ({} bytes of RGBM8)",
+                            d.len(),
+                            vertices as usize * 4
+                        ),
+                    ));
+                }
+            }
+        }
+        let baked = (indirect.is_some() || direct.is_some()).then(|| BakedLight {
+            has_indirect: indirect.is_some(),
+            has_direct: direct.is_some(),
+            indirect: None,
+            direct: None,
+            pending: Some((indirect.map(<[u8]>::to_vec), direct.map(<[u8]>::to_vec))),
+            vertex_count: vertices,
+        });
+        let inst = self.instance_mut(instance)?;
+        inst.baked = baked;
+        inst.probe_key = None;
+        self.write_instance(instance);
+        Ok(())
+    }
+
+    /// The baked probe grid (None clears it): with `baked.probes` on, every instance that is not drawn baked takes its
+    /// ambient from the grid's trilinear ambient cube at its bounds centre, sampled on the CPU when it moves.
+    pub fn set_baked_probes(&mut self, grid: Option<BakedProbes>) -> Result<(), RaaError> {
+        if let Some(g) = &grid {
+            let count = g.dims.iter().map(|&d| d as usize).product::<usize>();
+            let bad = g.dims.contains(&0)
+                || g.cubes.len() != count * 18
+                || !g.spacing.iter().all(|s| s.is_finite() && *s > 0.0)
+                || !g.origin.iter().all(|o| o.is_finite())
+                || !g.cubes.iter().all(|c| c.is_finite());
+            if bad {
+                return Err(err(
+                    "api.invalid_argument",
+                    format!(
+                        "baked probes: dims {:?} (each >= 1) need {} finite cube floats (18 per probe), got {}; spacing must be positive",
+                        g.dims,
+                        count * 18,
+                        g.cubes.len()
+                    ),
+                ));
+            }
+        }
+        self.probes = grid;
+        self.probes_gen += 1;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ particles
@@ -1825,7 +2283,7 @@ impl Baseline {
             return;
         }
         self.frame_ema = self.frame_ema * 0.9 + dt_ms * 0.1;
-        if !self.opts.auto_scale {
+        if !self.auto_scale() {
             return;
         }
         self.window_ms += dt_ms;
@@ -1833,13 +2291,15 @@ impl Baseline {
             return;
         }
         self.window_ms = 0.0;
-        let budget = self.opts.frame_budget_ms;
+        let budget = self.cfg.governor.frame_budget_ms;
+        let min_scale = self.cfg.governor.min_scale.min(self.scale_ceiling);
+        let floor = self.cfg.governor.light_cap_floor.max(1);
         if self.frame_ema > budget {
             self.calm_windows = 0;
-            if self.scale > self.opts.min_scale + 1e-3 {
-                self.scale = (self.scale * 0.88).max(self.opts.min_scale);
-            } else if self.cap > 4 {
-                self.cap -= 2;
+            if self.scale > min_scale + 1e-3 {
+                self.scale = (self.scale * 0.88).max(min_scale);
+            } else if self.cap > floor {
+                self.cap = self.cap.saturating_sub(2).max(floor);
             }
         } else if self.frame_ema < budget * 0.7 {
             self.calm_windows += 1;
@@ -1964,9 +2424,23 @@ impl Baseline {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4],
         };
+        let indirect_layout = wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![8 => Unorm8x4],
+        };
+        let direct_layout = wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![9 => Unorm8x4],
+        };
         let mut buffers = vec![Some(base_layout), Some(color_layout), Some(slot_layout)];
         if key.skinned {
             buffers.push(Some(skin_layout));
+        }
+        if key.baked {
+            buffers.push(Some(indirect_layout));
+            buffers.push(Some(direct_layout));
         }
         let blend = key.transparent.then(blend_alpha);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1974,10 +2448,11 @@ impl Baseline {
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if key.skinned {
-                    "vs_skinned"
-                } else {
-                    "vs_static"
+                entry_point: Some(match (key.skinned, key.baked) {
+                    (false, false) => "vs_static",
+                    (true, false) => "vs_skinned",
+                    (false, true) => "vs_static_baked",
+                    (true, true) => "vs_skinned_baked",
                 }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
@@ -2018,10 +2493,10 @@ impl Baseline {
         Some(key)
     }
 
-    /// The depth-only pipeline of the sun's shadow map (the standard module's `vs_shadow*`; vertex material functions do
-    /// not displace casters).
-    fn ensure_shadow_pipeline(&mut self, device: &wgpu::Device, skinned: bool) -> bool {
-        if self.shadow_pipelines.contains_key(&skinned) {
+    /// The depth-only pipeline of a shadow map (`which`: the sun's far cascade, its near cascade or the spot's map; the
+    /// standard module's `vs_shadow*`; vertex material functions do not displace casters).
+    fn ensure_shadow_pipeline(&mut self, device: &wgpu::Device, skinned: bool, which: u8) -> bool {
+        if self.shadow_pipelines.contains_key(&(skinned, which)) {
             return true;
         }
         let Some(module) = self.module(device, MaterialFnId::STANDARD.0).cloned() else {
@@ -2056,10 +2531,13 @@ impl Baseline {
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if skinned {
-                    "vs_shadow_skinned"
-                } else {
-                    "vs_shadow"
+                entry_point: Some(match (which, skinned) {
+                    (SHADOW_NEAR, false) => "vs_shadow_near",
+                    (SHADOW_NEAR, true) => "vs_shadow_near_skinned",
+                    (SHADOW_SPOT, false) => "vs_shadow_spot",
+                    (SHADOW_SPOT, true) => "vs_shadow_spot_skinned",
+                    (_, false) => "vs_shadow",
+                    (_, true) => "vs_shadow_skinned",
                 }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
@@ -2081,7 +2559,7 @@ impl Baseline {
             multiview_mask: None,
             cache: None,
         });
-        self.shadow_pipelines.insert(skinned, pipeline);
+        self.shadow_pipelines.insert((skinned, which), pipeline);
         true
     }
 
@@ -2092,8 +2570,9 @@ impl Baseline {
         &self,
         view: &Mat4,
         aspect: f32,
+        distance: f32,
     ) -> Option<(Mat4, f32, [[f32; 3]; 3], [f32; 3], f32)> {
-        let size = self.opts.shadow_size as f32;
+        let size = self.sun_size as f32;
         let (d, _, i) = self.sun;
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if self.shadow_map.is_none() || !(i > 0.0) || !(l > 1e-6) || -d[1] / l < 0.02 {
@@ -2121,7 +2600,7 @@ impl Baseline {
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         // The view-space sub-frustum [near, far'] -> world corners -> bounding sphere.
         let cam = view.inverse()?;
-        let far = self.opts.shadow_distance.max(1.0).min(self.camera.far);
+        let far = distance.max(1.0).min(self.camera.far);
         let near = self.camera.near.max(0.01).min(far * 0.5);
         let (tx, ty) = match self.camera.ortho_height {
             Some(h) => (0.5 * h * aspect, 0.5 * h),
@@ -2163,7 +2642,13 @@ impl Baseline {
                 [-cx / r, -cy / r, -z0 / depth, 1.0],
             ],
         };
-        Some((m, texel * 1.5, [right, up, f], [cx, cy, cz], r))
+        Some((
+            m,
+            texel * self.cfg.sun_shadow.normal_offset,
+            [right, up, f],
+            [cx, cy, cz],
+            r,
+        ))
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, surface: (u32, u32)) {
@@ -2171,59 +2656,94 @@ impl Baseline {
             ((surface.0 as f32 * self.scale).round() as u32).clamp(1, surface.0.max(1)),
             ((surface.1 as f32 * self.scale).round() as u32).clamp(1, surface.1.max(1)),
         );
-        if self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.size == size && t.scaled.is_some() == (size != surface))
-        {
-            return;
-        }
-        let tex = |label: &str, format, samples: u32, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let depth = tex(
-            "raa.baseline.depth",
-            DEPTH_FORMAT,
-            self.samples,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let msaa = (self.samples > 1).then(|| {
-            tex(
-                "raa.baseline.msaa",
-                self.surface_format,
+        let post = self.post.is_some();
+        // With the post chain its LDR target takes the forward pass and its last pass upscales.
+        let scaled_wanted = !post && size != surface;
+        if !self.targets.as_ref().is_some_and(|t| {
+            t.size == size && t.post == post && t.scaled.is_some() == scaled_wanted
+        }) {
+            let tex = |label: &str, format, samples: u32, usage| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: size.0,
+                            height: size.1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            let depth = tex(
+                "raa.baseline.depth",
+                DEPTH_FORMAT,
                 self.samples,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
-            )
-        });
-        let scaled = (size != surface).then(|| {
-            tex(
-                "raa.baseline.scaled",
-                self.surface_format,
-                1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-        });
-        self.targets = Some(Targets {
-            size,
-            depth,
-            msaa,
-            scaled,
-        });
+            );
+            let msaa = (self.samples > 1).then(|| {
+                tex(
+                    "raa.baseline.msaa",
+                    self.surface_format,
+                    self.samples,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
+            let scaled = scaled_wanted.then(|| {
+                tex(
+                    "raa.baseline.scaled",
+                    self.surface_format,
+                    1,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+            });
+            self.targets = Some(Targets {
+                size,
+                depth,
+                msaa,
+                scaled,
+                post,
+            });
+        }
+        if let Some(p) = &mut self.post {
+            p.ensure(device, size, surface, &self.cfg);
+        }
+    }
+
+    /// Groups shadow casters `(skinned, mesh, sub, slot)` into instanced batches, their slots appended to `slots`.
+    fn shadow_batches_of(casters: &mut [(bool, u32, u32, u32)], slots: &mut Vec<u32>, out: &mut Vec<Batch>) {
+        out.clear();
+        casters.sort_unstable();
+        for &(skinned, mesh, sub, slot) in casters.iter() {
+            slots.push(slot - 1);
+            let n = slots.len() as u32;
+            if let Some(b) = out.last_mut() {
+                if b.key.skinned == skinned && b.mesh == mesh && b.sub == sub {
+                    b.count += 1;
+                    continue;
+                }
+            }
+            out.push(Batch {
+                key: PipelineKey {
+                    transparent: false,
+                    function: 0,
+                    skinned,
+                    double_sided: true,
+                    baked: false,
+                },
+                mesh,
+                sub,
+                material: 0,
+                first: n - 1,
+                count: 1,
+                bake: 0,
+            });
+        }
     }
 
     /// CPU work and uploads of one frame (`now_ms` the host clock, `surface` the canvas size).
@@ -2270,210 +2790,90 @@ impl Baseline {
             let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(1e-9);
             f.map(|x| x / l)
         };
+        let cfg = self.cfg;
 
-        // ---- the sun's shadow volume
-        let fit = self.sun_shadow_fit(&view, aspect);
-        self.shadow_on = fit.is_some();
-        let mut casters: Vec<(bool, u32, u32, u32)> = Vec::new();
-
-        // ---- draw list
-        let mut items = std::mem::take(&mut self.items);
-        items.clear();
-        let mut triangles = 0u64;
-        let mut visible = 0u32;
-        let mut wanted: Vec<PipelineKey> = Vec::new();
-        for (i, inst) in self.instances.iter().enumerate() {
-            let Some(inst) = inst else { continue };
-            if !inst.visible {
-                continue;
+        // ---- baked light uploads (the setter has no GPU context)
+        for inst in self.instances.iter_mut().flatten() {
+            if let Some(b) = &mut inst.baked {
+                if let Some((indirect, direct)) = b.pending.take() {
+                    let upload = |bytes: Vec<u8>, label: &str| {
+                        let buffer = vertex_buffer(device, label, bytes.len() as u64);
+                        queue.write_buffer(&buffer, 0, &bytes);
+                        buffer
+                    };
+                    b.indirect = indirect.map(|d| upload(d, "raa.baseline.baked.indirect"));
+                    b.direct = direct.map(|d| upload(d, "raa.baseline.baked.direct"));
+                }
             }
-            let Some(mesh) = self
-                .meshes
-                .get(inst.mesh as usize - 1)
-                .and_then(Option::as_ref)
-            else {
-                continue;
-            };
-            let Some(node) = self
-                .nodes
-                .get(inst.node as usize - 1)
-                .and_then(Option::as_ref)
-            else {
-                continue;
-            };
-            let w = &node.world;
-            let c = w.transform_point(Vec3::from_array(mesh.center));
-            let r = mesh.radius * max_scale(w) * if mesh.skin.is_some() { 1.5 } else { 1.0 };
-            let skinned = mesh.skin.is_some() && inst.palette.is_some();
-            if let Some((_, _, basis, lc, lr)) = &fit {
-                let d = |a: [f32; 3]| a[0] * c.x + a[1] * c.y + a[2] * c.z;
-                let inside = (d(basis[0]) - lc[0]).abs() < lr + r
-                    && (d(basis[1]) - lc[1]).abs() < lr + r
-                    && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
-                    && d(basis[2]) < lc[2] + lr + r;
-                if inside {
-                    for (s, sub) in mesh.subs.iter().enumerate() {
-                        if sub.count == 0 {
-                            continue;
-                        }
-                        let (_, mat) = self.material_index(self.resolve_material(inst, mesh, s));
-                        if !mat.transparent && !mat.no_shadow {
-                            casters.push((skinned, inst.mesh, s as u32, i as u32 + 1));
-                        }
+        }
+        let baked_on = cfg.baked.mode != BakedMode::Off;
+
+        // ---- baked probes: the ambient cube of every instance not drawn baked, sampled when it moves
+        let probes_on = cfg.baked.probes && self.probes.is_some();
+        let mut probe_instances = 0u32;
+        {
+            let generation = self.probes_gen;
+            let mut touched: Vec<u32> = Vec::new();
+            let (instances, meshes, nodes, probes) =
+                (&mut self.instances, &self.meshes, &self.nodes, &self.probes);
+            for (i, inst) in instances.iter_mut().enumerate() {
+                let Some(inst) = inst else { continue };
+                let want = probes_on && !(baked_on && inst.baked.is_some());
+                let mut key = None;
+                let mut centre = [0.0f32; 3];
+                if want {
+                    if let (Some(mesh), Some(node)) = (
+                        meshes.get(inst.mesh as usize - 1).and_then(Option::as_ref),
+                        nodes.get(inst.node as usize - 1).and_then(Option::as_ref),
+                    ) {
+                        let c = node.world.transform_point(Vec3::from_array(mesh.center));
+                        centre = [c.x, c.y, c.z];
+                        key = Some((centre.map(f32::to_bits), generation));
                     }
                 }
-            }
-            if planes
-                .iter()
-                .any(|p| p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3] < -r)
-            {
-                continue;
-            }
-            visible += 1;
-            let depth = (c.x - eye[0]) * forward[0]
-                + (c.y - eye[1]) * forward[1]
-                + (c.z - eye[2]) * forward[2];
-            for (s, sub) in mesh.subs.iter().enumerate() {
-                if sub.count == 0 {
-                    continue;
+                if key != inst.probe_key {
+                    inst.probe_key = key;
+                    inst.probe = match (key, probes) {
+                        (Some(_), Some(grid)) => Some(grid.sample(centre)),
+                        _ => None,
+                    };
+                    touched.push(i as u32 + 1);
                 }
-                let (mi, mat) = self.material_index(self.resolve_material(inst, mesh, s));
-                if mat.hidden {
-                    continue;
-                }
-                let key = PipelineKey {
-                    transparent: mat.transparent,
-                    function: mat.function,
-                    skinned,
-                    double_sided: mat.double_sided,
-                };
-                if !self.pipelines.contains_key(&key) {
-                    wanted.push(key);
-                }
-                triangles += u64::from(sub.count / 3);
-                items.push(DrawItem {
-                    key,
-                    mesh: inst.mesh,
-                    sub: s as u32,
-                    material: mi,
-                    slot: i as u32 + 1,
-                    depth,
-                });
-            }
-        }
-        wanted.sort();
-        wanted.dedup();
-        let mut remap: HashMap<PipelineKey, PipelineKey> = HashMap::new();
-        for key in wanted {
-            if let Some(actual) = self.ensure_pipeline(device, key) {
-                if actual != key {
-                    remap.insert(key, actual);
+                if inst.probe.is_some() {
+                    probe_instances += 1;
                 }
             }
-        }
-        for it in &mut items {
-            if let Some(k) = remap.get(&it.key) {
-                it.key = *k;
+            for h in touched {
+                self.write_instance(h);
             }
-        }
-        items.sort_by(|a, b| {
-            a.key
-                .transparent
-                .cmp(&b.key.transparent)
-                .then_with(|| {
-                    if a.key.transparent {
-                        b.depth.total_cmp(&a.depth)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then(a.key.cmp(&b.key))
-                .then(a.material.cmp(&b.material))
-                .then(a.mesh.cmp(&b.mesh))
-                .then(a.sub.cmp(&b.sub))
-        });
-        self.batches.clear();
-        self.slots.clear();
-        self.transparent_from = usize::MAX;
-        for it in &items {
-            // The instance texture holds slot - 1 (handles are 1-based).
-            self.slots.push(it.slot - 1);
-            let n = self.slots.len() as u32;
-            if let Some(b) = self.batches.last_mut() {
-                if b.key == it.key
-                    && b.mesh == it.mesh
-                    && b.sub == it.sub
-                    && b.material == it.material
-                {
-                    b.count += 1;
-                    continue;
-                }
-            }
-            if it.key.transparent && self.transparent_from == usize::MAX {
-                self.transparent_from = self.batches.len();
-            }
-            self.batches.push(Batch {
-                key: it.key,
-                mesh: it.mesh,
-                sub: it.sub,
-                material: it.material,
-                first: n - 1,
-                count: 1,
-            });
-        }
-        self.items = items;
-        self.shadow_batches.clear();
-        if self.shadow_on {
-            let mut ok = [false; 2];
-            for skinned in [false, true] {
-                ok[usize::from(skinned)] = self.ensure_shadow_pipeline(device, skinned);
-            }
-            casters.retain(|c| ok[usize::from(c.0)]);
-            casters.sort_unstable();
-            for &(skinned, mesh, sub, slot) in &casters {
-                self.slots.push(slot - 1);
-                let n = self.slots.len() as u32;
-                if let Some(b) = self.shadow_batches.last_mut() {
-                    if b.key.skinned == skinned && b.mesh == mesh && b.sub == sub {
-                        b.count += 1;
-                        continue;
-                    }
-                }
-                self.shadow_batches.push(Batch {
-                    key: PipelineKey {
-                        transparent: false,
-                        function: 0,
-                        skinned,
-                        double_sided: true,
-                    },
-                    mesh,
-                    sub,
-                    material: 0,
-                    first: n - 1,
-                    count: 1,
-                });
-            }
-        }
-        if self.slots.len() as u64 > self.slot_capacity {
-            self.slot_capacity = (self.slots.len() as u64).next_power_of_two();
-            self.slot_buffer = vertex_buffer(device, "raa.baseline.slots", self.slot_capacity * 4);
-        }
-        if !self.slots.is_empty() {
-            queue.write_buffer(&self.slot_buffer, 0, &u32_bytes(&self.slots));
         }
 
-        // ---- lights and clusters
+        // ---- lights (the nearest/strongest `max_lights`; the spot shadow picks its light among them)
         let mut cluster_lights: Vec<ClusterLight> = Vec::new();
         let mut light_bytes = vec![0u8; MAX_LIGHTS * LIGHT_BYTES];
+        let max_lights = (cfg.forward.max_lights as usize).clamp(1, MAX_LIGHTS);
+        let mut candidates: Vec<raa_lit::LocalLight> = self
+            .lights
+            .world_lights()
+            .map(|(_, _, l)| l)
+            .filter(|l| luma(l.color) * l.intensity > 0.0 && l.range > 0.0)
+            .collect();
+        if candidates.len() > max_lights {
+            let importance = |l: &raa_lit::LocalLight| {
+                if matches!(l.kind, LocalLightKind::Directional) {
+                    return f32::MAX;
+                }
+                let d2 = (0..3).map(|k| (l.position[k] - eye[k]).powi(2)).sum::<f32>();
+                luma(l.color) * l.intensity / d2.max(1.0)
+            };
+            candidates.sort_by(|a, b| importance(b).total_cmp(&importance(a)));
+            candidates.truncate(max_lights);
+        }
         let mut count = 0usize;
-        for (_, _, l) in self.lights.world_lights() {
-            if count >= MAX_LIGHTS {
-                break;
-            }
+        // (score, index, light) of the spot that casts the spot shadow.
+        let mut spot_pick: Option<(bool, f32, usize, raa_lit::LocalLight)> = None;
+        for l in &candidates {
             let radiance = luma(l.color) * l.intensity;
-            if !(radiance > 0.0) || !(l.range > 0.0) {
-                continue;
-            }
             let kind = match l.kind {
                 LocalLightKind::Point | LocalLightKind::Area => 0.0,
                 LocalLightKind::Spot => 1.0,
@@ -2508,9 +2908,279 @@ impl Baseline {
                 directional: matches!(l.kind, LocalLightKind::Directional),
                 radiance,
             });
+            if cfg.spot_shadow.enabled && matches!(l.kind, LocalLightKind::Spot) {
+                let d2 = (0..3).map(|k| (l.position[k] - eye[k]).powi(2)).sum::<f32>();
+                if d2.sqrt() <= cfg.spot_shadow.max_distance {
+                    // Lights flagged to cast shadows first, then the strongest at the camera.
+                    let score = radiance / d2.max(1.0);
+                    let better = spot_pick
+                        .as_ref()
+                        .is_none_or(|p| (l.shadows, score) > (p.0, p.1));
+                    if better {
+                        spot_pick = Some((l.shadows, score, count, *l));
+                    }
+                }
+            }
             count += 1;
         }
         queue.write_buffer(&self.lights_ubo, 0, &light_bytes);
+
+        // ---- shadow volumes
+        let fit = self.sun_shadow_fit(&view, aspect, cfg.sun_shadow.distance);
+        let near_fit = if fit.is_some() && self.sun_cascades > 1 {
+            self.sun_shadow_fit(&view, aspect, cfg.sun_shadow.distance * 0.25)
+        } else {
+            None
+        };
+        self.shadow_on = fit.is_some();
+        self.near_on = near_fit.is_some();
+        // The spot's perspective map: (world -> clip, index, position, range, texel size per metre of distance).
+        let spot_fit = match (&self.spot_map, &spot_pick) {
+            (Some((_, map_size)), Some((_, _, index, l))) => {
+                let dl = (l.direction[0].powi(2) + l.direction[1].powi(2) + l.direction[2].powi(2)).sqrt();
+                (dl > 1e-6).then(|| {
+                    let dir = l.direction.map(|x| x / dl);
+                    let up = if dir[1].abs() > 0.99 {
+                        [1.0, 0.0, 0.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    let pos = Vec3::from_array(l.position);
+                    let v = Mat4::look_at_rh(
+                        pos,
+                        Vec3::new(pos.x + dir[0], pos.y + dir[1], pos.z + dir[2]),
+                        Vec3::from_array(up),
+                    );
+                    let fov = (l.angle_deg + 4.0).clamp(10.0, 170.0).to_radians();
+                    let near = (l.range * 0.01).max(0.05);
+                    let p = Mat4::perspective_rh_zo(fov, 1.0, near, l.range.max(near * 2.0));
+                    (
+                        p.mul(&v),
+                        *index as u32,
+                        l.position,
+                        l.range,
+                        2.0 * (fov * 0.5).tan() / *map_size as f32,
+                    )
+                })
+            }
+            _ => None,
+        };
+        self.spot_on = spot_fit.is_some();
+        let mut casters: Vec<(bool, u32, u32, u32)> = Vec::new();
+        let mut near_casters: Vec<(bool, u32, u32, u32)> = Vec::new();
+        let mut spot_casters: Vec<(bool, u32, u32, u32)> = Vec::new();
+
+        // ---- draw list
+        let mut items = std::mem::take(&mut self.items);
+        items.clear();
+        let mut triangles = 0u64;
+        let mut visible = 0u32;
+        let mut baked_instances = 0u32;
+        let mut wanted: Vec<PipelineKey> = Vec::new();
+        for (i, inst) in self.instances.iter().enumerate() {
+            let Some(inst) = inst else { continue };
+            if !inst.visible {
+                continue;
+            }
+            let Some(mesh) = self
+                .meshes
+                .get(inst.mesh as usize - 1)
+                .and_then(Option::as_ref)
+            else {
+                continue;
+            };
+            let Some(node) = self
+                .nodes
+                .get(inst.node as usize - 1)
+                .and_then(Option::as_ref)
+            else {
+                continue;
+            };
+            let w = &node.world;
+            let c = w.transform_point(Vec3::from_array(mesh.center));
+            let r = mesh.radius * max_scale(w) * if mesh.skin.is_some() { 1.5 } else { 1.0 };
+            let skinned = mesh.skin.is_some() && inst.palette.is_some();
+            let in_sun = fit.as_ref().is_some_and(|(_, _, basis, lc, lr)| {
+                let d = |a: [f32; 3]| a[0] * c.x + a[1] * c.y + a[2] * c.z;
+                (d(basis[0]) - lc[0]).abs() < lr + r
+                    && (d(basis[1]) - lc[1]).abs() < lr + r
+                    && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
+                    && d(basis[2]) < lc[2] + lr + r
+            });
+            let in_near = in_sun
+                && near_fit.as_ref().is_some_and(|(_, _, basis, lc, lr)| {
+                    let d = |a: [f32; 3]| a[0] * c.x + a[1] * c.y + a[2] * c.z;
+                    (d(basis[0]) - lc[0]).abs() < lr + r
+                        && (d(basis[1]) - lc[1]).abs() < lr + r
+                        && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
+                        && d(basis[2]) < lc[2] + lr + r
+                });
+            let in_spot = spot_fit.as_ref().is_some_and(|(_, _, p, range, _)| {
+                (c.x - p[0]).powi(2) + (c.y - p[1]).powi(2) + (c.z - p[2]).powi(2) < (range + r).powi(2)
+            });
+            if in_sun || in_spot {
+                for (s, sub) in mesh.subs.iter().enumerate() {
+                    if sub.count == 0 {
+                        continue;
+                    }
+                    let (_, mat) = self.material_index(self.resolve_material(inst, mesh, s));
+                    if !mat.transparent && !mat.no_shadow {
+                        let caster = (skinned, inst.mesh, s as u32, i as u32 + 1);
+                        if in_sun {
+                            casters.push(caster);
+                        }
+                        if in_near {
+                            near_casters.push(caster);
+                        }
+                        if in_spot {
+                            spot_casters.push(caster);
+                        }
+                    }
+                }
+            }
+            if planes
+                .iter()
+                .any(|p| p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3] < -r)
+            {
+                continue;
+            }
+            visible += 1;
+            let baked = baked_on
+                && inst.baked.as_ref().is_some_and(|b| {
+                    b.vertex_count == mesh.vertex_count
+                        && (b.indirect.is_some() || b.direct.is_some())
+                });
+            baked_instances += u32::from(baked);
+            let depth = (c.x - eye[0]) * forward[0]
+                + (c.y - eye[1]) * forward[1]
+                + (c.z - eye[2]) * forward[2];
+            for (s, sub) in mesh.subs.iter().enumerate() {
+                if sub.count == 0 {
+                    continue;
+                }
+                let (mi, mat) = self.material_index(self.resolve_material(inst, mesh, s));
+                if mat.hidden {
+                    continue;
+                }
+                let key = PipelineKey {
+                    transparent: mat.transparent,
+                    function: mat.function,
+                    skinned,
+                    double_sided: mat.double_sided,
+                    baked,
+                };
+                if !self.pipelines.contains_key(&key) {
+                    wanted.push(key);
+                }
+                triangles += u64::from(sub.count / 3);
+                items.push(DrawItem {
+                    key,
+                    mesh: inst.mesh,
+                    sub: s as u32,
+                    material: mi,
+                    slot: i as u32 + 1,
+                    depth,
+                    bake: if baked { i as u32 + 1 } else { 0 },
+                });
+            }
+        }
+        wanted.sort();
+        wanted.dedup();
+        let mut remap: HashMap<PipelineKey, PipelineKey> = HashMap::new();
+        for key in wanted {
+            if let Some(actual) = self.ensure_pipeline(device, key) {
+                if actual != key {
+                    remap.insert(key, actual);
+                }
+            }
+        }
+        for it in &mut items {
+            if let Some(k) = remap.get(&it.key) {
+                it.key = *k;
+            }
+        }
+        items.sort_by(|a, b| {
+            a.key
+                .transparent
+                .cmp(&b.key.transparent)
+                .then_with(|| {
+                    if a.key.transparent {
+                        b.depth.total_cmp(&a.depth)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then(a.key.cmp(&b.key))
+                .then(a.material.cmp(&b.material))
+                .then(a.mesh.cmp(&b.mesh))
+                .then(a.sub.cmp(&b.sub))
+                .then(a.bake.cmp(&b.bake))
+        });
+        self.batches.clear();
+        self.slots.clear();
+        self.transparent_from = usize::MAX;
+        for it in &items {
+            // The instance texture holds slot - 1 (handles are 1-based).
+            self.slots.push(it.slot - 1);
+            let n = self.slots.len() as u32;
+            if let Some(b) = self.batches.last_mut() {
+                if b.key == it.key
+                    && b.mesh == it.mesh
+                    && b.sub == it.sub
+                    && b.material == it.material
+                    && b.bake == it.bake
+                {
+                    b.count += 1;
+                    continue;
+                }
+            }
+            if it.key.transparent && self.transparent_from == usize::MAX {
+                self.transparent_from = self.batches.len();
+            }
+            self.batches.push(Batch {
+                key: it.key,
+                mesh: it.mesh,
+                sub: it.sub,
+                material: it.material,
+                first: n - 1,
+                count: 1,
+                bake: it.bake,
+            });
+        }
+        self.items = items;
+        self.shadow_batches.clear();
+        self.shadow_near_batches.clear();
+        self.spot_batches.clear();
+        for (on, which, list) in [
+            (self.shadow_on, SHADOW_SUN, &mut casters),
+            (self.near_on, SHADOW_NEAR, &mut near_casters),
+            (self.spot_on, SHADOW_SPOT, &mut spot_casters),
+        ] {
+            if !on {
+                continue;
+            }
+            let mut ok = [false; 2];
+            for skinned in [false, true] {
+                ok[usize::from(skinned)] = self.ensure_shadow_pipeline(device, skinned, which);
+            }
+            list.retain(|c| ok[usize::from(c.0)]);
+            let mut out = Vec::new();
+            Self::shadow_batches_of(list, &mut self.slots, &mut out);
+            match which {
+                SHADOW_SUN => self.shadow_batches = out,
+                SHADOW_NEAR => self.shadow_near_batches = out,
+                _ => self.spot_batches = out,
+            }
+        }
+        if self.slots.len() as u64 > self.slot_capacity {
+            self.slot_capacity = (self.slots.len() as u64).next_power_of_two();
+            self.slot_buffer = vertex_buffer(device, "raa.baseline.slots", self.slot_capacity * 4);
+        }
+        if !self.slots.is_empty() {
+            queue.write_buffer(&self.slot_buffer, 0, &u32_bytes(&self.slots));
+        }
+
+        // ---- clusters
         let mut dims = self.cluster_dims;
         dims.cap = self.cap.min(self.cluster_dims.cap);
         let half = match self.camera.ortho_height {
@@ -2563,12 +3233,18 @@ impl Baseline {
 
         // ---- particles
         let amb = [0, 1, 2].map(|k| self.ambient.0[k] * self.ambient.1 + 0.02);
-        self.particles.frame(
-            dt_ms / 1000.0,
-            self.time_s,
-            self.opts.max_particles as usize,
-            amb,
-        );
+        if cfg.particles.enabled {
+            self.particles.frame(
+                dt_ms / 1000.0,
+                self.time_s,
+                cfg.particles.max_particles as usize,
+                amb,
+                cfg.particles.density.clamp(0.0, 1.0),
+            );
+        } else {
+            self.particles.alpha.clear();
+            self.particles.additive.clear();
+        }
         self.particle_bytes.clear();
         for p in self
             .particles
@@ -2593,6 +3269,25 @@ impl Baseline {
             queue.write_buffer(&self.particle_buffer, 0, &self.particle_bytes);
         }
 
+        // ---- the look in force: the host's setters or the graph's own values
+        let tone = match cfg.tone.source {
+            LookSource::Level => self.tone,
+            LookSource::Graph => cfg.tone.tone,
+        };
+        let fog = match (cfg.fog.enabled, cfg.fog.source) {
+            (false, _) => Fog {
+                density: 0.0,
+                ..self.fog
+            },
+            (true, LookSource::Level) => self.fog,
+            (true, LookSource::Graph) => cfg.fog.fog,
+        };
+        let sky_on = match cfg.sky.mode {
+            SkyMode::Level => self.sky,
+            SkyMode::Gradient => true,
+            SkyMode::Flat => false,
+        };
+
         // ---- frame uniform
         let mut f: Vec<f32> = Vec::with_capacity(128);
         for mm in [&view_proj, &view, &proj, &inv_view_proj] {
@@ -2602,22 +3297,32 @@ impl Baseline {
         let sl = (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2])
             .sqrt()
             .max(1e-9);
-        let sky = self.sky_colors();
+        let sky = self.sky_colors(sky_on);
         let env_diffuse = self.environment.0;
+        let a = cfg.ambient;
         // Hemisphere ambient (no GI, no AO on this path): the sky's share is halved for the sky a surface does not see and
         // desaturated (the full engine's bounce light greys it), and the sunlit ground bounces a little warm light upward.
         let flat = [0, 1, 2].map(|k| self.ambient.0[k] * self.ambient.1);
         let sky_l = luma(sky.3);
-        let sky_amb = [0, 1, 2].map(|k| (sky_l + (sky.3[k] - sky_l) * 0.35) * env_diffuse * 0.32);
+        let sky_amb = [0, 1, 2]
+            .map(|k| (sky_l + (sky.3[k] - sky_l) * a.sky_saturation) * env_diffuse * a.sky_share);
         let sun_e = si * (-sd[1] / sl).max(0.0);
-        let bounce = [0, 1, 2].map(|k| sc[k] * sun_e * 0.035 * [1.0, 0.93, 0.82][k]);
-        let ambient = [0, 1, 2].map(|k| flat[k] + sky_amb[k] + bounce[k] * 0.4);
-        let ambient_down = [0, 1, 2].map(|k| flat[k] * 0.6 + sky_amb[k] * 0.2 + bounce[k]);
+        let bounce = [0, 1, 2].map(|k| sc[k] * sun_e * a.ground_bounce * [1.0, 0.93, 0.82][k]);
+        let (ambient, ambient_down) = match a.mode {
+            AmbientMode::Flat => {
+                let f = flat.map(|x| x * a.intensity);
+                (f, f)
+            }
+            AmbientMode::Hemisphere | AmbientMode::Sky => (
+                [0, 1, 2].map(|k| (flat[k] + sky_amb[k] + bounce[k] * 0.4) * a.intensity),
+                [0, 1, 2].map(|k| (flat[k] * 0.6 + sky_amb[k] * 0.2 + bounce[k]) * a.intensity),
+            ),
+        };
         let mut tone_flags = 0u32;
         if !self.surface_srgb {
             tone_flags |= 1;
         }
-        if self.tone.dither {
+        if tone.dither {
             tone_flags |= 2;
         }
         let clip_scale = clusters::slice_scale(&full, cview.near, cview.far);
@@ -2641,49 +3346,114 @@ impl Baseline {
         for u in [full.columns, full.rows, full.slices, dims.cap] {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
-        let mut g: Vec<f32> = Vec::with_capacity(40);
+        let sky_k = cfg.sky.intensity.max(0.0);
+        let mut g: Vec<f32> = Vec::with_capacity(160);
         g.extend_from_slice(&[
-            self.tone.exposure_ev.exp2(),
-            self.tone.mapper as f32,
-            self.tone.look as f32,
+            tone.exposure_ev.exp2(),
+            tone.mapper as f32,
+            tone.look as f32,
             tone_flags as f32,
         ]);
+        g.extend_from_slice(&[fog.density, fog.height_falloff, fog.base_height, fog.start]);
+        g.extend_from_slice(&[fog.color[0], fog.color[1], fog.color[2], fog.inscatter]);
         g.extend_from_slice(&[
-            self.fog.density,
-            self.fog.height_falloff,
-            self.fog.base_height,
-            self.fog.start,
+            self.background[0] * sky_k,
+            self.background[1] * sky_k,
+            self.background[2] * sky_k,
+            if sky_on { 1.0 } else { 0.0 },
         ]);
-        g.extend_from_slice(&[
-            self.fog.color[0],
-            self.fog.color[1],
-            self.fog.color[2],
-            self.fog.inscatter,
-        ]);
-        g.extend_from_slice(&[
-            self.background[0],
-            self.background[1],
-            self.background[2],
-            if self.sky { 1.0 } else { 0.0 },
-        ]);
-        g.extend_from_slice(&[sky.0[0], sky.0[1], sky.0[2], 0.0]);
-        g.extend_from_slice(&[sky.1[0], sky.1[1], sky.1[2], 0.0]);
-        g.extend_from_slice(&[sky.2[0], sky.2[1], sky.2[2], 0.0]);
-        g.extend_from_slice(&[0.0, self.atlas.levels() as f32, 0.0, 0.0]);
+        g.extend_from_slice(&[sky.0[0] * sky_k, sky.0[1] * sky_k, sky.0[2] * sky_k, 0.0]);
+        g.extend_from_slice(&[sky.1[0] * sky_k, sky.1[1] * sky_k, sky.1[2] * sky_k, 0.0]);
+        g.extend_from_slice(&[sky.2[0] * sky_k, sky.2[1] * sky_k, sky.2[2] * sky_k, 0.0]);
+        g.extend_from_slice(&[cfg.materials.mip_bias, self.atlas.levels() as f32, 0.0, 0.0]);
         g.extend_from_slice(&[ambient_down[0], ambient_down[1], ambient_down[2], 0.0]);
+        let width = (self.sun_size * self.sun_cascades.max(1)).max(1) as f32;
         match &fit {
             Some((m, offset, ..)) => {
                 g.extend_from_slice(&m.to_cols_array());
-                g.extend_from_slice(&[1.0, 1.0 / self.opts.shadow_size as f32, *offset, 0.0]);
+                g.extend_from_slice(&[1.0, 1.0 / width, *offset, 0.0]);
             }
             None => {
                 g.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
                 g.extend_from_slice(&[0.0; 4]);
             }
         }
+        let pcf = match cfg.sun_shadow.pcf {
+            Pcf::Medium => 0.0,
+            Pcf::Low => 1.0,
+            Pcf::Off => 2.0,
+        };
+        let (near_m, near_offset) = near_fit
+            .as_ref()
+            .map_or((Mat4::IDENTITY, 0.0), |(m, offset, ..)| (*m, *offset));
+        g.extend_from_slice(&[
+            if self.near_on { 2.0 } else { 1.0 },
+            1.0 / self.sun_size.max(1) as f32,
+            pcf,
+            near_offset,
+        ]);
+        g.extend_from_slice(&near_m.to_cols_array());
+        match &spot_fit {
+            Some((m, index, _, _, texel)) => {
+                g.extend_from_slice(&[1.0, *index as f32, *texel, cfg.sun_shadow.normal_offset]);
+                let size = self.spot_map.as_ref().map_or(1, |s| s.1).max(1);
+                g.extend_from_slice(&[1.0 / size as f32, 0.0, 0.0, 0.0]);
+                g.extend_from_slice(&m.to_cols_array());
+            }
+            None => {
+                g.extend_from_slice(&[0.0; 8]);
+                g.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
+            }
+        }
+        let mut shading_flags = 0u32;
+        if !cfg.forward.specular {
+            shading_flags |= 1;
+        }
+        if !cfg.materials.normal_maps {
+            shading_flags |= 2;
+        }
+        let mode = match a.mode {
+            AmbientMode::Flat => 0.0,
+            AmbientMode::Hemisphere => 1.0,
+            AmbientMode::Sky => 2.0,
+        };
+        g.extend_from_slice(&[mode, a.shadowed_share, a.specular, shading_flags as f32]);
+        let sky_share = if sky_k > 0.0 {
+            a.sky_share * env_diffuse * a.intensity / sky_k
+        } else {
+            0.0
+        };
+        g.extend_from_slice(&[
+            flat[0] * a.intensity,
+            flat[1] * a.intensity,
+            flat[2] * a.intensity,
+            sky_share,
+        ]);
+        g.extend_from_slice(&[
+            bounce[0] * a.intensity,
+            bounce[1] * a.intensity,
+            bounce[2] * a.intensity,
+            a.sky_saturation,
+        ]);
+        let baked_mode = match cfg.baked.mode {
+            BakedMode::Off => 0.0,
+            BakedMode::Indirect => 1.0,
+            BakedMode::All => 2.0,
+        };
+        g.extend_from_slice(&[
+            baked_mode,
+            cfg.baked.intensity,
+            if probes_on { 1.0 } else { 0.0 },
+            0.0,
+        ]);
         bytes.extend(g.iter().flat_map(|x| x.to_le_bytes()));
         debug_assert_eq!(bytes.len() as u64, FRAME_BYTES);
         queue.write_buffer(&self.frame_ubo, 0, &bytes);
+
+        // ---- post chain parameters
+        if let Some(p) = &mut self.post {
+            p.write_params(queue, &cfg, tone.dither, self.surface_srgb, surface);
+        }
 
         // ---- materials
         let needed = self.materials.len() as u64 + 1;
@@ -2723,109 +3493,80 @@ impl Baseline {
             self.group0 = None;
         }
         if self.group0.is_none() {
-            self.group0 = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("raa.baseline.frame"),
-                layout: &self.group0_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.frame_ubo.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: self.lights_ubo.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.cluster_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.instance_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self.palette_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&self.words_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&self.atlas.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&self.atlas.rects_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.shadow_map.as_ref().unwrap_or(&self.shadow_dummy),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                    },
-                ],
-            }));
-            // The shadow pass writes the map: its group holds the placeholder instead.
-            self.group0_shadow = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("raa.baseline.frame.shadow"),
-                layout: &self.group0_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.frame_ubo.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: self.lights_ubo.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.cluster_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.instance_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self.palette_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&self.words_tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&self.atlas.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&self.atlas.rects_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(&self.shadow_dummy),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                    },
-                ],
-            }));
+            // The shadow passes write the maps: their group holds the placeholder instead.
+            for shadow_pass in [false, true] {
+                let sun = match (&self.shadow_map, shadow_pass) {
+                    (Some(map), false) => map,
+                    _ => &self.shadow_dummy,
+                };
+                let spot = match (&self.spot_map, shadow_pass) {
+                    (Some((map, _)), false) => map,
+                    _ => &self.shadow_dummy,
+                };
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(if shadow_pass {
+                        "raa.baseline.frame.shadow"
+                    } else {
+                        "raa.baseline.frame"
+                    }),
+                    layout: &self.group0_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.frame_ubo.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.lights_ubo.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.cluster_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&self.instance_tex.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&self.palette_tex.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&self.words_tex.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&self.atlas.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&self.atlas.rects_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::TextureView(sun),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(spot),
+                        },
+                    ],
+                });
+                if shadow_pass {
+                    self.group0_shadow = Some(group);
+                } else {
+                    self.group0 = Some(group);
+                }
+            }
         }
         if self.group1.is_none() {
             self.group1 = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2842,6 +3583,7 @@ impl Baseline {
             }));
         }
         let _ = self.atlas.size();
+        let (post_passes, bloom_levels) = self.post.as_ref().map_or((0, 0), PostChain::counts);
         self.stats = BaselineStats {
             draw_calls: self.batches.len() as u32
                 + 1
@@ -2860,15 +3602,28 @@ impl Baseline {
             lights_per_cluster: dims.cap,
             frame_ms: self.frame_ema,
             pipelines: self.pipelines.len() as u32,
-            shadow_draws: self.shadow_batches.len() as u32,
+            shadow_draws: (self.shadow_batches.len() + self.shadow_near_batches.len()) as u32,
+            post_passes,
+            bloom_levels,
+            fxaa: self.post.is_some() && cfg.fxaa.is_some(),
+            grade: self.post.is_some() && cfg.grade.is_some(),
+            shadow_cascades: if self.shadow_on {
+                1 + u32::from(self.near_on)
+            } else {
+                0
+            },
+            spot_shadow: self.spot_on,
+            spot_shadow_draws: self.spot_batches.len() as u32,
+            baked_instances,
+            probe_instances,
             ..BaselineStats::default()
         };
         Ok(())
     }
 
-    /// Sky zenith, horizon, ground and the average sky radiance (ambient term), from the sun.
-    fn sky_colors(&self) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
-        if !self.sky {
+    /// Sky zenith, horizon, ground and the average sky radiance (ambient term), from the sun (zero without the sky).
+    fn sky_colors(&self, sky_on: bool) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+        if !sky_on {
             return ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]);
         }
         let (d, c, i) = self.sun;
@@ -2903,29 +3658,10 @@ impl Baseline {
         else {
             return;
         };
-        if let (true, Some(map), Some(group0_shadow)) =
-            (self.shadow_on, &self.shadow_map, &self.group0_shadow)
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("raa.baseline.shadow"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: map,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, Some(group0_shadow), &[]);
-            pass.set_bind_group(1, Some(group1), &[0]);
-            for b in &self.shadow_batches {
+        let draw_shadow = |pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], which: u8| {
+            for b in batches {
                 let (Some(pipeline), Some(mesh)) = (
-                    self.shadow_pipelines.get(&b.key.skinned),
+                    self.shadow_pipelines.get(&(b.key.skinned, which)),
                     self.meshes
                         .get(b.mesh as usize - 1)
                         .and_then(Option::as_ref),
@@ -2944,8 +3680,54 @@ impl Baseline {
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(sub.first..sub.first + sub.count, 0, 0..b.count);
             }
+        };
+        let depth_pass = |encoder: &mut wgpu::CommandEncoder, label: &'static str, map: &wgpu::TextureView| {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: map,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime()
+        };
+        if let (true, Some(map), Some(group0_shadow)) =
+            (self.shadow_on, &self.shadow_map, &self.group0_shadow)
+        {
+            let mut pass = depth_pass(encoder, "raa.baseline.shadow", map);
+            pass.set_bind_group(0, Some(group0_shadow), &[]);
+            pass.set_bind_group(1, Some(group1), &[0]);
+            if self.sun_cascades > 1 {
+                // Far cascade on the right half, near cascade on the left.
+                let side = self.sun_size as f32;
+                pass.set_viewport(side, 0.0, side, side, 0.0, 1.0);
+                draw_shadow(&mut pass, &self.shadow_batches, SHADOW_SUN);
+                if self.near_on {
+                    pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
+                    draw_shadow(&mut pass, &self.shadow_near_batches, SHADOW_NEAR);
+                }
+            } else {
+                draw_shadow(&mut pass, &self.shadow_batches, SHADOW_SUN);
+            }
         }
-        let target = targets.scaled.as_ref().unwrap_or(backbuffer);
+        if let (true, Some((map, _)), Some(group0_shadow)) =
+            (self.spot_on, &self.spot_map, &self.group0_shadow)
+        {
+            let mut pass = depth_pass(encoder, "raa.baseline.spot_shadow", map);
+            pass.set_bind_group(0, Some(group0_shadow), &[]);
+            pass.set_bind_group(1, Some(group1), &[0]);
+            draw_shadow(&mut pass, &self.spot_batches, SHADOW_SPOT);
+        }
+        let post_target = self.post.as_ref().and_then(PostChain::ldr);
+        let target = post_target.unwrap_or_else(|| targets.scaled.as_ref().unwrap_or(backbuffer));
         let (view, resolve) = match &targets.msaa {
             Some(m) => (m, Some(target)),
             None => (target, None),
@@ -2990,16 +3772,37 @@ impl Baseline {
                 ) else {
                     return;
                 };
+                let baked = if b.key.baked {
+                    let light = self
+                        .instances
+                        .get((b.bake as usize).wrapping_sub(1))
+                        .and_then(Option::as_ref)
+                        .and_then(|i| i.baked.as_ref());
+                    match light.map(|l| (l.indirect.as_ref(), l.direct.as_ref())) {
+                        // A missing half reads the other buffer (its flag keeps it unused).
+                        Some((Some(i), d)) => Some((i, d.unwrap_or(i))),
+                        Some((None, Some(d))) => Some((d, d)),
+                        _ => return,
+                    }
+                } else {
+                    None
+                };
                 let sub = &mesh.subs[b.sub as usize];
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(1, Some(group1), &[(u64::from(b.material) * stride) as u32]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, mesh.colors.slice(..));
                 pass.set_vertex_buffer(2, self.slot_buffer.slice(u64::from(b.first) * 4..));
+                let mut next = 3;
                 if b.key.skinned {
                     if let Some(skin) = &mesh.skin {
                         pass.set_vertex_buffer(3, skin.slice(..));
                     }
+                    next = 4;
+                }
+                if let Some((indirect, direct)) = baked {
+                    pass.set_vertex_buffer(next, indirect.slice(..));
+                    pass.set_vertex_buffer(next + 1, direct.slice(..));
                 }
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(sub.first..sub.first + sub.count, 0, 0..b.count);
@@ -3032,7 +3835,9 @@ impl Baseline {
                 pass.draw(0..6, 0..self.particle_add_count);
             }
         }
-        if let Some(scaled) = &targets.scaled {
+        if let Some(post) = &self.post {
+            post.record(encoder, backbuffer);
+        } else if let Some(scaled) = &targets.scaled {
             self.blitter.copy(device, encoder, scaled, backbuffer);
         }
     }
