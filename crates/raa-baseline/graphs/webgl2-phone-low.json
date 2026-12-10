@@ -68,7 +68,7 @@
       "params": {
         "atlasSize": "1024",
         "textureMaxSide": "256",
-        "mipBias": 0.5,
+        "mipBias": 0,
         "normalMaps": false
       }
     },

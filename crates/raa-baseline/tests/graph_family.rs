@@ -82,7 +82,7 @@ fn phone_low_values() {
     assert_eq!(c.baked.mode, BakedMode::All);
     assert_eq!(c.sky.mode, SkyMode::Gradient);
     assert!(c.fog.enabled);
-    assert_eq!((c.materials.atlas_size, c.materials.texture_max_side, c.materials.mip_bias), (1024, 256, 0.5));
+    assert_eq!((c.materials.atlas_size, c.materials.texture_max_side, c.materials.mip_bias), (1024, 256, 0.0));
     assert!(!c.materials.normal_maps);
     assert_eq!(
         c.governor,
