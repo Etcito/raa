@@ -1,0 +1,205 @@
+{
+  "format": "raa.render-graph",
+  "version": 1,
+  "target": "webgl2",
+  "name": "WebGL2 Desktop",
+  "nodes": [
+    {
+      "id": "sunShadow",
+      "type": "gl.shadow.sun",
+      "params": {
+        "size": "4096",
+        "distance": 60,
+        "cascades": 2,
+        "pcf": "medium"
+      }
+    },
+    {
+      "id": "spotShadow",
+      "type": "gl.shadow.spot",
+      "params": {
+        "enabled": true,
+        "size": "512"
+      }
+    },
+    {
+      "id": "ambient",
+      "type": "gl.ambient",
+      "params": {
+        "mode": "sky"
+      }
+    },
+    {
+      "id": "baked",
+      "type": "gl.baked",
+      "params": {
+        "mode": "indirect"
+      }
+    },
+    {
+      "id": "sky",
+      "type": "gl.sky",
+      "params": {
+        "mode": "level"
+      }
+    },
+    {
+      "id": "forward",
+      "type": "gl.forward",
+      "params": {
+        "msaa": "4",
+        "lightsPerCluster": 16
+      }
+    },
+    {
+      "id": "fog",
+      "type": "gl.fog",
+      "params": {
+        "source": "level"
+      }
+    },
+    {
+      "id": "tonemap",
+      "type": "gl.tonemap",
+      "params": {
+        "source": "level"
+      }
+    },
+    {
+      "id": "bloom",
+      "type": "gl.bloom"
+    },
+    {
+      "id": "grade",
+      "type": "gl.grade",
+      "params": {
+        "saturation": 1.05,
+        "vignette": 0.2
+      }
+    },
+    {
+      "id": "out",
+      "type": "gl.output"
+    },
+    {
+      "id": "materials",
+      "type": "gl.materials",
+      "params": {
+        "atlasSize": "4096"
+      }
+    },
+    {
+      "id": "governor",
+      "type": "gl.governor"
+    },
+    {
+      "id": "particles",
+      "type": "gl.particles",
+      "params": {
+        "maxParticles": 4096
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": "sunShadow.shadowMap",
+      "to": "forward.sunShadow"
+    },
+    {
+      "from": "spotShadow.shadowMap",
+      "to": "forward.spotShadow"
+    },
+    {
+      "from": "ambient.ambient",
+      "to": "forward.ambient"
+    },
+    {
+      "from": "baked.lighting",
+      "to": "forward.baked"
+    },
+    {
+      "from": "sky.sky",
+      "to": "forward.sky"
+    },
+    {
+      "from": "forward.color",
+      "to": "fog.color"
+    },
+    {
+      "from": "fog.color",
+      "to": "tonemap.color"
+    },
+    {
+      "from": "tonemap.color",
+      "to": "bloom.color"
+    },
+    {
+      "from": "bloom.color",
+      "to": "grade.color"
+    },
+    {
+      "from": "grade.color",
+      "to": "out.color"
+    }
+  ],
+  "editor": {
+    "positions": {
+      "sunShadow": [
+        40,
+        40
+      ],
+      "spotShadow": [
+        40,
+        220
+      ],
+      "ambient": [
+        40,
+        400
+      ],
+      "baked": [
+        40,
+        580
+      ],
+      "sky": [
+        40,
+        760
+      ],
+      "forward": [
+        380,
+        200
+      ],
+      "fog": [
+        720,
+        200
+      ],
+      "tonemap": [
+        1020,
+        200
+      ],
+      "bloom": [
+        1320,
+        200
+      ],
+      "grade": [
+        1620,
+        200
+      ],
+      "out": [
+        1920,
+        200
+      ],
+      "materials": [
+        380,
+        560
+      ],
+      "governor": [
+        680,
+        560
+      ],
+      "particles": [
+        980,
+        560
+      ]
+    }
+  }
+}

@@ -226,6 +226,19 @@ pub fn graph_from_json_value(value: &JsonValue) -> Result<GraphDoc, Vec<Issue>> 
             "nodes" => nodes = Some(value),
             "links" => links = Some(value),
             "editor" => editor = Some(value.clone()),
+            "target" => match value {
+                JsonValue::String(text) if text == "webgpu" => {}
+                JsonValue::String(text) if text == "webgl2" => issues.push(issue(
+                    "graph.target",
+                    "this graph targets WebGL2 (the baseline renderer of phones, Macs and weak GPUs); the WebGPU engine runs WebGPU graphs only",
+                    "Choose it as a WebGL2 pipeline of the level (Level panel), or start from a WebGPU starter.",
+                )),
+                _ => schema(
+                    &mut issues,
+                    &pointer("", key),
+                    "target must be \"webgpu\" or \"webgl2\"",
+                ),
+            },
             _ => schema(&mut issues, &pointer("", key), "unknown top-level key"),
         }
     }

@@ -1,0 +1,172 @@
+{
+  "format": "raa.render-graph",
+  "version": 1,
+  "target": "webgl2",
+  "name": "WebGL2 Phone low",
+  "nodes": [
+    {
+      "id": "sunShadow",
+      "type": "gl.shadow.sun",
+      "params": {
+        "size": "512",
+        "distance": 20,
+        "pcf": "off"
+      }
+    },
+    {
+      "id": "ambient",
+      "type": "gl.ambient",
+      "params": {
+        "mode": "hemisphere"
+      }
+    },
+    {
+      "id": "baked",
+      "type": "gl.baked",
+      "params": {
+        "mode": "all"
+      }
+    },
+    {
+      "id": "sky",
+      "type": "gl.sky",
+      "params": {
+        "mode": "gradient"
+      }
+    },
+    {
+      "id": "forward",
+      "type": "gl.forward",
+      "params": {
+        "msaa": "1",
+        "lightsPerCluster": 4,
+        "maxLights": 64,
+        "specular": false
+      }
+    },
+    {
+      "id": "fog",
+      "type": "gl.fog",
+      "params": {
+        "source": "level"
+      }
+    },
+    {
+      "id": "tonemap",
+      "type": "gl.tonemap",
+      "params": {
+        "source": "level"
+      }
+    },
+    {
+      "id": "out",
+      "type": "gl.output"
+    },
+    {
+      "id": "materials",
+      "type": "gl.materials",
+      "params": {
+        "atlasSize": "1024",
+        "textureMaxSide": "256",
+        "mipBias": 0.5,
+        "normalMaps": false
+      }
+    },
+    {
+      "id": "governor",
+      "type": "gl.governor",
+      "params": {
+        "renderScale": 0.75,
+        "minScale": 0.5,
+        "frameBudgetMs": 33,
+        "lightCapFloor": 2
+      }
+    },
+    {
+      "id": "particles",
+      "type": "gl.particles",
+      "params": {
+        "maxParticles": 256,
+        "density": 0.5
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": "sunShadow.shadowMap",
+      "to": "forward.sunShadow"
+    },
+    {
+      "from": "ambient.ambient",
+      "to": "forward.ambient"
+    },
+    {
+      "from": "baked.lighting",
+      "to": "forward.baked"
+    },
+    {
+      "from": "sky.sky",
+      "to": "forward.sky"
+    },
+    {
+      "from": "forward.color",
+      "to": "fog.color"
+    },
+    {
+      "from": "fog.color",
+      "to": "tonemap.color"
+    },
+    {
+      "from": "tonemap.color",
+      "to": "out.color"
+    }
+  ],
+  "editor": {
+    "positions": {
+      "sunShadow": [
+        40,
+        40
+      ],
+      "ambient": [
+        40,
+        220
+      ],
+      "baked": [
+        40,
+        400
+      ],
+      "sky": [
+        40,
+        580
+      ],
+      "forward": [
+        380,
+        200
+      ],
+      "fog": [
+        720,
+        200
+      ],
+      "tonemap": [
+        1020,
+        200
+      ],
+      "out": [
+        1320,
+        200
+      ],
+      "materials": [
+        380,
+        560
+      ],
+      "governor": [
+        680,
+        560
+      ],
+      "particles": [
+        980,
+        560
+      ]
+    }
+  }
+}
