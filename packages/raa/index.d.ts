@@ -1,5 +1,4 @@
 import type { CelSettings, CelState } from './types/m27-cel';
-import type { RenderGraphCatalog, RenderGraphDoc, RenderGraphIssue } from './types/m32-render-graph';
 export type { CelDither, CelSettings, CelState } from './types/m27-cel';
 
 // Hand-written types of @etcito/raa 0.1.0 (public API v0). The wasm-bindgen output in
