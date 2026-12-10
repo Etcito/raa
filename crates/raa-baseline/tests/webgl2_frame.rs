@@ -387,3 +387,154 @@ fn baseline_mesh_debris_draws_skinned_and_hidden_pipelines_exist_before_reveal()
     assert!(b.activate_mesh_debris(mesh, &[0], &impact).is_err(), "a burst has no resident cells");
     let _ = inst;
 }
+
+const MERGE_SIZE: u32 = 128;
+
+/// A scene of `n` distinct static slab meshes (each its own mesh: no instancing) 1 m above a floor, lit by the sun.
+fn slab_field(gpu: &GpuContext, n: usize, moved: Option<(usize, [f32; 3])>) -> (Baseline, Vec<u32>) {
+    let opts = BaselineOptions { msaa: 1, auto_scale: false, ..BaselineOptions::default() };
+    let mut b = Baseline::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, true, opts).expect("baseline");
+    let plain = b.add_material(gpu, &SurfaceMaterial::default());
+    let up = [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+    let floor_mesh = b.add_mesh(gpu, &quad(), None).expect("mesh");
+    let floor = b.add_node(None, [0.0; 3], up, [12.0; 3]).unwrap();
+    b.add_instance(floor, floor_mesh, Some(plain)).unwrap();
+    let mut nodes = Vec::new();
+    for i in 0..n {
+        let mesh = b.add_mesh(gpu, &quad(), None).expect("mesh");
+        let t = match moved {
+            Some((k, t)) if k == i => t,
+            _ => slab_at(i),
+        };
+        let node = b.add_node(None, t, up, [0.35; 3]).unwrap();
+        b.add_instance(node, mesh, Some(plain)).unwrap();
+        nodes.push(node);
+    }
+    b.set_ambient([1.0; 3], 0.02);
+    b.set_sun([0.4, -1.0, 0.3], [1.0; 3], 3.0);
+    b.set_tone(Tone::default());
+    b.set_camera(Camera { eye: [0.0, 16.0, 7.0], target: [0.0, 0.0, 0.0], ..Camera::default() });
+    (b, nodes)
+}
+
+fn slab_at(i: usize) -> [f32; 3] {
+    [(i % 8) as f32 * 1.4 - 4.9, 1.0 + (i % 3) as f32 * 0.3, (i / 8) as f32 * 1.4 - 4.2]
+}
+
+/// Prepares, records and reads back one frame (RGBA8, MERGE_SIZE square).
+fn merge_frame(gpu: &GpuContext, b: &mut Baseline, frame: u32) -> Vec<u8> {
+    let device = gpu.device();
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: MERGE_SIZE, height: MERGE_SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    b.prepare(gpu, 16.7 * f64::from(frame), (MERGE_SIZE, MERGE_SIZE)).expect("prepare");
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(MERGE_SIZE * MERGE_SIZE * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    b.record(device, &mut encoder, &view);
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(MERGE_SIZE * 4),
+                rows_per_image: Some(MERGE_SIZE),
+            },
+        },
+        wgpu::Extent3d { width: MERGE_SIZE, height: MERGE_SIZE, depth_or_array_layers: 1 },
+    );
+    gpu.queue().submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    buffer.slice(..).get_mapped_range().expect("mapped").to_vec()
+}
+
+/// Pixels whose channels differ by more than 8.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+        .count()
+}
+
+#[test]
+fn baseline_merges_static_shadow_casters_with_the_same_image() {
+    let name = "baseline_merges_static_shadow_casters_with_the_same_image";
+    let Some(gpu) = webgl2_gpu() else {
+        skip(name, "no adapter accepted the WebGL2 limits");
+        return;
+    };
+    let n = 48;
+    let (mut b, _) = slab_field(&gpu, n, None);
+    let first = merge_frame(&gpu, &mut b, 0);
+    let before = b.stats();
+    assert_eq!(before.shadow_draws as usize, n + 1, "one draw per distinct mesh at first: {before:?}");
+    assert_eq!(before.shadow_merged_cells, 0);
+    let mut last = Vec::new();
+    for frame in 1..40 {
+        last = merge_frame(&gpu, &mut b, frame);
+    }
+    let after = b.stats();
+    assert_eq!(after.gpu_errors, 0, "{:?}", b.first_error());
+    assert_eq!(after.shadow_merged_members as usize, n + 1, "{after:?}");
+    assert!(after.shadow_draws <= 4, "{} shadow draws become {}: {after:?}", n + 1, after.shadow_draws);
+    let diff = differing(&first, &last);
+    eprintln!("{name}: shadow draws {} -> {}, {diff} pixels differ", before.shadow_draws, after.shadow_draws);
+    assert!(diff * 200 < first.len() / 4, "the merged casters cast the same shadows: {diff} pixels differ");
+    // The shadows are really there: hiding every slab changes the image.
+    let (mut empty, _) = slab_field(&gpu, 0, None);
+    let none = merge_frame(&gpu, &mut empty, 0);
+    assert!(differing(&first, &none) > 200, "the slabs cast visible shadows");
+}
+
+#[test]
+fn baseline_moved_merged_caster_falls_back_without_a_ghost_shadow() {
+    let name = "baseline_moved_merged_caster_falls_back_without_a_ghost_shadow";
+    let Some(gpu) = webgl2_gpu() else {
+        skip(name, "no adapter accepted the WebGL2 limits");
+        return;
+    };
+    let n = 48;
+    let (mut b, nodes) = slab_field(&gpu, n, None);
+    for frame in 0..40 {
+        merge_frame(&gpu, &mut b, frame);
+    }
+    let merged = b.stats();
+    assert_eq!(merged.shadow_merged_members as usize, n + 1, "{merged:?}");
+    // Slab 19 moves: from that frame on it is drawn per instance and its old place casts nothing.
+    let to = [3.5, 1.2, 4.0];
+    let up = [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+    b.set_node_local(nodes[19], to, up, [0.35; 3]).unwrap();
+    let moved = merge_frame(&gpu, &mut b, 40);
+    let s = b.stats();
+    assert_eq!(s.gpu_errors, 0, "{:?}", b.first_error());
+    assert!(s.shadow_draws > merged.shadow_draws, "the moved slab adds a per-instance draw: {s:?}");
+    let (mut fresh, _) = slab_field(&gpu, n, Some((19, to)));
+    let reference = merge_frame(&gpu, &mut fresh, 0);
+    assert_eq!(fresh.stats().shadow_merged_cells, 0, "the reference draws every caster per instance");
+    let diff = differing(&moved, &reference);
+    eprintln!("{name}: shadow draws {} merged, {} after the move, {diff} pixels differ from the per-instance reference", merged.shadow_draws, s.shadow_draws);
+    assert!(diff * 200 < moved.len() / 4, "no ghost shadow at the old place: {diff} pixels differ");
+    // At rest again: its cell is rebuilt and it joins a cell again.
+    for frame in 41..140 {
+        merge_frame(&gpu, &mut b, frame);
+    }
+    let rest = b.stats();
+    assert_eq!(rest.shadow_merged_members as usize, n + 1, "{rest:?}");
+    assert!(rest.shadow_draws <= merged.shadow_draws + 1, "{rest:?}");
+    let settled = merge_frame(&gpu, &mut b, 140);
+    assert!(differing(&settled, &reference) * 200 < moved.len() / 4);
+}

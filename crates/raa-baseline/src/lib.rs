@@ -24,6 +24,7 @@ mod particles;
 mod post;
 mod renderer;
 pub mod shader;
+mod shadow_merge;
 mod web;
 
 pub use atlas::MAX_TEXTURES;

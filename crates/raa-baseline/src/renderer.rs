@@ -20,6 +20,7 @@ use crate::config::{AmbientMode, BakedMode, BaselineConfig, LookSource, Pcf, Sky
 use crate::particles::{ParticleGpu, Particles};
 use crate::post::PostChain;
 use crate::shader;
+use crate::shadow_merge::{self, MemberState, MergedDraw, ShadowMerge, ShadowSource};
 
 const DATA_WIDTH: u32 = 2048;
 const INSTANCE_TEXELS: u32 = 16;
@@ -180,6 +181,12 @@ pub struct BaselineStats {
     pub debris_chips: u32,
     /// Draws of hidden instances on the null row so far (`prime_reps`).
     pub primed_draws: u32,
+    /// Merged static shadow caster cells (S52.4) and the instances they hold.
+    pub shadow_merged_cells: u32,
+    pub shadow_merged_members: u32,
+    /// Merged cells built since the engine started, and merged members drawn per instance this frame (moved or hidden).
+    pub shadow_merged_rebuilds: u32,
+    pub shadow_merged_gaps: u32,
 }
 
 /// What [`Baseline::set_config`] did.
@@ -314,6 +321,16 @@ struct Mesh {
     radius: f32,
     joints: u32,
     vertex_count: u32,
+    /// Generation of the geometry (a merged shadow cell holds a copy of it: S52.4).
+    uid: u64,
+    /// The CPU positions and indices merged shadow cells are built from (unskinned meshes, within `SOURCE_BYTES_CAP`).
+    shadow_src: Option<Arc<ShadowSource>>,
+}
+
+/// The buffers of one merged shadow cell (world positions, 12 bytes a vertex; u32 indices).
+struct MergedGpu {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
 }
 
 #[derive(Clone)]
@@ -647,6 +664,16 @@ pub struct Baseline {
     spot_map: Option<(wgpu::TextureView, u32)>,
     spot_batches: Vec<Batch>,
     spot_on: bool,
+    /// Merged static shadow casters (crate::shadow_merge), the world-position shadow pipelines that draw them (by
+    /// `which`), this frame's merged draws per shadow map, pipelines not drawn yet (one degenerate draw links them) and
+    /// the three-vertex buffer of that draw.
+    shadow_merge: ShadowMerge<MergedGpu>,
+    merged_pipelines: HashMap<u8, wgpu::RenderPipeline>,
+    merged_draws: [Vec<MergedDraw>; 3],
+    merged_prime: [bool; 3],
+    prime_vertices: wgpu::Buffer,
+    mesh_uid: u64,
+    shadow_src_bytes: usize,
     probes: Option<BakedProbes>,
     probes_gen: u64,
     post: Option<PostChain>,
@@ -782,6 +809,25 @@ fn blend_add() -> wgpu::BlendState {
 fn rows(m: &Mat4) -> [[f32; 4]; 3] {
     let c = &m.cols;
     [0, 1, 2].map(|r| [c[0][r], c[1][r], c[2][r], c[3][r]])
+}
+
+/// A bounding sphere (`c`, `r`) meets a sun shadow volume (`Baseline::sun_shadow_fit`: its basis, light-space centre
+/// and radius; casters up to `SHADOW_BACK_M` towards the sun).
+fn in_sun_volume(fit: &Option<(Mat4, f32, [[f32; 3]; 3], [f32; 3], f32)>, c: [f32; 3], r: f32) -> bool {
+    fit.as_ref().is_some_and(|(_, _, basis, lc, lr)| {
+        let d = |a: [f32; 3]| a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+        (d(basis[0]) - lc[0]).abs() < lr + r
+            && (d(basis[1]) - lc[1]).abs() < lr + r
+            && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
+            && d(basis[2]) < lc[2] + lr + r
+    })
+}
+
+/// A bounding sphere meets the shadow-casting spot's range.
+fn in_spot_volume(fit: &Option<(Mat4, u32, [f32; 3], f32, f32)>, c: [f32; 3], r: f32) -> bool {
+    fit.as_ref().is_some_and(|(_, _, p, range, _)| {
+        (c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2) + (c[2] - p[2]).powi(2) < (range + r).powi(2)
+    })
 }
 
 fn max_scale(m: &Mat4) -> f32 {
@@ -1161,6 +1207,13 @@ impl Baseline {
             spot_map: None,
             spot_batches: Vec::new(),
             spot_on: false,
+            shadow_merge: ShadowMerge::default(),
+            merged_pipelines: HashMap::new(),
+            merged_draws: [Vec::new(), Vec::new(), Vec::new()],
+            merged_prime: [false; 3],
+            prime_vertices: vertex_buffer(device, "raa.baseline.shadow_prime", 36),
+            mesh_uid: 0,
+            shadow_src_bytes: 0,
             probes: None,
             probes_gen: 0,
             post: None,
@@ -1408,7 +1461,8 @@ impl Baseline {
         mesh: &AttributedMesh,
         skin: Option<(&[u16], &[f32])>,
     ) -> Result<u32, RaaError> {
-        let (m, v) = self.upload_mesh(gpu, mesh, skin, None)?;
+        let (mut m, v) = self.upload_mesh(gpu, mesh, skin, None)?;
+        self.account_source(&mut m, None);
         self.meshes.push(Some(m));
         let handle = self.meshes.len() as u32;
         self.retain(handle, v);
@@ -1428,13 +1482,14 @@ impl Baseline {
         // The buffers are rewritten in place when they are large enough: a new GL buffer is made resident at its first
         // draw (ANGLE), a 50-200 ms stall for a large mesh, where an in-place write is not.
         let prev = self.meshes[handle as usize - 1].take();
-        let (m, v) = match self.upload_mesh(gpu, mesh, skin, prev.as_ref()) {
+        let (mut m, v) = match self.upload_mesh(gpu, mesh, skin, prev.as_ref()) {
             Ok(r) => r,
             Err(e) => {
                 self.meshes[handle as usize - 1] = prev;
                 return Err(e);
             }
         };
+        self.account_source(&mut m, prev.as_ref());
         self.meshes[handle as usize - 1] = Some(m);
         self.debris.remove(&handle);
         self.retained.retain(|(h, _)| *h != handle);
@@ -1456,11 +1511,24 @@ impl Baseline {
         self.debris.remove(&handle);
         self.drawn_keys.retain(|(_, m)| *m != handle);
         self.retained.retain(|(h, _)| *h != handle);
-        self.meshes
+        let removed = self
+            .meshes
             .get_mut((handle as usize).wrapping_sub(1))
             .and_then(Option::take)
-            .map(|_| ())
-            .ok_or_else(|| unknown("mesh", handle))
+            .ok_or_else(|| unknown("mesh", handle))?;
+        self.shadow_src_bytes -= removed.shadow_src.as_ref().map_or(0, |s| s.bytes());
+        Ok(())
+    }
+
+    /// Keeps `m`'s shadow source within `SOURCE_BYTES_CAP` (`prev` the mesh it replaces).
+    fn account_source(&mut self, m: &mut Mesh, prev: Option<&Mesh>) {
+        self.shadow_src_bytes -= prev.and_then(|p| p.shadow_src.as_ref()).map_or(0, |s| s.bytes());
+        let bytes = m.shadow_src.as_ref().map_or(0, |s| s.bytes());
+        if self.shadow_src_bytes + bytes > shadow_merge::SOURCE_BYTES_CAP {
+            m.shadow_src = None;
+        } else {
+            self.shadow_src_bytes += bytes;
+        }
     }
 
     pub fn has_mesh(&self, handle: u32) -> bool {
@@ -1615,6 +1683,17 @@ impl Baseline {
             .enumerate()
             .max_by_key(|(i, s)| (s.count, std::cmp::Reverse(*i)))
             .map_or(0, |(i, _)| i);
+        let shadow_src = if skin_buffer.is_none() {
+            ShadowSource::new(
+                &mesh.base.positions,
+                idx,
+                subs.iter().map(|s| (s.first, s.count)).collect(),
+            )
+            .map(Arc::new)
+        } else {
+            None
+        };
+        self.mesh_uid += 1;
         let retained = (skin_buffer.is_none() && v.len() <= RETAINED_BYTES / 2).then(|| {
             v.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
         });
@@ -1630,6 +1709,8 @@ impl Baseline {
                 radius,
                 joints,
                 vertex_count: n as u32,
+                uid: self.mesh_uid,
+                shadow_src,
             },
             retained,
         ))
@@ -1694,6 +1775,7 @@ impl Baseline {
         let (lo, hi) = solver.bounds();
         let m = self.meshes[mesh as usize - 1].as_mut().expect("checked above");
         m.skin = Some(buffer);
+        self.shadow_src_bytes -= m.shadow_src.take().map_or(0, |s| s.bytes());
         m.joints = solver.chips() as u32;
         m.center = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
         // The skinned draw path pads the radius by 1.5: the travel box already bounds every pose.
@@ -2831,8 +2913,16 @@ impl Baseline {
     }
 
     /// The depth-only pipeline of a shadow map (`which`: the sun's far cascade, its near cascade or the spot's map; the
-    /// standard module's `vs_shadow*`; vertex material functions do not displace casters).
+    /// standard module's `vs_shadow*`; vertex material functions do not displace casters). Its vertex input is only what
+    /// the shadow entry points read (position, slot, and the skin of a skinned caster): every attribute costs GL calls
+    /// at each draw under WebGL2. With the unskinned pipeline comes the world-position pipeline of merged casters.
     fn ensure_shadow_pipeline(&mut self, device: &wgpu::Device, skinned: bool, which: u8) -> bool {
+        if !skinned && !self.merged_pipelines.contains_key(&which) {
+            if let Some(p) = self.merged_shadow_pipeline(device, which) {
+                self.merged_pipelines.insert(which, p);
+                self.merged_prime[usize::from(which)] = true;
+            }
+        }
         if self.shadow_pipelines.contains_key(&(skinned, which)) {
             return true;
         }
@@ -2842,12 +2932,7 @@ impl Baseline {
         let base_layout = wgpu::VertexBufferLayout {
             array_stride: 48,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
-        };
-        let color_layout = wgpu::VertexBufferLayout {
-            array_stride: 16,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![4 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
         };
         let slot_layout = wgpu::VertexBufferLayout {
             array_stride: 4,
@@ -2859,25 +2944,59 @@ impl Baseline {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4],
         };
-        let mut buffers = vec![Some(base_layout), Some(color_layout), Some(slot_layout)];
+        let mut buffers = vec![Some(base_layout), Some(slot_layout)];
         if skinned {
             buffers.push(Some(skin_layout));
         }
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = self.shadow_pipeline_with(
+            device,
+            &module,
+            match (which, skinned) {
+                (SHADOW_NEAR, false) => "vs_shadow_near",
+                (SHADOW_NEAR, true) => "vs_shadow_near_skinned",
+                (SHADOW_SPOT, false) => "vs_shadow_spot",
+                (SHADOW_SPOT, true) => "vs_shadow_spot_skinned",
+                (_, false) => "vs_shadow",
+                (_, true) => "vs_shadow_skinned",
+            },
+            &buffers,
+        );
+        self.shadow_pipelines.insert((skinned, which), pipeline);
+        true
+    }
+
+    /// The shadow pipeline of merged casters (world positions, 12 bytes a vertex): the same state as the per-instance
+    /// one, so the map holds the same depths.
+    fn merged_shadow_pipeline(&mut self, device: &wgpu::Device, which: u8) -> Option<wgpu::RenderPipeline> {
+        let module = self.module(device, MaterialFnId::STANDARD.0).cloned()?;
+        let layout = wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        };
+        let entry = match which {
+            SHADOW_NEAR => "vs_shadow_near_world",
+            SHADOW_SPOT => "vs_shadow_spot_world",
+            _ => "vs_shadow_world",
+        };
+        Some(self.shadow_pipeline_with(device, &module, entry, &[Some(layout)]))
+    }
+
+    fn shadow_pipeline_with(
+        &self,
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        entry: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("raa.baseline.shadow"),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(match (which, skinned) {
-                    (SHADOW_NEAR, false) => "vs_shadow_near",
-                    (SHADOW_NEAR, true) => "vs_shadow_near_skinned",
-                    (SHADOW_SPOT, false) => "vs_shadow_spot",
-                    (SHADOW_SPOT, true) => "vs_shadow_spot_skinned",
-                    (_, false) => "vs_shadow",
-                    (_, true) => "vs_shadow_skinned",
-                }),
+                module,
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
-                buffers: &buffers,
+                buffers,
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -2895,9 +3014,7 @@ impl Baseline {
             fragment: None,
             multiview_mask: None,
             cache: None,
-        });
-        self.shadow_pipelines.insert((skinned, which), pipeline);
-        true
+        })
     }
 
     /// The sun's orthographic shadow matrix over the camera's first `shadow_distance` metres (a bounding sphere, so it does
@@ -3307,6 +3424,14 @@ impl Baseline {
         let mut casters: Vec<(bool, u32, u32, u32)> = Vec::new();
         let mut near_casters: Vec<(bool, u32, u32, u32)> = Vec::new();
         let mut spot_casters: Vec<(bool, u32, u32, u32)> = Vec::new();
+        // Merged static casters (S52.4): only while a shadow map exists.
+        let merge_on = self.shadow_map.is_some() || self.spot_map.is_some();
+        let mut merge = std::mem::take(&mut self.shadow_merge);
+        if merge_on {
+            merge.begin_frame();
+        } else {
+            merge.clear();
+        }
 
         // ---- draw list
         let mut items = std::mem::take(&mut self.items);
@@ -3338,25 +3463,30 @@ impl Baseline {
             let c = w.transform_point(Vec3::from_array(mesh.center));
             let r = mesh.radius * max_scale(w) * if mesh.skin.is_some() { 1.5 } else { 1.0 };
             let skinned = mesh.skin.is_some() && inst.palette.is_some();
-            let in_sun = fit.as_ref().is_some_and(|(_, _, basis, lc, lr)| {
-                let d = |a: [f32; 3]| a[0] * c.x + a[1] * c.y + a[2] * c.z;
-                (d(basis[0]) - lc[0]).abs() < lr + r
-                    && (d(basis[1]) - lc[1]).abs() < lr + r
-                    && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
-                    && d(basis[2]) < lc[2] + lr + r
-            });
-            let in_near = in_sun
-                && near_fit.as_ref().is_some_and(|(_, _, basis, lc, lr)| {
-                    let d = |a: [f32; 3]| a[0] * c.x + a[1] * c.y + a[2] * c.z;
-                    (d(basis[0]) - lc[0]).abs() < lr + r
-                        && (d(basis[1]) - lc[1]).abs() < lr + r
-                        && d(basis[2]) > lc[2] - lr - SHADOW_BACK_M - r
-                        && d(basis[2]) < lc[2] + lr + r
-                });
-            let in_spot = spot_fit.as_ref().is_some_and(|(_, _, p, range, _)| {
-                (c.x - p[0]).powi(2) + (c.y - p[1]).powi(2) + (c.z - p[2]).powi(2) < (range + r).powi(2)
-            });
-            if in_sun || in_spot {
+            let cc = [c.x, c.y, c.z];
+            let in_sun = in_sun_volume(&fit, cc, r);
+            let in_near = in_sun && in_sun_volume(&near_fit, cc, r);
+            let in_spot = in_spot_volume(&spot_fit, cc, r);
+            // An unchanged unskinned caster is drawn from its merged cell (its per-instance shadow draws are skipped).
+            let mut merged = false;
+            if merge_on && mesh.skin.is_none() {
+                if let Some(src) = &mesh.shadow_src {
+                    let mut mask = 0u64;
+                    for (s, sub) in mesh.subs.iter().enumerate() {
+                        if sub.count == 0 {
+                            continue;
+                        }
+                        let (_, mat) = self.material_index(self.resolve_material(inst, mesh, s));
+                        if !mat.transparent && !mat.no_shadow {
+                            mask |= 1u64 << s;
+                        }
+                    }
+                    if mask != 0 {
+                        merged = merge.visit(i, MemberState::new(&w.cols, mesh.uid, mask), cc, src);
+                    }
+                }
+            }
+            if (in_sun || in_spot) && !merged {
                 for (s, sub) in mesh.subs.iter().enumerate() {
                     if sub.count == 0 {
                         continue;
@@ -3558,6 +3688,46 @@ impl Baseline {
                 _ => self.spot_batches = out,
             }
         }
+        // ---- merged static casters: budgeted cell rebuilds, then each map's cells
+        if merge_on {
+            merge.end_frame(shadow_merge::BUILD_VERTICES_PER_FRAME, |data, prev| {
+                let upload = |b: Option<wgpu::Buffer>, bytes: &[u8], usage: wgpu::BufferUsages, label: &str| {
+                    let b = b.filter(|b| b.size() >= bytes.len() as u64).unwrap_or_else(|| {
+                        // Headroom: a rebuilt cell usually grows by a member or two (a new GL buffer costs a residency
+                        // stall at its first draw on ANGLE; an in-place write does not).
+                        let size = ((bytes.len() as u64 * 5 / 4).max(256) + 3) & !3;
+                        device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some(label),
+                            size,
+                            usage: usage | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        })
+                    });
+                    queue.write_buffer(&b, 0, bytes);
+                    b
+                };
+                let (pv, pi) = prev.map_or((None, None), |g| (Some(g.vertices), Some(g.indices)));
+                let positions: Vec<u8> = data.positions.iter().flat_map(|x| x.to_le_bytes()).collect();
+                MergedGpu {
+                    vertices: upload(pv, &positions, wgpu::BufferUsages::VERTEX, "raa.baseline.shadow_merged.vertices"),
+                    indices: upload(pi, &u32_bytes(data.indices), wgpu::BufferUsages::INDEX, "raa.baseline.shadow_merged.indices"),
+                }
+            });
+        }
+        for (k, on) in [(SHADOW_SUN, self.shadow_on), (SHADOW_NEAR, self.near_on), (SHADOW_SPOT, self.spot_on)] {
+            let mut out = std::mem::take(&mut self.merged_draws[usize::from(k)]);
+            out.clear();
+            if merge_on && on && self.merged_pipelines.contains_key(&k) {
+                match k {
+                    SHADOW_SUN => merge.draws(|c, r| in_sun_volume(&fit, c, r), &mut out),
+                    SHADOW_NEAR => merge.draws(|c, r| in_sun_volume(&fit, c, r) && in_sun_volume(&near_fit, c, r), &mut out),
+                    _ => merge.draws(|c, r| in_spot_volume(&spot_fit, c, r), &mut out),
+                }
+            }
+            self.merged_draws[usize::from(k)] = out;
+        }
+        let (merged_cells, merged_members, merged_rebuilds, merged_gaps) = merge.counts();
+        self.shadow_merge = merge;
         if self.slots.len() as u64 > self.slot_capacity {
             self.slot_capacity = (self.slots.len() as u64).next_power_of_two();
             self.slot_buffer = vertex_buffer(device, "raa.baseline.slots", self.slot_capacity * 4);
@@ -3993,7 +4163,10 @@ impl Baseline {
             lights_per_cluster: dims.cap,
             frame_ms: self.frame_ema,
             pipelines: self.pipelines.len() as u32,
-            shadow_draws: (self.shadow_batches.len() + self.shadow_near_batches.len()) as u32,
+            shadow_draws: (self.shadow_batches.len()
+                + self.shadow_near_batches.len()
+                + self.merged_draws[usize::from(SHADOW_SUN)].len()
+                + self.merged_draws[usize::from(SHADOW_NEAR)].len()) as u32,
             post_passes,
             bloom_levels,
             fxaa: self.post.is_some() && cfg.fxaa.is_some(),
@@ -4004,7 +4177,11 @@ impl Baseline {
                 0
             },
             spot_shadow: self.spot_on,
-            spot_shadow_draws: self.spot_batches.len() as u32,
+            spot_shadow_draws: (self.spot_batches.len() + self.merged_draws[usize::from(SHADOW_SPOT)].len()) as u32,
+            shadow_merged_cells: merged_cells,
+            shadow_merged_members: merged_members,
+            shadow_merged_rebuilds: merged_rebuilds,
+            shadow_merged_gaps: merged_gaps,
             baked_instances,
             probe_instances,
             ..BaselineStats::default()
@@ -4071,7 +4248,12 @@ impl Baseline {
         else {
             return;
         };
+        // The pipeline, vertex and index buffers are set only when they change (wgpu-hal's GLES backend re-specifies
+        // every attribute of a pipeline at each `set_pipeline`, and those of a buffer at each `set_vertex_buffer`).
+        let primes = self.merged_prime;
         let draw_shadow = |pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], which: u8| {
+            let mut bound: Option<bool> = None;
+            let mut mesh_at = 0u32;
             for b in batches {
                 let (Some(pipeline), Some(mesh)) = (
                     self.shadow_pipelines.get(&(b.key.skinned, which)),
@@ -4081,17 +4263,47 @@ impl Baseline {
                 ) else {
                     continue;
                 };
-                let sub = &mesh.subs[b.sub as usize];
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(1, mesh.colors.slice(..));
-                pass.set_vertex_buffer(2, self.slot_buffer.slice(u64::from(b.first) * 4..));
-                if b.key.skinned {
-                    let Some(skin) = &mesh.skin else { continue };
-                    pass.set_vertex_buffer(3, skin.slice(..));
+                if b.key.skinned && mesh.skin.is_none() {
+                    continue;
                 }
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                let sub = &mesh.subs[b.sub as usize];
+                if bound != Some(b.key.skinned) {
+                    pass.set_pipeline(pipeline);
+                    bound = Some(b.key.skinned);
+                    mesh_at = 0;
+                }
+                if mesh_at != b.mesh {
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    if let (true, Some(skin)) = (b.key.skinned, &mesh.skin) {
+                        pass.set_vertex_buffer(2, skin.slice(..));
+                    }
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    mesh_at = b.mesh;
+                }
+                pass.set_vertex_buffer(1, self.slot_buffer.slice(u64::from(b.first) * 4..));
                 pass.draw_indexed(sub.first..sub.first + sub.count, 0, 0..b.count);
+            }
+            // Merged static casters (S52.4): world positions, one draw per run of valid members of a cell.
+            let merged = &self.merged_draws[usize::from(which)];
+            let prime = primes[usize::from(which)];
+            if let (false, Some(pipeline)) = (merged.is_empty() && !prime, self.merged_pipelines.get(&which)) {
+                pass.set_pipeline(pipeline);
+                let mut cell_at = u32::MAX;
+                for d in merged {
+                    let Some(cell) = self.shadow_merge.cell(d.cell) else { continue };
+                    if cell_at != d.cell {
+                        pass.set_vertex_buffer(0, cell.gpu.vertices.slice(..));
+                        pass.set_index_buffer(cell.gpu.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        cell_at = d.cell;
+                    }
+                    pass.draw_indexed(d.first..d.first + d.count, 0, 0..1);
+                }
+                if merged.is_empty() {
+                    // A new pipeline is linked by its first draw (ANGLE): one degenerate triangle at load, not when the
+                    // first cell is built mid-play.
+                    pass.set_vertex_buffer(0, self.prime_vertices.slice(..));
+                    pass.draw(0..3, 0..1);
+                }
             }
         };
         let depth_pass = |encoder: &mut wgpu::CommandEncoder, label: &'static str, map: &wgpu::TextureView| {
@@ -4139,6 +4351,12 @@ impl Baseline {
             pass.set_bind_group(1, Some(group1), &[0]);
             draw_shadow(&mut pass, &self.spot_batches, SHADOW_SPOT);
         }
+        // Each map's merged pipeline has drawn once now (degenerate prime or real cells).
+        for (k, on) in [(SHADOW_SUN, self.shadow_on), (SHADOW_NEAR, self.shadow_on && self.near_on && self.sun_cascades > 1), (SHADOW_SPOT, self.spot_on)] {
+            if on && self.merged_pipelines.contains_key(&k) {
+                self.merged_prime[usize::from(k)] = false;
+            }
+        }
         let post_target = self.post.as_ref().and_then(PostChain::ldr);
         let target = post_target.unwrap_or_else(|| targets.scaled.as_ref().unwrap_or(backbuffer));
         let (view, resolve) = match &targets.msaa {
@@ -4176,7 +4394,8 @@ impl Baseline {
             pass.set_bind_group(0, Some(group0), &[]);
             pass.set_vertex_buffer(2, self.slot_buffer.slice(..));
             let stride = self.material_stride;
-            let draw_batch = |pass: &mut wgpu::RenderPass<'_>, b: &Batch| {
+            // (pipeline, material offset, mesh) bound: set again only when they change.
+            let draw_batch = |pass: &mut wgpu::RenderPass<'_>, b: &Batch, st: &mut (Option<PipelineKey>, Option<u32>, u32)| {
                 let (Some(pipeline), Some(mesh)) = (
                     self.pipelines.get(&b.key),
                     self.meshes
@@ -4201,35 +4420,46 @@ impl Baseline {
                     None
                 };
                 let sub = &mesh.subs[b.sub as usize];
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, Some(group1), &[(u64::from(b.material) * stride) as u32]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(1, mesh.colors.slice(..));
-                pass.set_vertex_buffer(2, self.slot_buffer.slice(u64::from(b.first) * 4..));
-                let mut next = 3;
-                if b.key.skinned {
-                    if let Some(skin) = &mesh.skin {
-                        pass.set_vertex_buffer(3, skin.slice(..));
-                    }
-                    next = 4;
+                if st.0 != Some(b.key) {
+                    pass.set_pipeline(pipeline);
+                    *st = (Some(b.key), st.1, 0);
                 }
+                let offset = (u64::from(b.material) * stride) as u32;
+                if st.1 != Some(offset) {
+                    pass.set_bind_group(1, Some(group1), &[offset]);
+                    st.1 = Some(offset);
+                }
+                if st.2 != b.mesh {
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(1, mesh.colors.slice(..));
+                    if b.key.skinned {
+                        if let Some(skin) = &mesh.skin {
+                            pass.set_vertex_buffer(3, skin.slice(..));
+                        }
+                    }
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    st.2 = b.mesh;
+                }
+                pass.set_vertex_buffer(2, self.slot_buffer.slice(u64::from(b.first) * 4..));
+                let next = if b.key.skinned { 4 } else { 3 };
                 if let Some((indirect, direct)) = baked {
                     pass.set_vertex_buffer(next, indirect.slice(..));
                     pass.set_vertex_buffer(next + 1, direct.slice(..));
                 }
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(sub.first..sub.first + sub.count, 0, 0..b.count);
             };
             let split = self.transparent_from.min(self.batches.len());
+            let mut st = (None, None, 0);
             for b in &self.batches[..split] {
-                draw_batch(&mut pass, b);
+                draw_batch(&mut pass, b, &mut st);
             }
             // The sky (or the flat background) fills every pixel the geometry left at depth 1.
             pass.set_pipeline(&self.sky_pipeline);
             pass.set_bind_group(1, Some(group1), &[0]);
             pass.draw(0..3, 0..1);
+            let mut st = (None, None, 0);
             for b in &self.batches[split..] {
-                draw_batch(&mut pass, b);
+                draw_batch(&mut pass, b, &mut st);
             }
             if self.particle_alpha_count > 0 {
                 pass.set_pipeline(&self.particle_alpha);

@@ -742,6 +742,10 @@ impl BaselineEngine {
             set(&d, "shadowCascades", s.shadow_cascades);
             set(&d, "spotShadow", s.spot_shadow);
             set(&d, "spotShadowDraws", s.spot_shadow_draws);
+            set(&d, "shadowMergedCells", s.shadow_merged_cells);
+            set(&d, "shadowMergedMembers", s.shadow_merged_members);
+            set(&d, "shadowMergedRebuilds", s.shadow_merged_rebuilds);
+            set(&d, "shadowMergedGaps", s.shadow_merged_gaps);
             set(&d, "postPasses", s.post_passes);
             set(&d, "bloomLevels", s.bloom_levels);
             set(&d, "fxaa", s.fxaa);

@@ -885,6 +885,32 @@ through.
   and fire the same tear listeners, and the mesh is redrawn without them. The cloth does not move (the CPU cloth solver
   costs about 22 ms per frame).
 
+### S52.4 Merged static shadow casters and lean shadow draws (2026-12-10)
+
+A phone profile of foundry_compare (iPhone emulation, 4x CPU throttle) spent 8.8 ms per frame in `BaselineEngine.render`,
+4.7 ms of it in wgpu-hal's GLES queue replaying per-draw state (bindBuffer, vertexAttribPointer, vertexAttribDivisor,
+enableVertexAttribArray): the sun's map drew 186 calls, one per distinct static mesh, against 25 for the forward pass.
+
+- **Merged casters** (`raa-baseline/src/shadow_merge.rs`): an unskinned instance whose world transform (bits), mesh
+  generation and casting sub-meshes (opaque, not `no_shadow`) are unchanged for 30 frames is copied, transformed to world
+  space, into a position-only vertex buffer (12 B a vertex) and a u32 index buffer of its 16 m world cell. Each shadow map
+  (sun, near cascade, spot) culls a cell by its bounding sphere with the instance test and draws its members in one call
+  per run of members still valid, with `vs_shadow*_world` (same depth state; the shadow pipelines have no fragment stage
+  and no culling, so every opaque caster shares one pipeline and the map is unchanged up to float rounding of the CPU
+  transform). A member that moves, is hidden or removed, changes mesh or stops casting leaves a gap from that very frame
+  and is drawn per instance; a cell with a gap for 30 frames, or with a newly stable instance, is rebuilt within 64 k
+  world vertices per frame (at least one cell), its buffers rewritten in place when large enough (a new GL buffer stalls
+  at its first draw on ANGLE). Each world pipeline is linked at load by one degenerate draw. Limits: meshes up to 64 k
+  vertices, 256 k vertices per cell, 48 MB of cells and 48 MB of CPU mesh copies (`ShadowSource`, unskinned meshes;
+  dropped when debris turns a mesh skinned). Counters in `stats().baseline`: `shadowMergedCells`, `shadowMergedMembers`,
+  `shadowMergedRebuilds` (cells built so far), `shadowMergedGaps` (merged members drawn per instance this frame).
+  foundry_compare on the emulated phone: 155-186 shadow draws become 26 (465 instances in 12 cells, no rebuild in steady
+  play), `render` 9.9 -> 5.9 ms per frame, frame p50 34.3 -> 22.9 ms. Tests: `shadow_merge.rs` unit tests,
+  `tests/webgl2_frame.rs` (49 draws -> 4 with an identical image; a moved member leaves no ghost shadow).
+- **Lean draws**: the per-instance shadow pipelines take only position and slot (plus joints and weights when skinned),
+  not the five forward attributes; the shadow and forward passes set the pipeline, material bind group, vertex and index
+  buffers only when they change (wgpu-hal GLES re-specifies every attribute at each `set_pipeline`).
+
 ## Module ownership
 
 | Module | Files | Consumes |

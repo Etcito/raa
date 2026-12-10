@@ -189,39 +189,95 @@ fn vs_skinned_baked(in: VInSkinnedBaked) -> VOut {
 }
 
 // ---- the sun's shadow map (depth only, no fragment stage) ----
+// The shadow entry points take only what they read: each vertex attribute costs GL calls at every draw under WebGL2.
+
+struct VInShadow {
+    @location(0) position: vec3<f32>,
+    @location(7) slot: u32,
+}
+
+struct VInShadowSkinned {
+    @location(0) position: vec3<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(7) slot: u32,
+}
+
+// Merged static casters (S52.4): positions already in world space.
+struct VInWorld {
+    @location(0) position: vec3<f32>,
+}
+
+// The world position `skinned_vertex` gives (the same arithmetic, without the normal and tangent).
+fn shadow_skinned_world(in: VInShadowSkinned) -> vec3<f32> {
+    let info = raa_instance_texel(in.slot, 4u);
+    let base = u32(info.y);
+    let count = u32(info.z);
+    var p = in.position;
+    if (count > 0u) {
+        let w = in.weights;
+        let j = min(in.joints, vec4<u32>(count - 1u));
+        let a = joint(base, j.x);
+        let b = joint(base, j.y);
+        let c = joint(base, j.z);
+        let d = joint(base, j.w);
+        let m = Affine(
+            a.r0 * w.x + b.r0 * w.y + c.r0 * w.z + d.r0 * w.w,
+            a.r1 * w.x + b.r1 * w.y + c.r1 * w.z + d.r1 * w.w,
+            a.r2 * w.x + b.r2 * w.y + c.r2 * w.z + d.r2 * w.w,
+        );
+        p = affine_point(m, in.position);
+    }
+    return affine_point(instance_model(in.slot), p);
+}
 
 @vertex
-fn vs_shadow(in: VIn) -> @builtin(position) vec4<f32> {
+fn vs_shadow(in: VInShadow) -> @builtin(position) vec4<f32> {
     let world = affine_point(instance_model(in.slot), in.position);
     return raa_frame.shadow_mat * vec4<f32>(world, 1.0);
 }
 
 @vertex
-fn vs_shadow_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
-    return raa_frame.shadow_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
+fn vs_shadow_skinned(in: VInShadowSkinned) -> @builtin(position) vec4<f32> {
+    return raa_frame.shadow_mat * vec4<f32>(shadow_skinned_world(in), 1.0);
+}
+
+@vertex
+fn vs_shadow_world(in: VInWorld) -> @builtin(position) vec4<f32> {
+    return raa_frame.shadow_mat * vec4<f32>(in.position, 1.0);
 }
 
 // The near sun cascade and the spot light's map.
 @vertex
-fn vs_shadow_near(in: VIn) -> @builtin(position) vec4<f32> {
+fn vs_shadow_near(in: VInShadow) -> @builtin(position) vec4<f32> {
     let world = affine_point(instance_model(in.slot), in.position);
     return raa_frame.shadow_near_mat * vec4<f32>(world, 1.0);
 }
 
 @vertex
-fn vs_shadow_near_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
-    return raa_frame.shadow_near_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
+fn vs_shadow_near_skinned(in: VInShadowSkinned) -> @builtin(position) vec4<f32> {
+    return raa_frame.shadow_near_mat * vec4<f32>(shadow_skinned_world(in), 1.0);
 }
 
 @vertex
-fn vs_shadow_spot(in: VIn) -> @builtin(position) vec4<f32> {
+fn vs_shadow_near_world(in: VInWorld) -> @builtin(position) vec4<f32> {
+    return raa_frame.shadow_near_mat * vec4<f32>(in.position, 1.0);
+}
+
+@vertex
+fn vs_shadow_spot(in: VInShadow) -> @builtin(position) vec4<f32> {
     let world = affine_point(instance_model(in.slot), in.position);
     return raa_frame.spot_mat * vec4<f32>(world, 1.0);
 }
 
 @vertex
-fn vs_shadow_spot_skinned(in: VInSkinned) -> @builtin(position) vec4<f32> {
-    return raa_frame.spot_mat * vec4<f32>(skinned_vertex(in).world, 1.0);
+fn vs_shadow_spot_skinned(in: VInShadowSkinned) -> @builtin(position) vec4<f32> {
+    return raa_frame.spot_mat * vec4<f32>(shadow_skinned_world(in), 1.0);
+}
+
+@vertex
+fn vs_shadow_spot_world(in: VInWorld) -> @builtin(position) vec4<f32> {
+    return raa_frame.spot_mat * vec4<f32>(in.position, 1.0);
 }
 
 // ---- fragment ----
