@@ -114,7 +114,7 @@ pub struct BaselineStats {
 }
 
 /// A tone mapping as the baseline shades it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tone {
     /// 0 agx, 1 aces, 2 linear.
     pub mapper: u32,
@@ -136,7 +136,7 @@ impl Default for Tone {
 }
 
 /// Height fog.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fog {
     pub density: f32,
     pub height_falloff: f32,

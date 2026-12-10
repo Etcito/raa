@@ -17,6 +17,8 @@ raa-geom = { workspace = true }
 raa-math = { workspace = true }
 raa-web = { workspace = true }
 raa-particles = { path = "../raa-particles" }
+raa-graph = { path = "../raa-graph" }
+raa-loader = { workspace = true }
 wgpu = { workspace = true }
 naga = { workspace = true }
 

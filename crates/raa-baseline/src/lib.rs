@@ -15,11 +15,14 @@
 
 mod atlas;
 pub mod clusters;
+pub mod config;
+pub mod graph;
 mod particles;
 mod renderer;
 pub mod shader;
 mod web;
 
 pub use atlas::MAX_TEXTURES;
+pub use config::BaselineConfig;
 pub use renderer::{Baseline, BaselineOptions, BaselineStats, Camera, Fog, Tone};
 pub use web::{BaselineApp, BaselinePass, SharedBaseline};
