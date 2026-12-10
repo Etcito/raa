@@ -744,7 +744,7 @@ Rows (1280 x 720, below scale 1 drawn into a 1280 x 720 canvas; measured rows ca
 ## S51. Post passes beside the render graph
 Seam edits of the post work: `m07_pipeline.rs` (`ViewPost.exposure`, `view_auto_exposure`), raa-lit `add_texture_with`, `index.d.ts` typings, sdfm `render-settings.ts`, `game-display.ts`. When the render graph lands, `exposure.auto` and `sharpen` become nodes `pass.exposure.auto` and `pass.sharpen` (HDR `color` in and out); until then they keep the state their setters gave them.
 
-## S52. WebGL2 fallback: one build, the baseline render path (`raa-baseline`, `BaselineEngine`)
+## S52. WebGL2 fallback: one build, the baseline render path (`raa-baseline`, `BaselineEngine`), driven by WebGL2 render graphs
 Decision (owner, 2026-12-09): the published game ran 2 FPS (Safari) / 8 FPS (Chrome) on an Apple M2, and phones have no usable
 WebGPU. ONE raa build carries both wgpu backends (`webgpu` + `webgl` features of the vendored wgpu); the backend is chosen at
 run time before the canvas gets a context (a canvas keeps its first context kind). The full engine stays WebGPU-only (compute,
@@ -791,6 +791,60 @@ on wgpu's GL backend):
 | copy buffer to texture alignment | 256 B rows | 256 B rows | padded rows |
 | read-write depth / multisample resolve of depth | no | yes | depth not resolved |
 | timestamp queries | no | optional | CPU frame interval only |
+
+### S52.1 The WebGL2 render graph family (decision 2026-12-10)
+Owner: "a WebGL graph to control how each game renders on devices according to their power. Same principle as the WebGPU
+graph ... aim at a 'PlayStation 3' rendering at best in terms of shader capabilities for the small phones." The baseline is
+no longer a fixed renderer: a **WebGL2 render graph** configures it. The document is a plain `raa.render-graph` v1 with a
+top-level `"target": "webgl2"` (the WebGPU parser refuses it with `graph.target`; a WebGPU document may say
+`"target": "webgpu"` or nothing). Catalog, validation, stock graphs and the mapping to the renderer live in
+`crates/raa-baseline/src/graph.rs`; the settings it produces are `BaselineConfig` (`crates/raa-baseline/src/config.rs`,
+default = the 2338bbaa look). The catalog JSON has the shape of `Engine.renderGraphCatalog()` plus `"target": "webgl2"`.
+
+Nodes (family `webgl2`, each at most once; no compute, no storage, fragment shaders only):
+
+| Node | Ports | Parameters |
+|---|---|---|
+| `gl.forward` (required) | in sunShadow, spotShadow (depth2d), ambient, baked (image2d), sky (imageCube); out color | msaa 1/4, lightsPerCluster 1-32, maxLights 1-256, specular |
+| `gl.shadow.sun` | out shadowMap | enabled, size 512-4096, distance, cascades 1-2, pcf off/low/medium, normalOffset |
+| `gl.shadow.spot` | out shadowMap | enabled, size 256-1024, maxDistance (one spot light near the camera) |
+| `gl.ambient` | out ambient | mode flat/hemisphere/sky, intensity, skyShare, skySaturation, groundBounce, shadowedShare, specular |
+| `gl.baked` | out lighting | mode off/indirect/all ("direct baked too"), intensity, probes (S52.2) |
+| `gl.sky` | out sky | mode level/gradient/flat, intensity |
+| `gl.fog` → `gl.tonemap` (required) → `gl.bloom` → `gl.grade` → `gl.fxaa` → `gl.output` (required) | color chain, this order (`graph.webgl2_order`) | fog: enabled, source level/graph, density, heightFalloff, baseHeight, start, color, inscatter; tonemap: source level/graph, mapper, exposureEv, look, dither; bloom: threshold, intensity, levels 2-5, radius; grade: saturation, contrast, gain, lift, vignette, vignetteRadius; fxaa: quality low/high, subpixel |
+| `gl.materials`, `gl.governor`, `gl.particles` (no ports: present = applied, absent = defaults) | | atlasSize, textureMaxSide (creation time), mipBias, normalMaps; renderScale, auto, frameBudgetMs, minScale, lightCapFloor; enabled, maxParticles, density |
+
+Absent optional nodes are OFF (no shadow, no fog, no bloom ...); a node not linked into the chain is inactive (warning
+`graph.inactive`). A WebGPU node type in a WebGL2 graph is `graph.webgl2_unsupported` ("needs compute shaders or storage
+buffers, which WebGL2 and weak GPUs do not have"). `source: level` = the host's setter values (the level's look, the one the
+WebGPU path gets); `graph` = the node's own values. Post (bloom, grade, FXAA) runs on the display-referred image after the
+inline tone mapping (PS3-style); with no post node the frame costs what it did before graphs.
+
+Stock graphs (`crates/raa-baseline/graphs/`): **WebGL2 Phone low** (old/weak phones: no MSAA, 4 lights per cluster, 512
+shadow, no specular, no normal maps, 1024 atlas, baked "all"), **WebGL2 Phone** (the former mobile options + FXAA low),
+**WebGL2 Laptop** (laptops, Macs, integrated GPUs: exactly `BaselineConfig::default()`), **WebGL2 Desktop** (a discrete GPU
+on WebGL2: 4096 shadow with 2 cascades, spot shadow, 16 lights, sky ambient, bloom, grade + vignette).
+
+JS: `BaselineEngine.setRenderGraph(doc|null)` → `{ok, issues, rebuilt, needsNewEngine}`, `renderGraph()`,
+`renderGraphActive()`, `renderGraphIssues()`, `renderGraphCatalog()`, `baselineConfig()`; free functions
+`webgl2RenderGraphCatalog()`, `validateWebgl2RenderGraph(doc)`, `webgl2GraphOptions(doc)` (creation options), and
+`deviceClass({tier?})` → `phone-low | phone | integrated | discrete` (UA, iOS touch, deviceMemory, cores, GPU string);
+`createEngine(canvas, {webgl2Graph})` applies a graph when the baseline path is chosen. sdfm: a level names a WebGL2 graph
+per tier (`level.webgl2Pipelines`, sdfm docs/games.md), the page picks by `deviceClass` and steps down one tier when frames
+stay over budget; the editor previews a WebGL2 graph in its Game view on the baseline path over WebGPU (same WGSL).
+
+### S52.2 Baked lighting for the WebGL2 path (decision 2026-12-10)
+
+The WebGL2 path has no GI and no AO pass: the full WebGPU engine bakes them instead (m43, `docs/api/m43-lighting-bake.md`).
+`Engine.bakeLightingPoints(points)` traces each vertex on the mesh BVH (raa-sdf-trace `mesh_bake.wgsl`): cosine rays give
+AO and, with `pass.gi.ddgi` running, DDGI irradiance x AO (a sky / one-bounce estimate where the field has no confidence);
+the sun and local lights optionally. The host (sdfm `src/app/lighting-bake/`) stores per-vertex RGBM8 (L = rgb/255 x a/255
+x 8, 4 B per vertex) plus a probe grid of ambient cubes (6 RGB faces) for dynamic objects, in `levels/<id>.lighting.bin`.
+Per-vertex was chosen over lightmaps: the baseline vertex path needs no UV2 unwrap or atlas filtering, and the size is the
+same order on phones (Sponza 2.05 M vertices = 7.8 MB indirect; foundry_compare 12.7 k vertices = 73 KB with probes, baked
+in 1.9 s on an RTX 3090). Consumer: `BaselineEngine.setBakedLighting(instance, indirect, direct?)` (vertex buffers at
+locations 8/9, pipeline key `baked`), `setBakedProbes(grid)` (trilinear ambient cube sampled on the CPU at each non-baked
+instance's bounds centre), graph node `gl.baked` (mode off | indirect | all, intensity, probes).
 
 ## Module ownership
 

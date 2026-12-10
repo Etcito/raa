@@ -221,14 +221,36 @@ const BASELINE_DEFAULTS = {
   capabilities: () => ({ coreWebGpu: false, features: [], msaa: 1, hdrFormat: 'none', maxStorageBufferBindingSize: 0 }),
 };
 
+/** The full engine's v0 material (`color` sRGB, `roughness`, `metallic`, `emissive`, `model` 'flat' | 'pbr') as the
+ *  surface material the baseline engine takes. */
+function surfaceOfV0(desc) {
+  const d = desc ?? {};
+  const out = { color: d.color };
+  for (const k of ['roughness', 'metallic', 'emissive']) if (d[k] !== undefined) out[k] = d[k];
+  if (d.model === 'flat') out.unlit = true;
+  return out;
+}
+
+/** Full-engine methods the baseline engine answers through one of its own (a game's cloth, debris or helper
+ *  materials are v0 materials: without these the call returned undefined and the host retried it every frame). */
+const BASELINE_ADAPTERS = {
+  addMaterial: (engine) => (desc) => engine.addSurfaceMaterial(surfaceOfV0(desc)),
+  setMaterial: (engine) => (id, desc) => engine.setSurfaceMaterial(id, surfaceOfV0(desc)),
+};
+
 /** Wraps the baseline engine: its own methods pass through; any other Engine method is answered by
- *  BASELINE_DEFAULTS or ignored (returns undefined), counted in `unsupportedCalls()`. */
+ *  BASELINE_ADAPTERS, BASELINE_DEFAULTS or ignored (returns undefined), counted in `unsupportedCalls()`. */
 function baselineFacade(engine) {
   const unsupported = new Map();
   const cache = new Map();
   return new Proxy(engine, {
     get(target, prop) {
       if (prop === 'unsupportedCalls') return () => Object.fromEntries(unsupported);
+      if (typeof prop === 'string' && Object.hasOwn(BASELINE_ADAPTERS, prop) && Reflect.get(target, prop) === undefined) {
+        let a = cache.get(prop);
+        if (a === undefined) { a = BASELINE_ADAPTERS[prop](target); cache.set(prop, a); }
+        return a;
+      }
       const own = Reflect.get(target, prop);
       if (own !== undefined || typeof prop !== 'string' || prop === 'then') {
         return typeof own === 'function' ? own.bind(target) : own;
