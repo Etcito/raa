@@ -131,6 +131,9 @@ mod tests {
     fn modules_validate_and_translate_to_glsl_es_300() {
         glsl("standard", &material_module(STANDARD));
         glsl("graph", &material_module(GRAPH));
+        for b in crate::liquids::BASELINE_BUILTINS {
+            glsl(b.name, &material_module(b.wgsl));
+        }
         glsl("sky", &sky_module());
         glsl("particles", &particle_module());
         glsl("post", &post_module());

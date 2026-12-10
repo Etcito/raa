@@ -67,14 +67,19 @@
     },
     {
       "id": "bloom",
-      "type": "gl.bloom"
+      "type": "gl.bloom",
+      "params": {
+        "threshold": 0.7,
+        "intensity": 0.25
+      }
     },
     {
       "id": "grade",
       "type": "gl.grade",
       "params": {
-        "saturation": 1.05,
-        "vignette": 0.2
+        "saturation": 1.1,
+        "contrast": 1.06,
+        "vignette": 0.3
       }
     },
     {

@@ -923,6 +923,10 @@ impl Baseline {
         let mut fns = MaterialFnRegistry::new();
         raa_matfn::register_builtins(&mut fns)
             .map_err(|e| err("material.fn_invalid", e.message))?;
+        for b in crate::liquids::BASELINE_BUILTINS {
+            fns.register_builtin(b.name, b.wgsl)
+                .map_err(|e| err("material.fn_invalid", e.message))?;
+        }
         let limits = device.limits();
         let align = u64::from(limits.min_uniform_buffer_offset_alignment).max(16);
         let material_stride = MATERIAL_BYTES.div_ceil(align) * align;
@@ -3297,7 +3301,8 @@ impl Baseline {
         let sl = (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2])
             .sqrt()
             .max(1e-9);
-        let sky = self.sky_colors(sky_on);
+        let sky = self.legacy_sky(sky_on);
+        let (zenith, horizon, ground, exponent) = self.sky_colors(sky_on);
         let env_diffuse = self.environment.0;
         let a = cfg.ambient;
         // Hemisphere ambient (no GI, no AO on this path): the sky's share is halved for the sky a surface does not see and
@@ -3362,9 +3367,9 @@ impl Baseline {
             self.background[2] * sky_k,
             if sky_on { 1.0 } else { 0.0 },
         ]);
-        g.extend_from_slice(&[sky.0[0] * sky_k, sky.0[1] * sky_k, sky.0[2] * sky_k, 0.0]);
-        g.extend_from_slice(&[sky.1[0] * sky_k, sky.1[1] * sky_k, sky.1[2] * sky_k, 0.0]);
-        g.extend_from_slice(&[sky.2[0] * sky_k, sky.2[1] * sky_k, sky.2[2] * sky_k, 0.0]);
+        g.extend_from_slice(&[zenith[0] * sky_k, zenith[1] * sky_k, zenith[2] * sky_k, exponent]);
+        g.extend_from_slice(&[horizon[0] * sky_k, horizon[1] * sky_k, horizon[2] * sky_k, 0.0]);
+        g.extend_from_slice(&[ground[0] * sky_k, ground[1] * sky_k, ground[2] * sky_k, 0.0]);
         g.extend_from_slice(&[cfg.materials.mip_bias, self.atlas.levels() as f32, 0.0, 0.0]);
         g.extend_from_slice(&[ambient_down[0], ambient_down[1], ambient_down[2], 0.0]);
         let width = (self.sun_size * self.sun_cascades.max(1)).max(1) as f32;
@@ -3418,8 +3423,12 @@ impl Baseline {
             AmbientMode::Sky => 2.0,
         };
         g.extend_from_slice(&[mode, a.shadowed_share, a.specular, shading_flags as f32]);
+        // Mode sky samples the background gradient: its share is rescaled so the ambient keeps the energy of the 2338bbaa
+        // sky the shares were tuned on (the physical sky is darker at the zenith; only its colour comes through).
+        let physical_average = luma([0, 1, 2].map(|k| 0.5 * zenith[k] + 0.35 * horizon[k] + 0.15 * ground[k]));
+        let energy = if physical_average > 1e-6 { luma(sky.3) / physical_average } else { 1.0 };
         let sky_share = if sky_k > 0.0 {
-            a.sky_share * env_diffuse * a.intensity / sky_k
+            a.sky_share * env_diffuse * a.intensity * energy / sky_k
         } else {
             0.0
         };
@@ -3621,8 +3630,9 @@ impl Baseline {
         Ok(())
     }
 
-    /// Sky zenith, horizon, ground and the average sky radiance (ambient term), from the sun (zero without the sky).
-    fn sky_colors(&self, sky_on: bool) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+    /// The 2338bbaa sky (zenith, horizon, ground and the average radiance), from the sun (zero without the sky). Only the
+    /// ambient terms read it now (their shares were tuned on it); the background is `sky_colors`.
+    fn legacy_sky(&self, sky_on: bool) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
         if !sky_on {
             return ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]);
         }
@@ -3644,6 +3654,27 @@ impl Baseline {
         let ground = horizon.map(|x| x * 0.3);
         let average = [0, 1, 2].map(|k| 0.5 * zenith[k] + 0.35 * horizon[k] + 0.15 * ground[k]);
         (zenith, horizon, ground, average)
+    }
+
+    /// The sky background: the full engine's physical sky (raa-sky, Hillaire 2020) reduced to zenith, horizon and ground
+    /// (`atmosphere.rs`) times the sun's intensity, as `raa_physical_sky_clear` scales its sky-view table by the daylight
+    /// intensity; the fourth value is the gradient's blend exponent (zero colours without the sky).
+    fn sky_colors(&self, sky_on: bool) -> ([f32; 3], [f32; 3], [f32; 3], f32) {
+        if !sky_on {
+            return ([0.0; 3], [0.0; 3], [0.0; 3], 0.5);
+        }
+        let (d, _, i) = self.sun;
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+        let g = crate::atmosphere::physical_gradient(-d[1] / l);
+        let i = i.max(0.0);
+        // The night floor of the 2338bbaa sky (the full engine adds a faint night glow and the stars).
+        let floor = |c: [f32; 3], n: [f32; 3]| [0, 1, 2].map(|k| (c[k] * i).max(n[k]));
+        (
+            floor(g.zenith, [0.0006, 0.0009, 0.0018]),
+            floor(g.horizon, [0.0012, 0.0015, 0.0022]),
+            floor(g.ground, [0.0004, 0.0005, 0.0007]),
+            g.exponent,
+        )
     }
 
     /// Records the frame into `encoder`, presenting into `backbuffer` (the surface size).

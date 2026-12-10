@@ -14,9 +14,11 @@
 )]
 
 mod atlas;
+pub mod atmosphere;
 pub mod clusters;
 pub mod config;
 pub mod graph;
+mod liquids;
 mod particles;
 mod post;
 mod renderer;
@@ -24,6 +26,7 @@ pub mod shader;
 mod web;
 
 pub use atlas::MAX_TEXTURES;
+pub use liquids::BASELINE_BUILTINS;
 pub use config::BaselineConfig;
 pub use renderer::{
     BakedProbes, Baseline, BaselineOptions, BaselineStats, Camera, ConfigApplied, Fog, Tone,

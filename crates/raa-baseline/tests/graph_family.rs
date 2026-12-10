@@ -66,9 +66,10 @@ fn phone_and_desktop_values() {
     assert_eq!((d.sun_shadow.size, d.sun_shadow.cascades), (4096, 2));
     assert!(d.spot_shadow.enabled);
     assert_eq!(d.ambient.mode, AmbientMode::Sky);
-    assert_eq!(d.bloom, Some(BloomCfg::default()));
+    let bloom = d.bloom.expect("bloom");
+    assert_eq!((bloom.threshold, bloom.intensity, bloom.levels), (0.7, 0.25, BloomCfg::default().levels));
     let grade = d.grade.expect("grade");
-    assert_eq!((grade.saturation, grade.vignette), (1.05, 0.2));
+    assert_eq!((grade.saturation, grade.contrast, grade.vignette), (1.1, 1.06, 0.3));
     assert!(d.fxaa.is_none());
 }
 

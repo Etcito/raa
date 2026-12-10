@@ -545,7 +545,10 @@ fn trs(t: Option<Vec<f32>>, r: Option<Vec<f32>>, s: Option<Vec<f32>>) -> Result<
 
 fn surface(b: &Baseline, desc: &JsValue) -> Result<raa_lit::SurfaceMaterial, RaaError> {
     let d = materials::surface_desc(desc)?;
-    let mut m = raa_matfn::map_desc_with(&d, b.functions(), &ExtraBuiltins::default(), |_| true)?;
+    // The baseline's own built-ins (raa.liquid.water's PS3-style stand-in) map their params like the full engine's.
+    let mut extras = ExtraBuiltins::default();
+    extras.push(raa_baseline::BASELINE_BUILTINS);
+    let mut m = raa_matfn::map_desc_with(&d, b.functions(), &extras, |_| true)?;
     m.data = materials::surface_data(desc)?;
     materials::diffuse_transmission(desc, &mut m)?;
     if materials::optional_bool(desc, "unlit", false)? {

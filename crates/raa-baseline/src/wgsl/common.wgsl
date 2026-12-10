@@ -249,7 +249,8 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
         return raa_frame.background.rgb;
     }
     let y = dir.y;
-    let up = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_zenith.rgb, pow(clamp(y, 0.0, 1.0), 0.5));
+    // The blend exponent fitted to the physical sky's profile (atmosphere.rs) rides in sky_zenith.w.
+    let up = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_zenith.rgb, pow(clamp(y, 0.0, 1.0), max(raa_frame.sky_zenith.w, 0.1)));
     let down = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_ground.rgb, clamp(-y * 4.0, 0.0, 1.0));
     var c = select(down, up, y >= 0.0);
     let sun = max(dot(dir, -raa_frame.sun_dir.xyz), 0.0);
@@ -350,7 +351,7 @@ fn spot_shadow(p: vec3<f32>, gn: vec3<f32>, d: f32) -> f32 {
 // ground bounce from below.
 fn sky_gradient_ambient(n: vec3<f32>) -> vec3<f32> {
     let y = n.y;
-    let up = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_zenith.rgb, sqrt(clamp(y, 0.0, 1.0)));
+    let up = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_zenith.rgb, pow(clamp(y, 0.0, 1.0), max(raa_frame.sky_zenith.w, 0.1)));
     let down = mix(raa_frame.sky_horizon.rgb, raa_frame.sky_ground.rgb, clamp(-y * 4.0, 0.0, 1.0));
     let g = select(down, up, y >= 0.0);
     let l = tm_luma(g);

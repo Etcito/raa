@@ -767,8 +767,18 @@ attachments) binned on the CPU into 16x9x16 view clusters, the N strongest per c
 lights. The sun casts one orthographic shadow map (2048, 1024 on phones; a bounding sphere of the first 45 m of the view,
 texel-snapped, 3x3 hardware PCF); local lights cast none. Ambient = the authored flat ambient + a desaturated share of the
 sky gradient + a warm ground bounce of the sun (a hemisphere, no AO); what the sun's map shadows keeps 30 % of it (a cheap
-stand-in for the sky occlusion GI/AO give the full path). No GI, AO, SSR, SSGI, TAA, bloom/grading,
-volumetrics, VG, water/liquids, decals, neural passes. The time of day drives the sun as in raa-sky (`automatic_light`). Skinning in the vertex shader (palette texture), instances in a float texture (row = handle), per-instance
+stand-in for the sky occlusion GI/AO give the full path). The sky background is the full engine's physical sky reduced to a
+gradient (`atmosphere.rs`, 2026-12-10): the same atmosphere (raa-sky `atmosphere.wgsl`, Hillaire 2020: transmittance and
+multiple-scattering tables, the 32-step single + multiple scattering march) is evaluated once on the CPU for 52 sun
+elevations (-12 to 90 degrees; ~10 ms, lazily), giving zenith, horizon (azimuth average) and ground radiance per unit of
+sun illuminance and the blend exponent `mix(horizon, zenith, pow(y, k))` fitted to the profile; a frame interpolates it and
+multiplies by the sun's intensity, as `raa_physical_sky_clear` scales its sky-view table by the daylight intensity, so the
+exposure and tone curve are the same on both paths (the 2338bbaa hand-made gradient was ~8x too bright at the zenith: a pale
+sky). The ambient keeps the energy it was tuned on (the old gradient's average; `gl.ambient` mode sky takes the physical
+colours rescaled to it). Liquids: `raa.liquid.water` keeps its name and record layout over a PS3-style stand-in
+(`liquids.rs`, `wgsl/water.wgsl`): a dark tinted body, the sky gradient reflected along a cheaply rippled normal with
+Schlick's fresnel (dimmed in the sun's shadow), blended over the ground by the fresnel; no refraction, OIT or vertex waves.
+No GI, AO, SSR, SSGI, TAA, volumetrics, VG, slime/mud, decals, neural passes. The time of day drives the sun as in raa-sky (`automatic_light`). Skinning in the vertex shader (palette texture), instances in a float texture (row = handle), per-instance
 slot attribute (GL has no base instance). Materials: S11 surface records and graph material functions composed with the
 baseline prelude (validated with naga; a function that fails is drawn with raa.standard and counted). Textures in one
 RGBA8 atlas with 5 mips (halved up to 3 times when full). Particles simulated on the CPU (same emitter descriptors), alpha
