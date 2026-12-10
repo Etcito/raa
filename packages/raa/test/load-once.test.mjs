@@ -10,7 +10,20 @@ import test from 'node:test';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+// createEngine now chooses a backend first (S52): gfx 'webgpu' needs navigator.gpu, so the tests provide a stub adapter.
+const realNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+function stubWebgpu() {
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { gpu: { requestAdapter: async () => ({ info: {} }) } }, configurable: true, writable: true,
+  });
+}
+function restoreNavigator() {
+  if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
+  else delete globalThis.navigator;
+}
+
 async function stubbedPackage(failFirst) {
+  stubWebgpu();
   const dir = await mkdtemp(join(tmpdir(), 'raa-load-once-'));
   await mkdir(join(dir, 'pkg'));
   await copyFile(join(here, '..', 'index.js'), join(dir, 'index.js'));
@@ -24,7 +37,7 @@ async function stubbedPackage(failFirst) {
       await new Promise((done) => setTimeout(done, 20));
       if (failures-- > 0) throw new Error('fetch failed');
     }
-    export class Engine { static create() { return 'engine'; } }
+    export class Engine { static create() { return { name: 'engine' }; } }
   `);
   return dir;
 }
@@ -38,8 +51,9 @@ test('overlapping loadRaa calls instantiate the wasm module once', async () => {
     await loadRaa();
     assert.equal(calls.init, 1);
     assert.equal(new Set(modules).size, 3);
-    assert.equal(modules[0].createEngine(), 'engine');
+    assert.equal((await modules[0].createEngine()).name, 'engine');
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -54,6 +68,7 @@ test('the pure weather text exports need no wasm instantiation', async () => {
     assert.deepEqual(raa.parseWeatherText(raa.formatWeatherText(weather)), weather);
     assert.equal(calls.init, 0);
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -69,6 +84,7 @@ test('a failed instantiation is retried by the next call', async () => {
     assert.equal((await loadRaa()).version, '0.5.0');
     assert.equal(calls.init, 2);
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });

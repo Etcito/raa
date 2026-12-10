@@ -231,9 +231,17 @@ function surfaceOfV0(desc) {
   return out;
 }
 
+/** A rejected promise for the full-engine asset bakes the WebGL2 baseline does not have (no compute): the host's
+ *  presentation records a 'failed' state once and keeps the source meshes drawn. Answering `undefined` made
+ *  `bake.id` / `asset.id` throw inside the hosts' own catch block. */
+const baselineNoBake = (what) => () => Promise.reject(
+  raaError('raa.unsupported', `${what} is not available on the WebGL2 baseline render path: the source meshes stay drawn`));
+
 /** Full-engine methods the baseline engine answers through one of its own (a game's cloth, debris or helper
  *  materials are v0 materials: without these the call returned undefined and the host retried it every frame). */
 const BASELINE_ADAPTERS = {
+  bakeBillboard: () => baselineNoBake('billboard bake'),
+  prepareFoliage: () => baselineNoBake('foliage preparation'),
   addMaterial: (engine) => (desc) => engine.addSurfaceMaterial(surfaceOfV0(desc)),
   setMaterial: (engine) => (id, desc) => engine.setSurfaceMaterial(id, surfaceOfV0(desc)),
 };

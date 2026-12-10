@@ -19,7 +19,9 @@ pub const MAX_CHIPS: usize = 1024;
 const REST_EPSILON: f32 = 1e-5;
 /// Sub-steps (1 s) a chip must stay within `SLEEP_MOVE` / `SLEEP_TURN` per sub-step before it sleeps.
 const SLEEP_SUBSTEPS: u16 = 120;
-const MAX_SUBSTEPS: u32 = 4;
+/// Sub-steps per `step` at most: 2 keeps 60 Hz exact (two 1/120 s sub-steps) and bounds the cost of the step after a
+/// slow frame (4 doubled it, feeding the next slow frame on WebGL2 and phones).
+const MAX_SUBSTEPS: u32 = 2;
 const SLEEP_MOVE: f32 = 5e-5;
 const SLEEP_TURN: f32 = 2e-4;
 /// A moving chip wakes a sleeping one it closes on faster than this (m/s) or overlaps deeper than `WAKE_DEPTH` (m).
@@ -392,7 +394,7 @@ impl CpuDebris {
             return Ok(Vec::new());
         }
         // 120 Hz like the shader, at most MAX_SUBSTEPS per call: a slow frame (a phone) takes longer sub-steps instead of
-        // more of them, so the solver's cost per frame stays bounded (debris motion is visual only; 1/30 s is exact).
+        // more of them, so the solver's cost per frame stays bounded (debris motion is visual only; 1/60 s is exact).
         let substeps = ((dt_seconds * 120.0).ceil() as u32).min(MAX_SUBSTEPS);
         let dt = dt_seconds / substeps as f32;
         let refresh = self.localized() && self.rewrite_rest;

@@ -222,7 +222,8 @@ fn cpu_debris_matches_the_compute_solver() {
     let mut cpu = CpuDebris::new(&p, &n, &o, &c, &impact, None).unwrap();
     let mut run = gpu.start(&cpu);
     for frame in 0..90 {
-        let dt = if frame % 3 == 0 { 1.0 / 30.0 } else { 1.0 / 60.0 };
+        // Frame times within the CPU solver's two sub-steps per step (a longer frame takes longer sub-steps there).
+        let dt = if frame % 3 == 0 { 1.0 / 120.0 } else { 1.0 / 60.0 };
         cpu.step(dt).unwrap();
         gpu.step(&mut run, dt);
         if frame == 10 || frame == 89 {

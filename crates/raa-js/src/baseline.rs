@@ -29,7 +29,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
 use crate::api::shared::{lights, materials, meshes};
-use crate::convert::{INVALID_ARGUMENT, api_error, js};
+use crate::convert::{INVALID_ARGUMENT, api_error, geom_error, js, quality};
 use crate::engine::js_err;
 
 fn invalid(message: impl Into<String>) -> RaaError {
@@ -975,6 +975,28 @@ impl BaselineEngine {
                 &mesh,
                 skin.as_ref().map(|(j, w)| (j.as_slice(), w.as_slice())),
             )
+        })
+    }
+
+    /// Generates a primitive of `kind` (S3 names and params) at `segments` with the same geometry crate as the full
+    /// engine (same shapes), uploads it and returns its mesh handle (one sub-mesh, no material: the instance's applies).
+    #[wasm_bindgen(js_name = primitiveMesh)]
+    pub fn primitive_mesh(
+        &mut self,
+        kind: String,
+        params: JsValue,
+        segments: Option<f64>,
+    ) -> Result<u32, JsValue> {
+        self.with(|gpu, b| {
+            let p = js::prim_params(&kind, &params)?;
+            let q = quality(segments)?;
+            let mut registry = raa_geom::GeometryRegistry::new();
+            raa_prims::register_all(&mut registry).map_err(|e| geom_error(&e))?;
+            let mut data = raa_geom::MeshData::new();
+            registry
+                .generate(&kind, &p, q, &mut data)
+                .map_err(|e| geom_error(&e))?;
+            b.add_mesh(gpu, &raa_mesh::AttributedMesh::from_mesh(data), None)
         })
     }
 

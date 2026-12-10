@@ -7,7 +7,20 @@ import test from 'node:test';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+// createEngine now chooses a backend first (S52): gfx 'webgpu' needs navigator.gpu, so the tests provide a stub adapter.
+const realNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+function stubWebgpu() {
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { gpu: { requestAdapter: async () => ({ info: {} }) } }, configurable: true, writable: true,
+  });
+}
+function restoreNavigator() {
+  if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
+  else delete globalThis.navigator;
+}
+
 async function stubbedPackage(result) {
+  stubWebgpu();
   const dir = await mkdtemp(join(tmpdir(), 'raa-frozen-pipeline-'));
   await mkdir(join(dir, 'pkg'));
   await copyFile(join(here, '..', 'index.js'), join(dir, 'index.js'));
@@ -18,7 +31,7 @@ async function stubbedPackage(result) {
     export class Engine {
       static create(canvas, options) {
         calls.create.push([canvas, options]);
-        if (options.sync) return 'sync-engine';
+        if (options.sync) return { name: 'sync-engine' };
         return Promise.resolve(engine);
       }
     }
@@ -45,6 +58,7 @@ test('createEngine strips pipeline and applies a frozen plan once', async () => 
     assert.deepEqual(options, { pipeline: 'simple_forward', msaa: 1 });
     assert.strictEqual(engine, wasm.engine);
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -69,23 +83,25 @@ test('createEngine disposes and rejects when a frozen plan is refused', async ()
     assert.deepEqual(calls.frozen, ['missing']);
     assert.equal(calls.dispose, 1);
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('createEngine without a pipeline keeps the synchronous direct return', async () => {
+test('createEngine without a pipeline passes the engine through unchanged', async () => {
   const dir = await stubbedPackage({ ok: true, issues: [] });
   try {
     const { loadRaa } = await import(pathToFileURL(join(dir, 'index.js')));
     const { calls } = await import(pathToFileURL(join(dir, 'pkg', 'raa_js.js')));
     const raa = await loadRaa();
     const options = { sync: true, msaa: 4 };
-    const engine = raa.createEngine('canvas', options);
-    assert.equal(engine, 'sync-engine');
+    const engine = await raa.createEngine('canvas', options);
+    assert.equal(engine.name, 'sync-engine');
     assert.deepEqual(calls.create, [['canvas', options]]);
     assert.deepEqual(calls.frozen, []);
     assert.deepEqual(options, { sync: true, msaa: 4 });
   } finally {
+    restoreNavigator();
     await rm(dir, { recursive: true, force: true });
   }
 });
