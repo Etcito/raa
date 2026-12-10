@@ -136,6 +136,17 @@ pub(crate) fn prepare(
         }
     }
 
+    sync_geometry(gpu, st, handle)
+}
+
+/// Updates the trace geometry (BVH, materials) from the lit renderer's current draw list: the
+/// frame's prepare and the lighting bake (api/m43_lighting_bake.rs) share it.
+pub(crate) fn sync_geometry(
+    gpu: &raa_core::GpuContext,
+    st: &EngineState,
+    handle: &MeshTraceHandle,
+) -> Result<(), RaaError> {
+    let lit = st.lit.handle();
     let sources = st.features.get::<MeshSources>();
     let mut parts = BTreeMap::new();
     for (handle, mesh) in st.meshes.iter() {

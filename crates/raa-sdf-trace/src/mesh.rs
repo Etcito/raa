@@ -1,5 +1,6 @@
 //! Hybrid mesh reflections and an explicit full-frame path-traced reference.
 
+mod bake;
 mod ddgi;
 mod geometry;
 mod hybrid;
@@ -12,6 +13,10 @@ pub use ddgi::{
     DDGI_FRAME_FEATURE, DDGI_GI_NAME, DDGI_MAX_CASCADES, DDGI_PERIOD_BUCKETS, DDGI_PERIOD_CLASSES,
     DdgiBlend, DdgiDebug, DdgiFar, DdgiFeature, DdgiHandle, DdgiInvalidation, DdgiRelocation,
     DdgiSettings, DdgiStats, DdgiView, DdgiVisibility, DdgiWarmup, DdgiWarmupStatus,
+};
+pub use bake::{
+    LIGHT_BAKE_FLOATS, LIGHT_BAKE_MAX_LIGHTS, LIGHT_BAKE_MAX_POINTS, LightBakeLight, LightBakeSettings,
+    LightBakeSubmission,
 };
 pub use geometry::MeshInput;
 use hybrid::PathCapture;
@@ -321,6 +326,7 @@ pub struct MeshTraceScene {
     sky_diffuse: f32,
     report: TraceReport,
     epoch: u64,
+    bake_kernel: Option<bake::Kernel>,
 }
 
 impl MeshTraceScene {
