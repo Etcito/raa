@@ -9,7 +9,9 @@
 //! very frame it changes (the cell is drawn around it) and falls back to the per-instance path; a cell with such gaps
 //! for `STABLE_FRAMES` frames, and the cell of an instance that has become stable, is rebuilt. Rebuilds are budgeted
 //! (`end_frame`'s vertex budget, at least one cell per frame) so neither the level's first frames nor a door opening
-//! cause a hitch; the first frames draw every caster per instance until its cell is built.
+//! cause a hitch; the first frames draw every caster per instance until its cell is built. A built cell larger than
+//! the budget is rebuilt only once a quarter of its members are gone or `JOIN_REBUILD` casters wait to join it: a
+//! broken door or a remeshed pier in a big hall stays a gap (and a per-instance draw) instead of a whole-cell rebuild.
 //!
 //! The shadow pipelines have no fragment stage and no culling (no alpha test, no face culling: every opaque caster
 //! uses the same state), so merging changes no shadow map texel beyond float rounding of the CPU world transform.
@@ -28,6 +30,9 @@ pub(crate) const MAX_MEMBER_VERTICES: usize = 65_536;
 pub(crate) const MAX_CELL_VERTICES: usize = 262_144;
 /// World vertices transformed per frame by cell rebuilds (at least one cell is rebuilt per frame).
 pub(crate) const BUILD_VERTICES_PER_FRAME: usize = 65_536;
+/// Stable casters waiting to join a built cell larger than the frame's budget that make it rebuild (fewer stay per
+/// instance).
+pub(crate) const JOIN_REBUILD: usize = 16;
 /// Bytes of all merged cells (positions and indices).
 pub(crate) const MERGED_BYTES_CAP: usize = 48 << 20;
 /// Bytes of the CPU copies of mesh positions and indices the cells are built from.
@@ -218,7 +223,18 @@ impl<G> ShadowMerge<G> {
         mut upload: impl FnMut(CellData<'_>, Option<G>) -> G,
     ) -> u32 {
         let frame = self.frame;
-        let mut dirty: Vec<[i32; 3]> = self.candidates.iter().map(|c| c.0).collect();
+        // This frame's candidates by cell: (count, vertices).
+        let mut joining: Vec<([i32; 3], usize, usize)> = Vec::new();
+        for (key, _, _, source) in &self.candidates {
+            match joining.iter_mut().find(|j| j.0 == *key) {
+                Some(j) => {
+                    j.1 += 1;
+                    j.2 += source.positions.len();
+                }
+                None => joining.push((*key, 1, source.positions.len())),
+            }
+        }
+        let mut dirty: Vec<[i32; 3]> = Vec::new();
         self.gaps = 0;
         for cell in &mut self.cells {
             let tracks = &self.tracks;
@@ -232,9 +248,30 @@ impl<G> ShadowMerge<G> {
                 cell.bad = 0;
             } else {
                 cell.bad = cell.bad.saturating_add(1);
-                if cell.bad >= STABLE_FRAMES {
-                    dirty.push(cell.key);
-                }
+            }
+            let vertices: usize = cell.members.iter().map(|m| m.source.positions.len()).sum();
+            let (joins, join_vertices) = joining
+                .iter()
+                .find(|j| j.0 == cell.key)
+                .map_or((0, 0), |j| (j.1, j.2));
+            let gapped = cell.bad >= STABLE_FRAMES;
+            if !gapped && joins == 0 {
+                continue;
+            }
+            // A rebuild that fits one frame's budget is done at once. A larger cell (a level's big hall) is rebuilt
+            // only when it has degraded enough to matter: a quarter of its members gone, or JOIN_REBUILD casters
+            // waiting to join; a hidden door or a remeshed pier stays a gap or a per-instance draw meanwhile (a
+            // whole-cell rebuild cost a phone 15-20 ms in one frame).
+            let cheap = vertices + join_vertices <= budget;
+            let heavy = (gapped && gaps * 4 >= cell.members.len()) || joins >= JOIN_REBUILD;
+            if cheap || heavy {
+                dirty.push(cell.key);
+            }
+        }
+        // Candidates of a cell not built yet build it.
+        for (key, _, _) in &joining {
+            if !self.cells.iter().any(|c| c.key == *key) {
+                dirty.push(*key);
             }
         }
         if dirty.is_empty() {
@@ -464,6 +501,7 @@ mod tests {
         worlds: Vec<[[f32; 4]; 4]>,
         visible: Vec<bool>,
         uploads: usize,
+        budget: usize,
     }
 
     impl Scene {
@@ -475,6 +513,7 @@ mod tests {
                 worlds: (0..n).map(|i| at((i % 10) as f32 * 4.0, (i / 10) as f32 * 4.0)).collect(),
                 visible: vec![true; n],
                 uploads: 0,
+                budget: BUILD_VERTICES_PER_FRAME,
             }
         }
 
@@ -494,7 +533,7 @@ mod tests {
                 }
             }
             let uploads = &mut self.uploads;
-            self.merge.end_frame(BUILD_VERTICES_PER_FRAME, |data, prev| {
+            self.merge.end_frame(self.budget, |data, prev| {
                 assert_eq!(data.positions.len() % 3, 0);
                 assert!(data.indices.iter().all(|&i| (i as usize) < data.positions.len() / 3));
                 *uploads += 1;
@@ -561,6 +600,36 @@ mod tests {
         assert_eq!(s.frame(), (0, 9));
         assert_eq!(s.merge.counts().0, 9);
         assert_eq!(s.merge.counts().1, 99);
+    }
+
+    #[test]
+    fn a_cell_over_the_budget_keeps_small_gaps_and_rebuilds_when_degraded() {
+        let mut s = Scene::new(100);
+        for _ in 0..=STABLE_FRAMES + 1 {
+            s.frame();
+        }
+        assert_eq!(s.frame(), (0, 9));
+        // Every built cell is now larger than one frame's budget (a big hall on a phone).
+        s.budget = 1;
+        let uploads = s.uploads;
+        // A hidden member (a broken door) and a moved one (a remeshed pier) in cell (0, 0, 0): gaps and one
+        // per-instance draw, never a whole-cell rebuild.
+        s.visible[1] = false;
+        s.worlds[11] = at(4.0, 5.0);
+        for _ in 0..3 * STABLE_FRAMES {
+            assert_eq!(s.frame(), (1, 11));
+        }
+        assert_eq!(s.uploads, uploads, "no rebuild for two of the cell's 16 members");
+        // A quarter of the cell's members gone: rebuilt once, the moved member joins with it.
+        for i in [2, 3, 12] {
+            s.visible[i] = false;
+        }
+        for _ in 0..STABLE_FRAMES + 1 {
+            s.frame();
+        }
+        assert_eq!(s.uploads, uploads + 1);
+        assert_eq!(s.frame(), (0, 9));
+        assert_eq!(s.merge.counts().1, 96);
     }
 
     #[test]
