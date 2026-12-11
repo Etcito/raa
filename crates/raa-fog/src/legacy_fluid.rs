@@ -15,6 +15,7 @@ pub(crate) struct Fluid {
     step: wgpu::ComputePipeline,
     step_groups: [wgpu::BindGroup; 2],
     draw: wgpu::RenderPipeline,
+    draw_private: wgpu::BindGroupLayout,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     controls: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -112,9 +113,56 @@ impl Fluid {
             label: Some("fluid.advection"),
             source: wgpu::ShaderSource::Wgsl(include_str!("wgsl/legacy_fluid_step.wgsl").into()),
         });
+        // An explicit layout (an automatic one is built synchronously, and so was the pipeline whose layout a bind group asked
+        // for): the pipelines compile off the GPU thread when the fluid is first made in a frame (feature.rs, per_frame), the
+        // fluid skipping its steps and draws until they are ready instead of a 260 ms stall of the first played frame.
+        let compute = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let step_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fluid.step"),
+            entries: &[
+                compute(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                compute(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                ),
+                compute(
+                    2,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                compute(
+                    3,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                    },
+                ),
+            ],
+        });
+        let step_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fluid.step"),
+            bind_group_layouts: &[Some(&step_layout)],
+            immediate_size: 0,
+        });
         let step = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("fluid.advection"),
-            layout: None,
+            layout: Some(&step_pipeline_layout),
             module: &module,
             entry_point: Some("step"),
             compilation_options: Default::default(),
@@ -123,7 +171,7 @@ impl Fluid {
         let step_groups = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fluid.step"),
-                layout: &step.get_bind_group_layout(0),
+                layout: &step_layout,
                 entries: &[
                     binding(0, controls.as_entire_binding()),
                     binding(1, wgpu::BindingResource::TextureView(&field[i])),
@@ -139,7 +187,11 @@ impl Fluid {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: if binding == 0 { wgpu::ShaderStages::VERTEX_FRAGMENT } else { fragment },
+            visibility: if binding == 0 {
+                wgpu::ShaderStages::VERTEX_FRAGMENT
+            } else {
+                fragment
+            },
             ty,
             count: None,
         };
@@ -220,6 +272,7 @@ impl Fluid {
             step,
             step_groups,
             draw,
+            draw_private,
             draw_groups: None,
             controls,
             sampler,
@@ -245,7 +298,7 @@ impl Fluid {
                     .device()
                     .create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("fluid.volume"),
-                        layout: &self.draw.get_bind_group_layout(1),
+                        layout: &self.draw_private,
                         entries: &[
                             binding(0, self.controls.as_entire_binding()),
                             binding(1, wgpu::BindingResource::TextureView(&self.field[i])),

@@ -8,11 +8,11 @@ use crate::common::{Affine2, UaaError, UaaErrorCode};
 use crate::doc_types::{
     DocAlign, ImageFit, Screen, UiDoc, Widget, WidgetType, slider_fraction, stepper_index,
 };
+use crate::fast_hash::FastMap;
 use crate::fonts::UiFont;
 use crate::layout::{LayoutResult, Orientation, Rect, Viewport};
 use crate::lower::LowerError;
 use crate::mapping::{AssetMapping, asset_mapping, slot_box_px};
-use std::collections::HashMap;
 
 /// One glyph of a laid-out line: code point and pen x (px from the run origin).
 #[derive(Debug, Clone, Copy)]
@@ -170,7 +170,7 @@ pub trait FontLookup {
 /// The per-screen widget tables, built once when a screen is entered.
 #[derive(Debug, Default, Clone)]
 pub struct ScreenTables {
-    pub index_of: HashMap<String, usize>,
+    pub index_of: FastMap<String, usize>,
     pub parent: Vec<Option<usize>>,
     pub paths: Vec<Vec<usize>>,
 }
@@ -244,13 +244,13 @@ pub struct DrawListInput<'a> {
     pub screen: &'a Screen,
     pub tables: &'a ScreenTables,
     pub layout: &'a LayoutResult,
-    pub assets: &'a HashMap<String, UiAsset>,
+    pub assets: &'a FastMap<String, UiAsset>,
     pub fonts: &'a dyn FontLookup,
-    pub images: &'a HashMap<String, crate::common::ImageData>,
-    pub states: &'a HashMap<String, UiStateName>,
-    pub props: &'a HashMap<String, WidgetProps>,
+    pub images: &'a FastMap<String, crate::common::ImageData>,
+    pub states: &'a FastMap<String, UiStateName>,
+    pub props: &'a FastMap<String, WidgetProps>,
     /// A sample per widget with an active animation (None otherwise).
-    pub anims: &'a HashMap<String, Option<AnimSample>>,
+    pub anims: &'a FastMap<String, Option<AnimSample>>,
     pub viewport: Viewport,
     /// The keycapture widget waiting for a key (its slot `label` shows `captureText`).
     pub capturing: Option<&'a str>,
@@ -446,7 +446,11 @@ fn asset_command<'c, 'a>(
     }
     // A stepper's "<" and ">" in the style of the slot `label`, at the plate's ends on the slot's line (dimmed at an end).
     if let Some((dim_left, dim_right)) = arrows
-        && let Some((li, slot)) = list.text_slots.iter().enumerate().find(|(_, s)| s.id == "label")
+        && let Some((li, slot)) = list
+            .text_slots
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.id == "label")
     {
         let font = require_font(input.fonts, &slot.font.family, slot.font.weight, &widget.id)?;
         let centre = [
@@ -462,7 +466,10 @@ fn asset_command<'c, 'a>(
             w: (ctx.rect.w - 2.0 * pad).max(0.0),
             h: bx.h,
         };
-        for (text, align, dim) in [("<", Align3::Left, dim_left), (">", Align3::Right, dim_right)] {
+        for (text, align, dim) in [
+            ("<", Align3::Left, dim_left),
+            (">", Align3::Right, dim_right),
+        ] {
             if lines.len() <= n {
                 lines.push(PlacedLine::default());
             }
@@ -509,7 +516,11 @@ pub fn for_each_command<'a>(
     scratch.world.resize(tables.len(), (IDENTITY, 1.0));
     scratch.clips.clear();
     scratch.clips.resize(tables.len(), None);
-    let DrawScratch { lines, world, clips } = scratch;
+    let DrawScratch {
+        lines,
+        world,
+        clips,
+    } = scratch;
 
     for id in &layout.order {
         let (Some(&idx), Some(rect)) = (tables.index_of.get(id.as_str()), layout.rects.get(id))
@@ -579,7 +590,16 @@ pub fn for_each_command<'a>(
         match widget.kind {
             WidgetType::Button | WidgetType::Badge => {
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here, None, None)?;
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    asset,
+                    &widget.slot_text,
+                    clip_here,
+                    None,
+                    None,
+                )?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Panel | WidgetType::Icon => {
@@ -589,7 +609,11 @@ pub fn for_each_command<'a>(
             }
             WidgetType::Toggle => {
                 let on = ctx.props.value.unwrap_or(0.0) != 0.0;
-                let label = if on { &widget.on_text } else { &widget.off_text };
+                let label = if on {
+                    &widget.on_text
+                } else {
+                    &widget.off_text
+                };
                 let asset = widget.asset.as_deref().unwrap_or("");
                 let c = asset_command(
                     input,
@@ -609,7 +633,16 @@ pub fn for_each_command<'a>(
                 let label = widget.options.get(at).map_or("", |o| o.0.as_str());
                 let ends = (!widget.wrap && at == 0, !widget.wrap && at + 1 >= n);
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &[], clip_here, Some(label), Some(ends))?;
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    asset,
+                    &[],
+                    clip_here,
+                    Some(label),
+                    Some(ends),
+                )?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::KeyCapture => {
@@ -619,7 +652,16 @@ pub fn for_each_command<'a>(
                     None
                 };
                 let asset = widget.asset.as_deref().unwrap_or("");
-                let c = asset_command(input, &ctx, lines, asset, &widget.slot_text, clip_here, label, None)?;
+                let c = asset_command(
+                    input,
+                    &ctx,
+                    lines,
+                    asset,
+                    &widget.slot_text,
+                    clip_here,
+                    label,
+                    None,
+                )?;
                 visit(&DrawCommand::Asset(c))?;
             }
             WidgetType::Slider => {
@@ -631,14 +673,23 @@ pub fn for_each_command<'a>(
                     let c = asset_command(input, &ctx, lines, track, &[], clip_here, None, None)?;
                     visit(&DrawCommand::Asset(c))?;
                 }
-                let frac = slider_fraction(widget.min.unwrap_or(0.0), widget.max.unwrap_or(1.0), ctx.props.value);
+                let frac = slider_fraction(
+                    widget.min.unwrap_or(0.0),
+                    widget.max.unwrap_or(1.0),
+                    ctx.props.value,
+                );
                 let clip = Rect {
                     x: rect.x,
                     y: rect.y,
                     w: frac * rect.w,
                     h: rect.h,
                 };
-                let fill = ctx.props.fill.as_deref().or(widget.fill.as_deref()).unwrap_or("");
+                let fill = ctx
+                    .props
+                    .fill
+                    .as_deref()
+                    .or(widget.fill.as_deref())
+                    .unwrap_or("");
                 let c = asset_command(
                     input,
                     &ctx,

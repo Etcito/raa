@@ -7,9 +7,9 @@ use crate::common::{Affine2, ImageData, UaaError};
 use crate::doc_types::ImageFit;
 use crate::draw_list::{
     AssetCommand, DrawCommand, DrawListInput, DrawScratch, FontLookup, ImageCommand, PlacedLine,
-    TextCommand,
-    compose_affine, for_each_command,
+    TextCommand, compose_affine, for_each_command,
 };
+use crate::fast_hash::FastMap;
 use crate::fonts::UiFont;
 use crate::image_tex::{IMAGE_PAGE_BASE, ImageStore, mip_count};
 use crate::layout::{Rect, Viewport};
@@ -18,7 +18,6 @@ use crate::shape_grid::effect_reach;
 use crate::upload::{PreparedAsset, asset_block, prepare_asset_with, srgb_to_linear, write_paint};
 use raa_ui_stream::layout as L;
 use raa_ui_stream::{FrameWriter, NO_PAINT, StreamError};
-use std::collections::HashMap;
 
 /// The MSDF atlas of the stream, the single documented setting `UiOptions::atlas_range_px` (default 16). The range is twice
 /// the old renderer's: the shaders clamp an outline to range / 2 (px at the drawn size) and a clamped outline fills the whole
@@ -263,7 +262,7 @@ pub struct Lowerer {
     /// The dedicated textures of the image widgets (image_tex.rs).
     images: ImageStore,
     atlas_range: f64,
-    resident: HashMap<String, Resident>,
+    resident: FastMap<String, Resident>,
     next_handle: u32,
     inst_count: usize,
     glyph_count: usize,
@@ -390,7 +389,7 @@ impl Lowerer {
             ),
             images: ImageStore::default(),
             atlas_range: atlas_range_px,
-            resident: HashMap::new(),
+            resident: FastMap::default(),
             next_handle: 1,
             inst_count: 0,
             glyph_count: 0,
@@ -627,7 +626,12 @@ impl Lowerer {
     }
 
     fn send_image(t: &crate::image_tex::ImageTex, sink: &mut dyn LowerSink) {
-        sink.image_texture(t.id, t.width as u32, t.height as u32, mip_count(t.width, t.height));
+        sink.image_texture(
+            t.id,
+            t.width as u32,
+            t.height as u32,
+            mip_count(t.width, t.height),
+        );
         for (level, bytes) in t.levels.iter().enumerate() {
             sink.image_level(t.id, level as u32, bytes);
         }
@@ -662,7 +666,7 @@ impl Lowerer {
         w: &mut FrameWriter,
         sink: &mut dyn LowerSink,
         fonts: &dyn FontLookup,
-        images: &HashMap<String, ImageData>,
+        images: &FastMap<String, ImageData>,
     ) -> Result<(), LowerError> {
         if let DrawCommand::Image(c) = cmd {
             return self.emit_image(c, pr, w_px, h_px, w, images);
@@ -756,7 +760,7 @@ impl Lowerer {
         w_px: f64,
         h_px: f64,
         w: &mut FrameWriter,
-        images: &HashMap<String, ImageData>,
+        images: &FastMap<String, ImageData>,
     ) -> Result<(), LowerError> {
         let (Some(scissor), Some(inv)) = (
             scissor_of(c.clip.as_ref(), pr, w_px, h_px),
@@ -821,13 +825,7 @@ impl Lowerer {
         rec[L::G_PASS] = 3;
         rec[L::G_PAINT] = NO_PAINT;
         rec[L::G_OPACITY] = (c.opacity as f32).to_bits();
-        w.batch(
-            L::BATCH_TEXT,
-            page,
-            first as u32,
-            1,
-            scissor,
-        )?;
+        w.batch(L::BATCH_TEXT, page, first as u32, 1, scissor)?;
         Ok(())
     }
 

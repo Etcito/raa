@@ -1,5 +1,6 @@
 //! Port of uaa `src/runtime/bind.ts`: the data bindings of a UI document (`bind`, version 2).
 use crate::doc_types::{BindCondition, BindSpec, UiDoc, Widget, WidgetType};
+use crate::fast_hash::FastMap;
 use std::collections::HashMap;
 
 /// The value names; a name's slot is its position.
@@ -78,7 +79,7 @@ pub struct Binder {
     entries: Vec<Entry>,
     /// The names the document binds to (doc.values, in order).
     names: Vec<String>,
-    props: HashMap<String, WidgetProps>,
+    props: FastMap<String, WidgetProps>,
     missing: Vec<String>,
     resolved: bool,
     /// A prop changed since the last [`Binder::take_changed`].
@@ -91,7 +92,9 @@ pub struct Binder {
 }
 
 fn rows_key(rows: Option<&HashMap<String, f64>>) -> Vec<(String, f64)> {
-    let mut v: Vec<(String, f64)> = rows.map(|r| r.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default();
+    let mut v: Vec<(String, f64)> = rows
+        .map(|r| r.iter().map(|(k, v)| (k.clone(), *v)).collect())
+        .unwrap_or_default();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
 }
@@ -254,7 +257,11 @@ fn push_number(out: &mut String, x: f64, d: u8) {
         push_fixed(out, x, d as u32);
         return;
     }
-    let total = if x.is_finite() && x > 0.0 { x.floor() as u64 } else { 0 };
+    let total = if x.is_finite() && x > 0.0 {
+        x.floor() as u64
+    } else {
+        0
+    };
     push_fixed(out, (total / 60) as f64, 0);
     out.push(':');
     if total % 60 < 10 {
@@ -299,8 +306,8 @@ fn walk<'a>(ws: &'a [Widget], f: &mut impl FnMut(&'a Widget)) {
 /// Collects the bindings of every screen; `props` is the runtime props map the binder writes.
 pub fn create_binder(doc: &UiDoc, props: HashMap<String, WidgetProps>) -> Option<Binder> {
     let mut entries = Vec::new();
-    let mut props = props;
-    let props_of = |id: &str, props: &mut HashMap<String, WidgetProps>| {
+    let mut props: FastMap<String, WidgetProps> = props.into_iter().collect();
+    let props_of = |id: &str, props: &mut FastMap<String, WidgetProps>| {
         props.entry(id.to_string()).or_default();
     };
     for s in &doc.screens {
@@ -370,10 +377,10 @@ impl Binder {
     pub fn missing(&self) -> &[String] {
         &self.missing
     }
-    pub fn props(&self) -> &HashMap<String, WidgetProps> {
+    pub fn props(&self) -> &FastMap<String, WidgetProps> {
         &self.props
     }
-    pub fn props_mut(&mut self) -> &mut HashMap<String, WidgetProps> {
+    pub fn props_mut(&mut self) -> &mut FastMap<String, WidgetProps> {
         &mut self.props
     }
     pub fn prop(&self, id: &str) -> Option<&WidgetProps> {
@@ -388,7 +395,8 @@ impl Binder {
         self.last_names_len = src.names.len();
         self.last_rows = rows_key(src.rows);
         let stride = src.names.len() as f64;
-        let mut slot = HashMap::with_capacity(src.names.len());
+        let mut slot: FastMap<&str, i32> =
+            FastMap::with_capacity_and_hasher(src.names.len(), Default::default());
         for (i, n) in src.names.iter().enumerate() {
             slot.insert(n.as_str(), i as i32);
         }
@@ -585,8 +593,10 @@ impl Binder {
                 }
             }
             // A toggle, stepper or slider shows the bound value itself (the host's setting).
-            if matches!(e.kind, WidgetType::Toggle | WidgetType::Stepper | WidgetType::Slider)
-                && changed
+            if matches!(
+                e.kind,
+                WidgetType::Toggle | WidgetType::Stepper | WidgetType::Slider
+            ) && changed
                 && p.value != Some(v)
             {
                 p.value = Some(v);

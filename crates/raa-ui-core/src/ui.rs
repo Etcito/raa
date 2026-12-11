@@ -8,21 +8,23 @@ use crate::asset_types::{UiAsset, UiStateName};
 use crate::bind::{BIND_RELAYOUT, BindSource, Binder, WidgetProps, create_binder};
 use crate::common::{UaaError, UaaErrorCode};
 use crate::doc_types::{
-    AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json, slider_snap, stepper_index, stepper_step,
+    AnimSpec, NavDir, Screen, UiDoc, Widget, WidgetType, from_json, slider_snap, stepper_index,
+    stepper_step,
 };
 use crate::draw_list::{DrawListInput, DrawScratch, FontLookup, ScreenTables};
+use crate::fast_hash::{FastMap, FastSet};
 use crate::focus::{WidgetFlags, doc_disabled, initial_focus, is_focusable, next_focus};
 use crate::fonts::{Font, UiFont};
 use crate::layout::{LayoutResult, Rect, Viewport, layout_screen};
 use crate::lower::{ATLAS_RANGE_PX, LowerError, LowerSink, Lowerer};
 use raa_ui_stream::{FrameLayout, FrameWriter};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// The registry of loaded fonts (uaa `FontRegistry.get`).
 #[derive(Default)]
 pub struct Fonts {
     /// family -> (weight, font): a lookup by `&str` allocates nothing.
-    fonts: HashMap<String, Vec<(u32, Font)>>,
+    fonts: FastMap<String, Vec<(u32, Font)>>,
 }
 
 impl Fonts {
@@ -169,19 +171,19 @@ struct ActiveAnim {
 
 pub struct UiCore {
     doc: UiDoc,
-    assets: HashMap<String, UiAsset>,
+    assets: FastMap<String, UiAsset>,
     fonts: Fonts,
-    images: HashMap<String, crate::common::ImageData>,
+    images: FastMap<String, crate::common::ImageData>,
     viewport: Viewport,
     now: f64,
     destroyed: bool,
     /// Per screen: widget id -> child-index path.
-    index: Vec<HashMap<String, Vec<usize>>>,
-    known: HashSet<String>,
+    index: Vec<FastMap<String, Vec<usize>>>,
+    known: FastSet<String>,
     current: usize,
     /// Ids of the current screen's widgets in document order.
     widget_ids: Vec<String>,
-    flags: HashMap<String, WidgetFlags>,
+    flags: FastMap<String, WidgetFlags>,
     layout: LayoutResult,
     focused: Option<String>,
     hovered: Option<String>,
@@ -193,7 +195,7 @@ pub struct UiCore {
     drag_value: f64,
     anims: Vec<ActiveAnim>,
     pending_to: Option<usize>,
-    own_props: HashMap<String, WidgetProps>,
+    own_props: FastMap<String, WidgetProps>,
     binder: Option<Binder>,
     bind_names: Vec<String>,
     events: Vec<UiEvent>,
@@ -205,12 +207,12 @@ pub struct UiCore {
     dirty: bool,
     tables: ScreenTables,
     own_flags: Vec<WidgetFlags>,
-    states: HashMap<String, UiStateName>,
-    sample_map: HashMap<String, Option<AnimSample>>,
+    states: FastMap<String, UiStateName>,
+    sample_map: FastMap<String, Option<AnimSample>>,
     scratch: DrawScratch,
     warm_charset: String,
     /// Screens whose glyphs are queued or prepared, and the glyphs still to prepare per (family, weight).
-    warm_queued: HashSet<usize>,
+    warm_queued: FastSet<usize>,
     warm_queue: std::collections::VecDeque<(String, u32, Vec<char>)>,
 }
 
@@ -221,7 +223,7 @@ fn walk<'a>(ws: &'a [Widget], out: &mut Vec<&'a Widget>) {
     }
 }
 
-fn index_screen(ws: &[Widget], path: &mut Vec<usize>, out: &mut HashMap<String, Vec<usize>>) {
+fn index_screen(ws: &[Widget], path: &mut Vec<usize>, out: &mut FastMap<String, Vec<usize>>) {
     for (i, w) in ws.iter().enumerate() {
         path.push(i);
         out.insert(w.id.clone(), path.clone());
@@ -260,9 +262,9 @@ impl UiCore {
     ) -> Result<Self, UaaError> {
         let doc = from_json(doc_json);
         let mut index = Vec::new();
-        let mut known = HashSet::new();
+        let mut known = FastSet::default();
         for s in &doc.screens {
-            let mut m = HashMap::new();
+            let mut m = FastMap::default();
             index_screen(&s.widgets, &mut Vec::new(), &mut m);
             known.extend(m.keys().cloned());
             index.push(m);
@@ -274,7 +276,10 @@ impl UiCore {
             .ok_or_else(|| err_ref(&doc.start, format!("unknown screen '{}'", doc.start)))?;
         for s in &doc.screens {
             let mut all = Vec::new();
-            fn collect<'a>(ws: &'a [crate::doc_types::Widget], out: &mut Vec<&'a crate::doc_types::Widget>) {
+            fn collect<'a>(
+                ws: &'a [crate::doc_types::Widget],
+                out: &mut Vec<&'a crate::doc_types::Widget>,
+            ) {
                 for w in ws {
                     out.push(w);
                     collect(&w.children, out);
@@ -287,7 +292,10 @@ impl UiCore {
                 {
                     return Err(err_ref(
                         &w.id,
-                        format!("the image widget '{}' needs the file '{file}' in `images`", w.id),
+                        format!(
+                            "the image widget '{}' needs the file '{file}' in `images`",
+                            w.id
+                        ),
                     ));
                 }
             }
@@ -301,9 +309,9 @@ impl UiCore {
         let frame_layout = opts.frame;
         let mut ui = Self {
             doc,
-            assets,
+            assets: assets.into_iter().collect(),
             fonts,
-            images: opts.images.clone(),
+            images: opts.images.clone().into_iter().collect(),
             viewport,
             now: now_ms,
             destroyed: false,
@@ -311,7 +319,7 @@ impl UiCore {
             known,
             current,
             widget_ids: Vec::new(),
-            flags: HashMap::new(),
+            flags: FastMap::default(),
             layout,
             focused: None,
             hovered: None,
@@ -321,7 +329,7 @@ impl UiCore {
             drag_value: 0.0,
             anims: Vec::new(),
             pending_to: None,
-            own_props: HashMap::new(),
+            own_props: FastMap::default(),
             binder,
             bind_names,
             events: Vec::new(),
@@ -332,11 +340,11 @@ impl UiCore {
             dirty: true,
             tables: ScreenTables::default(),
             own_flags: Vec::new(),
-            states: HashMap::new(),
-            sample_map: HashMap::new(),
+            states: FastMap::default(),
+            sample_map: FastMap::default(),
             scratch: DrawScratch::default(),
             warm_charset: opts.warm_charset.clone(),
-            warm_queued: HashSet::new(),
+            warm_queued: FastSet::default(),
             warm_queue: std::collections::VecDeque::new(),
         };
         ui.lowerer.set_glyph_budget(opts.glyph_budget);
@@ -344,11 +352,11 @@ impl UiCore {
         Ok(ui)
     }
 
-    fn props_map(&self) -> &HashMap<String, WidgetProps> {
+    fn props_map(&self) -> &FastMap<String, WidgetProps> {
         self.binder.as_ref().map_or(&self.own_props, |b| b.props())
     }
 
-    fn props_map_mut(&mut self) -> &mut HashMap<String, WidgetProps> {
+    fn props_map_mut(&mut self) -> &mut FastMap<String, WidgetProps> {
         match &mut self.binder {
             Some(b) => b.props_mut(),
             None => &mut self.own_props,
@@ -612,7 +620,9 @@ impl UiCore {
 
     /// Stops the key capture in progress (event capture off, on the current screen).
     fn end_capture(&mut self) {
-        let Some(id) = self.capturing.take() else { return };
+        let Some(id) = self.capturing.take() else {
+            return;
+        };
         let action = self
             .widget(&id)
             .filter(|w| w.kind == WidgetType::KeyCapture)
@@ -635,9 +645,15 @@ impl UiCore {
         if !self.focusable(id) {
             return false;
         }
-        let Some(w) = self.widget(id) else { return false };
+        let Some(w) = self.widget(id) else {
+            return false;
+        };
         let (kind, n, wrap) = (w.kind, w.options.len(), w.wrap);
-        let (min, max, step) = (w.min.unwrap_or(0.0), w.max.unwrap_or(1.0), w.step.unwrap_or(1.0));
+        let (min, max, step) = (
+            w.min.unwrap_or(0.0),
+            w.max.unwrap_or(1.0),
+            w.step.unwrap_or(1.0),
+        );
         let action = w.action.clone().unwrap_or_default();
         let v = self.value_of(id);
         match kind {
@@ -668,9 +684,15 @@ impl UiCore {
 
     /// The snapped slider value under the pointer, emitted when it differs from the last one of this drag.
     fn drag(&mut self, id: &str, x: f64) {
-        let Some(r) = self.layout.rects.get(id).copied() else { return };
+        let Some(r) = self.layout.rects.get(id).copied() else {
+            return;
+        };
         let Some(w) = self.widget(id) else { return };
-        let (min, max, step) = (w.min.unwrap_or(0.0), w.max.unwrap_or(1.0), w.step.unwrap_or(1.0));
+        let (min, max, step) = (
+            w.min.unwrap_or(0.0),
+            w.max.unwrap_or(1.0),
+            w.step.unwrap_or(1.0),
+        );
         let action = w.action.clone().unwrap_or_default();
         let f = if r.w > 0.0 { (x - r.x) / r.w } else { 0.0 };
         let f = if f < 0.0 {
@@ -713,7 +735,9 @@ impl UiCore {
                 let r = self.layout.rects.get(id).copied();
                 let next = match (x, r) {
                     (Some(x), Some(r)) if x < r.x + r.w / 3.0 => stepper_step(at, n, -1, wrap),
-                    (Some(x), Some(r)) if x >= r.x + 2.0 * r.w / 3.0 => stepper_step(at, n, 1, wrap),
+                    (Some(x), Some(r)) if x >= r.x + 2.0 * r.w / 3.0 => {
+                        stepper_step(at, n, 1, wrap)
+                    }
                     _ => stepper_step(at, n, 1, true),
                 };
                 if next != at {
@@ -776,7 +800,9 @@ impl UiCore {
             PointerPhase::Move => {
                 if let Some(d) = self.dragging.clone()
                     && self.pressed.as_deref() == Some(&d)
-                    && self.widget(&d).is_some_and(|w| w.kind == WidgetType::Slider)
+                    && self
+                        .widget(&d)
+                        .is_some_and(|w| w.kind == WidgetType::Slider)
                 {
                     self.drag(&d, x);
                 }
@@ -914,7 +940,9 @@ impl UiCore {
                     .focused
                     .clone()
                     .filter(|f| self.layout.rects.has(f))
-                    .is_some_and(|f| self.step_option(&f, if dir == NavDir::Left { -1 } else { 1 })) => {}
+                    .is_some_and(|f| {
+                        self.step_option(&f, if dir == NavDir::Left { -1 } else { 1 })
+                    }) => {}
             UiInput::Nav(dir) => {
                 let from = self.focused.clone().filter(|f| self.layout.rects.has(f));
                 let next = next_focus(
@@ -969,7 +997,9 @@ impl UiCore {
         if self.destroyed || self.pending_to.is_some() {
             return;
         }
-        let Some(id) = self.capturing.clone() else { return };
+        let Some(id) = self.capturing.clone() else {
+            return;
+        };
         let action = self
             .widget(&id)
             .filter(|w| w.kind == WidgetType::KeyCapture)
@@ -1195,7 +1225,10 @@ impl UiCore {
             }
             // The texts an option widget shows in its slot `label`: on/off, the option labels and arrows, the capture prompt.
             let mut extra = String::new();
-            for t in [&w.on_text, &w.off_text, &w.capture_text].into_iter().flatten() {
+            for t in [&w.on_text, &w.off_text, &w.capture_text]
+                .into_iter()
+                .flatten()
+            {
                 extra.push_str(t);
             }
             for (label, _) in &w.options {
@@ -1216,7 +1249,12 @@ impl UiCore {
                             .iter()
                             .find(|(k, _)| *k == slot.id)
                             .map_or("", |(_, t)| t.as_str());
-                        add(&mut texts, &slot.font.family, slot.font.weight, &up(doc_text));
+                        add(
+                            &mut texts,
+                            &slot.font.family,
+                            slot.font.weight,
+                            &up(doc_text),
+                        );
                         if !extra.is_empty() {
                             add(&mut texts, &slot.font.family, slot.font.weight, &up(&extra));
                         }

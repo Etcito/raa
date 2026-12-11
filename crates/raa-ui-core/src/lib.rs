@@ -37,5 +37,6 @@ pub mod validate_asset;
 pub mod validate_doc;
 
 pub mod draw_list;
+pub mod fast_hash;
 pub mod lower;
 pub mod ui;

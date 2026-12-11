@@ -353,7 +353,11 @@ impl FeaturePass for FogPass {
         }
         if state.legacy.chunks_exact(4).any(|s| s[3] > 0.0) {
             self.legacy_fluid
-                .get_or_insert_with(|| crate::legacy_fluid::Fluid::new(ctx.gpu, &self.lit))
+                .get_or_insert_with(|| {
+                    raa_core::per_frame_pipelines(|| {
+                        crate::legacy_fluid::Fluid::new(ctx.gpu, &self.lit)
+                    })
+                })
                 .record(ctx, &self.lit, &state.legacy, self.dt);
         }
         if state.reset {

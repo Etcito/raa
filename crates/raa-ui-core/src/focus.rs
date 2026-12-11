@@ -1,7 +1,9 @@
 //! Port of uaa `src/focus/focus.ts`: keyboard focus traversal (rules 1 to 5).
 use crate::doc_types::{ListDirection, NavDir, Screen, Widget, WidgetType};
+use crate::fast_hash::FastMap;
 use crate::layout::{LayoutResult, Rect};
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 /// The runtime flags of a widget, owned by the host state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +23,11 @@ pub fn is_focusable(w: &Widget, f: WidgetFlags) -> bool {
         return false;
     }
     match w.kind {
-        WidgetType::Button | WidgetType::Toggle | WidgetType::Stepper | WidgetType::Slider | WidgetType::KeyCapture => true,
+        WidgetType::Button
+        | WidgetType::Toggle
+        | WidgetType::Stepper
+        | WidgetType::Slider
+        | WidgetType::KeyCapture => true,
         WidgetType::Badge => w.action.is_some(),
         _ => false,
     }
@@ -33,7 +39,7 @@ struct Entry<'a> {
 }
 
 struct Walk<'a> {
-    entries: HashMap<&'a str, Entry<'a>>,
+    entries: FastMap<&'a str, Entry<'a>>,
     order: Vec<&'a Widget>,
 }
 
@@ -41,7 +47,7 @@ fn walk<'a>(screen: &'a Screen) -> Walk<'a> {
     fn visit<'a>(
         ws: &'a [Widget],
         parent: Option<&'a Widget>,
-        entries: &mut HashMap<&'a str, Entry<'a>>,
+        entries: &mut FastMap<&'a str, Entry<'a>>,
         order: &mut Vec<&'a Widget>,
     ) {
         for w in ws {
@@ -52,14 +58,14 @@ fn walk<'a>(screen: &'a Screen) -> Walk<'a> {
             }
         }
     }
-    let mut entries = HashMap::new();
+    let mut entries = FastMap::default();
     let mut order = Vec::new();
     visit(&screen.widgets, None, &mut entries, &mut order);
     Walk { entries, order }
 }
 
 /// The host flags, or the document defaults when the host gave none.
-fn flags_of(w: &Widget, flags: &HashMap<String, WidgetFlags>) -> WidgetFlags {
+fn flags_of<S: BuildHasher>(w: &Widget, flags: &HashMap<String, WidgetFlags, S>) -> WidgetFlags {
     flags.get(&w.id).copied().unwrap_or(WidgetFlags {
         visible: true,
         disabled: doc_disabled(w),
@@ -67,7 +73,10 @@ fn flags_of(w: &Widget, flags: &HashMap<String, WidgetFlags>) -> WidgetFlags {
 }
 
 /// screen.initialFocus when focusable, else the first focusable in document order.
-pub fn initial_focus(screen: &Screen, flags: &HashMap<String, WidgetFlags>) -> Option<String> {
+pub fn initial_focus<S: BuildHasher>(
+    screen: &Screen,
+    flags: &HashMap<String, WidgetFlags, S>,
+) -> Option<String> {
     let all = walk(screen);
     if let Some(initial) = &screen.initial_focus
         && let Some(e) = all.entries.get(initial.as_str())
@@ -192,10 +201,10 @@ fn spatial(src: Rect, dir: NavDir, candidates: &[(&str, Rect)]) -> Option<String
 }
 
 /// The widget that gets the focus when moving from `from` in direction dir (rules 1 to 5).
-pub fn next_focus(
+pub fn next_focus<S: BuildHasher>(
     screen: &Screen,
     layout: &LayoutResult,
-    flags: &HashMap<String, WidgetFlags>,
+    flags: &HashMap<String, WidgetFlags, S>,
     from: Option<&str>,
     dir: NavDir,
 ) -> Option<String> {

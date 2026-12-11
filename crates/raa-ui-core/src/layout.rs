@@ -1,7 +1,7 @@
 //! Port of uaa `src/layout/layout.ts`: document layout in CSS px (S8).
 use crate::common::Vec2;
 use crate::doc_types::{ListDirection, PartialRectSpec, RectSpec, Screen, UiDoc, Widget};
-use std::collections::HashMap;
+use crate::fast_hash::FastMap;
 
 /// The host viewport, in CSS px.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,7 +47,7 @@ pub struct Rect {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OrderedRects {
     entries: Vec<(String, Rect)>,
-    index: HashMap<String, usize>,
+    index: FastMap<String, usize>,
 }
 
 impl OrderedRects {
@@ -143,7 +143,7 @@ fn apply_spec(spec: &RectSpec, p: DpRect) -> DpRect {
     }
 }
 
-fn hidden_set(hidden: &[String]) -> std::collections::HashSet<&str> {
+fn hidden_set(hidden: &[String]) -> crate::fast_hash::FastSet<&str> {
     hidden.iter().map(String::as_str).collect()
 }
 
@@ -151,7 +151,7 @@ fn place(
     w: &Widget,
     r: DpRect,
     orientation: Orientation,
-    hidden: &std::collections::HashSet<&str>,
+    hidden: &crate::fast_hash::FastSet<&str>,
     dp_to_px: f64,
     rects: &mut OrderedRects,
     order: &mut Vec<String>,
