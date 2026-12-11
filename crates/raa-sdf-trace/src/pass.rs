@@ -986,7 +986,11 @@ impl FeaturePass for TracePass {
                     label: Some(TRACE_NAME),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
                 });
-            self.pipelines = Some(VolumePipelines::new(ctx.gpu, &module));
+            // Compiled asynchronously (the 124 KB trace module): `record` waits while they
+            // compile instead of building them a second time on the browser's GPU thread.
+            self.pipelines = Some(raa_core::per_frame_pipelines(|| {
+                VolumePipelines::new(ctx.gpu, &module)
+            }));
             self.count = Some(count);
             self.stamped = None;
             self.groups = None;
@@ -1052,6 +1056,14 @@ impl FeaturePass for TracePass {
         ) else {
             return Ok(());
         };
+        // Still compiling: the whole pass waits (the volume stamp, run once per revision, is
+        // never lost; the composite keeps its last image).
+        if [&pipelines.stamp, &pipelines.mip, &pipelines.coarse, &pipelines.trace]
+            .iter()
+            .any(|p| p.is_compiling())
+        {
+            return Ok(());
+        }
         if self.stamped != Some(scene.revision) {
             let mips: Option<Vec<_>> = (0..VOLUME_MIPS)
                 .map(|level| volume_mip_layout(volume.layout.base, level))

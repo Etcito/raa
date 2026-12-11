@@ -29,6 +29,16 @@ impl RenderPipeline {
         BindGroupLayout { inner: layout }
     }
 
+    /// RAA patch: true while this pipeline is still compiling asynchronously (WebGPU async
+    /// pipeline mode, `webgpu::async_pipelines`); always false elsewhere.
+    pub fn is_compiling(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(p) = self.inner.as_webgpu_opt() {
+            return crate::backend::webgpu::async_pipelines::is_pending(&p.inner);
+        }
+        false
+    }
+
     #[cfg(custom)]
     /// Returns custom implementation of RenderPipeline (if custom backend and is internally T)
     pub fn as_custom<T: custom::RenderPipelineInterface>(&self) -> Option<&T> {

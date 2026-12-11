@@ -21,7 +21,7 @@ const MAX_SHOTS: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct MeshCloth {
-    pipelines: Option<BTreeMap<&'static str, wgpu::ComputePipeline>>,
+    pipelines: Option<BTreeMap<&'static str, Kernel>>,
     cloths: BTreeMap<u32, Cloth>,
 }
 
@@ -121,7 +121,7 @@ fn allocate(device: &wgpu::Device, label: &str, bytes: u64, usage: Usage) -> wgp
 
 fn work(
     device: &wgpu::Device,
-    pipeline: &wgpu::ComputePipeline,
+    (pipeline, layout): &Kernel,
     slots: &[(u32, &wgpu::Buffer)],
     groups: u32,
 ) -> Work {
@@ -134,7 +134,7 @@ fn work(
         .collect();
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("raa.cloth"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout,
         entries: &entries,
     });
     Work {
@@ -144,46 +144,88 @@ fn work(
     }
 }
 
-const ENTRIES: &[&str] = &[
-    "begin_frame",
-    "begin_step",
-    "integrate",
-    "solve_cells",
-    "solve_seams",
-    "support",
-    "motion",
-    "measure_constraints",
-    "end_step",
-    "write_positions",
-    "write_normals",
-    "write_fibers",
-    "end_surface",
-    "begin_shot",
-    "raycast",
-    "choose_hit",
-    "wake_hit",
-    "tear_cells",
-    "tear_seams",
-    "write_event",
+/// A cloth kernel and its bind group layout.
+type Kernel = (wgpu::ComputePipeline, wgpu::BindGroupLayout);
+
+/// Each entry point and the group 0 bindings it reads (mesh_cloth.wgsl: 0 particles, 1 rest, 2 control,
+/// 3 surface, 4 constraints, 5 step, 6 shot, 7 event). Explicit layouts let the kernels compile
+/// asynchronously: with `layout: None` (auto layout) all 20 were built synchronously on the browser's
+/// GPU thread when the first cloth started, holding every WebGPU call of the page behind them.
+const ENTRIES: &[(&str, &[u32])] = &[
+    ("begin_frame", &[2]),
+    ("begin_step", &[1, 2, 5]),
+    ("integrate", &[0, 1, 2, 5]),
+    ("solve_cells", &[0, 1, 2, 4]),
+    ("solve_seams", &[0, 1, 2, 4]),
+    ("support", &[0, 1, 2]),
+    ("motion", &[0, 1, 2]),
+    ("measure_constraints", &[0, 1, 2, 4]),
+    ("end_step", &[1, 2, 5]),
+    ("write_positions", &[0, 1, 2, 3]),
+    ("write_normals", &[1, 2, 3]),
+    ("write_fibers", &[1, 2, 3]),
+    ("end_surface", &[2]),
+    ("begin_shot", &[2, 6]),
+    ("raycast", &[1, 2, 3, 6]),
+    ("choose_hit", &[1, 2, 6]),
+    ("wake_hit", &[2]),
+    ("tear_cells", &[1, 2, 3, 6]),
+    ("tear_seams", &[1, 2, 3, 6]),
+    ("write_event", &[2, 3, 6, 7]),
 ];
 
-fn pipelines(device: &wgpu::Device) -> BTreeMap<&'static str, wgpu::ComputePipeline> {
+fn binding_type(binding: u32) -> wgpu::BindingType {
+    let storage = |read_only| wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    match binding {
+        1 | 4 => storage(true),
+        5 | 6 => wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        _ => storage(false),
+    }
+}
+
+fn pipelines(device: &wgpu::Device) -> BTreeMap<&'static str, Kernel> {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("raa.mesh_cloth"),
         source: wgpu::ShaderSource::Wgsl(WGSL.into()),
     });
     ENTRIES
         .iter()
-        .map(|&name| {
+        .map(|&(name, bindings)| {
+            let entries: Vec<_> = bindings
+                .iter()
+                .map(|&binding| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: binding_type(binding),
+                    count: None,
+                })
+                .collect();
+            let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(name),
+                entries: &entries,
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(name),
+                bind_group_layouts: &[Some(&group)],
+                immediate_size: 0,
+            });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
-                layout: None,
+                layout: Some(&layout),
                 module: &shader,
                 entry_point: Some(name),
                 compilation_options: Default::default(),
                 cache: None,
             });
-            (name, pipeline)
+            (name, (pipeline, group))
         })
         .collect()
 }
@@ -191,7 +233,7 @@ fn pipelines(device: &wgpu::Device) -> BTreeMap<&'static str, wgpu::ComputePipel
 impl Cloth {
     fn new(
         gpu: &GpuContext,
-        pipelines: &BTreeMap<&str, wgpu::ComputePipeline>,
+        pipelines: &BTreeMap<&str, Kernel>,
         topology: Topology,
         stream: wgpu::Buffer,
     ) -> Self {
@@ -343,10 +385,15 @@ impl Cloth {
     fn step(
         &mut self,
         gpu: &GpuContext,
-        pipelines: &BTreeMap<&str, wgpu::ComputePipeline>,
+        pipelines: &BTreeMap<&str, Kernel>,
         elapsed: f64,
         shots: &[[f32; 12]],
     ) {
+        // Kernels still compiling (asynchronously): the cloth waits as it is, a frame or two of
+        // the load, instead of building them a second time synchronously.
+        if pipelines.values().any(|(pipeline, _)| pipeline.is_compiling()) {
+            return;
+        }
         self.wall_time += elapsed;
         if shots.is_empty() && !self.wind_driven {
             let events = self.events.borrow();

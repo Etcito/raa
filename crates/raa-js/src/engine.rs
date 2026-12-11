@@ -1319,11 +1319,19 @@ impl Engine {
         if let Some(control) = &capture {
             control.request_source_capture();
         }
+        // A split production records a frame like `render_frame`: pipelines it makes (material
+        // variants of the forward and shadow passes) are frame-path ones whose draws may skip
+        // while they compile. Outside this flag they counted as install pipelines and the
+        // shadow casters built each 180 KB lit variant a second time, synchronously, on the
+        // browser's GPU thread (12 of them held every WebGPU call of the page for ~20 s).
+        wgpu::webgpu::async_pipelines::set_in_frame(true);
+        raa_core::begin_frame_variants();
         let result = self
             .runtime
             .as_mut()
             .ok_or_else(disposed_error)
             .and_then(|runtime| runtime.produce_real(now_ms, target));
+        wgpu::webgpu::async_pipelines::set_in_frame(false);
         self.finish_scene_invocation(result.is_ok());
         let source = capture.and_then(|control| control.take_source_capture());
         if let Ok(id) = result {

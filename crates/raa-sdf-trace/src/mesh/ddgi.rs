@@ -1961,10 +1961,12 @@ impl DdgiGpu {
                 cache: None,
             })
         };
-        self.kernels[index] = Some(UpdateKernels {
+        // Per-frame work: while they compile (asynchronously) the update dispatches skip a
+        // frame instead of building the kernels a second time on the browser's GPU thread.
+        self.kernels[index] = Some(raa_core::per_frame_pipelines(|| UpdateKernels {
             trace: pipeline("gi.ddgi.update.trace", "ddgi_update_trace"),
             blend: pipeline("gi.ddgi.update.blend", "ddgi_update_blend"),
-        });
+        }));
     }
 
     fn kernels(&self, rays: u32) -> &UpdateKernels {

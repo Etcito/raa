@@ -253,7 +253,11 @@ pub(crate) fn create<P: AsyncPipeline>(
     desc: P::Desc,
     may_defer: bool,
 ) -> Slot<P, P::Desc> {
-    if !(may_defer && enabled()) || IMMEDIATE.load(Relaxed) {
+    // A pipeline its pass may not skip, made while a frame records (a compute pipeline outside
+    // `per_frame`), is set by that same frame: an asynchronous request would be compiled twice
+    // (on a Dawn worker, then synchronously at the first use, the GPU thread blocked behind it).
+    let forced_at_once = IN_FRAME.load(Relaxed) && !(P::SKIPPABLE || PER_FRAME.load(Relaxed));
+    if !(may_defer && enabled()) || IMMEDIATE.load(Relaxed) || forced_at_once {
         note_sync();
         return Rc::new(RefCell::new(SlotState::Ready(P::create_sync(
             device, &desc,
@@ -304,6 +308,13 @@ pub(crate) fn create<P: AsyncPipeline>(
         }
     });
     slot
+}
+
+/// RAA patch: true while the pipeline's asynchronous creation has not resolved (a pass that
+/// must not lose its work, a one-shot stamp or bake, checks it and waits a frame instead of
+/// setting the pipeline, which would build it a second time synchronously on the GPU thread).
+pub(crate) fn is_pending<P, D>(slot: &Slot<P, D>) -> bool {
+    matches!(&*slot.borrow(), SlotState::Pending { .. })
 }
 
 /// The pipeline now, building a pending one synchronously (for `get_bind_group_layout`).

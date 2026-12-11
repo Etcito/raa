@@ -504,6 +504,49 @@ fn to_byte(d: f64, range: f64) -> u8 {
     v.round() as u8
 }
 
+/// Per-glyph constants of an edge for the exact culling in `generate`.
+struct EdgeBounds {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    color: u8,
+}
+
+impl EdgeBounds {
+    fn of(e: &Edge) -> Self {
+        let p = &e.p;
+        let n = p.len();
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut i = 0;
+        while i < n {
+            min_x = min_x.min(p[i]);
+            max_x = max_x.max(p[i]);
+            min_y = min_y.min(p[i + 1]);
+            max_y = max_y.max(p[i + 1]);
+            i += 2;
+        }
+        Self {
+            x0: p[0],
+            y0: p[1],
+            x1: p[n - 2],
+            y1: p[n - 1],
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            color: e.color,
+        }
+    }
+}
+
 /// Scratch buffers reused across glyphs; the per-glyph bitmap itself is the only large allocation.
 pub struct MsdfGenerator {
     contours: Vec<Vec<Edge>>,
@@ -605,6 +648,7 @@ impl MsdfGenerator {
         colour_edges(&mut self.contours, &mut self.edges);
         let mut data = vec![0u8; width * height * 3];
         let mut h = Hit::new();
+        let bounds: Vec<EdgeBounds> = self.edges.iter().map(EdgeBounds::of).collect();
         for row in 0..height {
             let y = top - row as f64 - 0.5;
             row_crossings(&self.polys, y, &mut self.row_xs);
@@ -613,7 +657,42 @@ impl MsdfGenerator {
                 let mut min_abs = f64::INFINITY;
                 self.near_d.fill(f64::INFINITY);
                 self.near = [None; 3];
+                // Pass 1: upper bounds on the winning |d| per channel (the returned |d| of an edge is at
+                // most the distance to its start/end point). Slack covers sqrt-vs-hypot rounding.
+                let mut ub = [f64::INFINITY; 3];
+                for b in &bounds {
+                    let dx0 = b.x0 - x;
+                    let dy0 = b.y0 - y;
+                    let dx1 = b.x1 - x;
+                    let dy1 = b.y1 - y;
+                    let m2 = (dx0 * dx0 + dy0 * dy0).min(dx1 * dx1 + dy1 * dy1);
+                    for c in 0..3 {
+                        if (b.color & (1 << c)) != 0 && m2 < ub[c] {
+                            ub[c] = m2;
+                        }
+                    }
+                }
+                let mut ub_all = f64::INFINITY;
+                for c in 0..3 {
+                    // squared distance bound -> distance bound with a safe margin
+                    ub[c] = ub[c].sqrt() * (1.0 + 1e-9) + 1e-9;
+                    ub_all = ub_all.min(ub[c]);
+                }
                 for (ei, e) in self.edges.iter().enumerate() {
+                    let b = &bounds[ei];
+                    let mut thr = ub_all;
+                    for c in 0..3 {
+                        if (b.color & (1 << c)) != 0 && ub[c] > thr {
+                            thr = ub[c];
+                        }
+                    }
+                    // Distance from the pixel to the control-point box lower-bounds |d| (convex hull).
+                    let ddx = (b.min_x - x).max(x - b.max_x).max(0.0);
+                    let ddy = (b.min_y - y).max(y - b.max_y).max(0.0);
+                    let lower = (ddx * ddx + ddy * ddy).sqrt() * (1.0 - 1e-9) - 1e-9;
+                    if lower > thr {
+                        continue;
+                    }
                     if e.p.len() == 4 {
                         line_distance(&e.p, x, y, &mut h);
                     } else {
@@ -687,4 +766,98 @@ impl MsdfGenerator {
 /// The MSDF of one glyph; convenience wrapper around [`MsdfGenerator`].
 pub fn generate_msdf(g: &GlyphOutline, units_per_em: f64, o: MsdfOptions) -> MsdfGlyph {
     MsdfGenerator::new().generate(g, units_per_em, o)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "msdf_ref.rs"]
+mod msdf_ref;
+
+#[cfg(test)]
+mod exactness {
+    use super::*;
+    use crate::fonts::{UiFont, font_from_bytes};
+
+    fn fonts() -> Vec<(String, crate::fonts::Font)> {
+        let mut v = Vec::new();
+        for p in [
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fonts/fredoka-700.ttf"),
+            "/root/nmc/repos/local/sdfm/src/assets/ui/sdfm-rounded-700.ttf",
+            "/root/nmc/repos/local/sdfm/dist/assets/codicon-ngg6Pgfi.ttf",
+            "/root/nmc/repos/local/royal-fiesta/apps/web/public/fonts/ee61b48acab42fcfee4e1c398b03bbae7e09d1be8471779c440a97dc85118c16.ttf",
+        ] {
+            if let Ok(b) = std::fs::read(p) {
+                if let Ok(f) = font_from_bytes(&b, None, None) {
+                    v.push((p.to_string(), f));
+                }
+            }
+        }
+        v
+    }
+
+    fn glyphs(f: &crate::fonts::Font, limit: u32) -> Vec<GlyphOutline> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for cp in 32..limit {
+            if let Some(g) = f.glyph(cp) {
+                if seen.insert(g.index) {
+                    out.push(g.clone());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn culled_generate_equals_reference_on_real_fonts() {
+        let limit: u32 = std::env::var("MSDF_CP_LIMIT").ok().and_then(|s| s.parse().ok()).unwrap_or(0x300);
+        let sizes = [
+            MsdfOptions::default(),
+            MsdfOptions { em_px: 32.0, range_px: 4.0 },
+            MsdfOptions { em_px: 64.0, range_px: 6.0 },
+        ];
+        let mut gen_new = MsdfGenerator::new();
+        let mut gen_old = msdf_ref::MsdfGenerator::new();
+        let mut total = 0usize;
+        let mut bytes = 0usize;
+        for (name, f) in fonts() {
+            for g in glyphs(&f, limit) {
+                for o in sizes {
+                    let ro = msdf_ref::MsdfOptions { em_px: o.em_px, range_px: o.range_px };
+                    let a = gen_new.generate(&g, f.units_per_em(), o);
+                    let b = gen_old.generate(&g, f.units_per_em(), ro);
+                    assert_eq!((a.width, a.height), (b.width, b.height), "{name} glyph {}", g.index);
+                    assert_eq!(a.data, b.data, "{name} glyph {} em {}", g.index, o.em_px);
+                    total += 1;
+                    bytes += a.data.len();
+                }
+            }
+        }
+        eprintln!("compared {total} glyph renders, {bytes} bytes, 0 diffs");
+        assert!(total > 100);
+    }
+
+    #[test]
+    #[ignore]
+    fn timing_old_vs_new() {
+        let mut gen_new = MsdfGenerator::new();
+        let mut gen_old = msdf_ref::MsdfGenerator::new();
+        let o = MsdfOptions::default();
+        let ro = msdf_ref::MsdfOptions::default();
+        for (name, f) in fonts() {
+            let gs = glyphs(&f, 0x180);
+            let t = std::time::Instant::now();
+            for g in &gs {
+                std::hint::black_box(gen_old.generate(g, f.units_per_em(), ro));
+            }
+            let old = t.elapsed().as_secs_f64() * 1e3;
+            let t = std::time::Instant::now();
+            for g in &gs {
+                std::hint::black_box(gen_new.generate(g, f.units_per_em(), o));
+            }
+            let new = t.elapsed().as_secs_f64() * 1e3;
+            let n = gs.len() as f64;
+            eprintln!("{name}: {} glyphs old {:.3} ms/glyph new {:.3} ms/glyph speedup {:.1}x", gs.len(), old / n, new / n, old / new);
+        }
+    }
 }
